@@ -10,6 +10,11 @@ import base64, json, math, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+# the code of the "diffdemo" message: the first version, then the second (one line changed)
+DEMO = [0]
+DEMO_V1 = "my $total = 0;\n# add the numbers\nfor my $n (1 .. 3) { $total += $n }\nprint \"total: $total\\n\";\n"
+DEMO_V2 = DEMO_V1.replace("1 .. 3", "1 .. 10")
+
 def png(w, h, blue=160):
     rows = []
     for y in range(h):
@@ -87,6 +92,15 @@ class Llm(BaseHTTPRequestHandler):
                 events.append({'choices': [{'delta': {'content': 'Let me run it, it takes a while.'}}]})
             events.append({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_sleep', 'type': 'function',
                 'function': {'name': 'bash', 'arguments': json.dumps(args)}}]}}]})
+            events.append({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})
+        elif body.get('tools') and messages and messages[-1].get('role') != 'tool' and 'diffdemo' in next(
+                (m.get('content') or '' for m in reversed(messages) if m.get('role') == 'user'), ''):
+            # "diffdemo": a write of demo.pl, the first version, then the second (a diff of the change): the page shows the file in its code colours, then the diff
+            DEMO[0] += 1
+            content = DEMO_V1 if DEMO[0] % 2 else DEMO_V2
+            args = {'path': 'demo.pl', 'content': content}
+            events.append({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_demo_%d' % DEMO[0], 'type': 'function',
+                'function': {'name': 'write', 'arguments': json.dumps(args)}}]}}]})
             events.append({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})
         elif body.get('tools') and messages and messages[-1].get('role') != 'tool' and 'copy' in next(
                 (m.get('content') or '' for m in reversed(messages) if m.get('role') == 'user'), ''):

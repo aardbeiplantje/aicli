@@ -94,6 +94,22 @@
   .answer pre { margin: 0 0 0.7em; padding: 8px 10px; background: var(--user-bg); border-radius: 6px; overflow-x: auto; white-space: pre; }
   .answer code { font-family: var(--mono); font-size: 0.92em; }
   .answer :not(pre) > code { background: var(--user-bg); padding: 0 0.3em; border-radius: 3px; }
+  /* syntax classes (highlight.js, the diffs): the theme's colours, or a plain one for a theme without them */
+  .hl-com { color: var(--hl-com, var(--muted)); font-style: italic; }
+  .hl-str { color: var(--hl-str, #2e7d32); }
+  .hl-num { color: var(--hl-num, #b45309); }
+  .hl-kw  { color: var(--hl-kw, var(--blue)); font-weight: 600; }
+  .hl-var { color: var(--hl-var, #0e7490); }
+  .msg.diff { font-family: var(--mono); font-size: 12.5px; line-height: 1.45; margin: 0.4em 0 0.8em; max-width: 100%; }
+  .diff-head { color: var(--muted); padding: 2px 2px 4px; overflow-wrap: anywhere; }
+  .diff-body { border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; padding: 4px 0; background: var(--bg); }
+  .diff-body .dl { white-space: pre; padding: 0 10px; min-width: max-content; }
+  .diff-body .dl.add { background: rgba(46, 160, 67, 0.16); }
+  .diff-body .dl.del { background: rgba(218, 54, 51, 0.16); }
+  .diff-body .mark { color: var(--muted); user-select: none; }
+  .diff-body .dl.add .mark { color: #2e7d32; }
+  .diff-body .dl.del .mark { color: #c62828; }
+  .diff-body .hunk { color: var(--muted); padding: 0 10px; white-space: pre; }
   .answer a { color: var(--accent); }
   .error { color: var(--err); }
   /* thinking: a spinner and the count while it thinks, a click shows the text */
@@ -273,6 +289,7 @@
   </form>
 </main>
 <script>
+/*highlight.js*/
 (function () {
   "use strict";
   var log = document.getElementById("log");
@@ -381,12 +398,21 @@
     while (i < lines.length) {
       var line = lines[i], m;
       if (RE_FENCE.test(line)) {
+        // the language is the tag after the fence (```perl), when highlight.js knows it
+        var tag = line.replace(RE_FENCE, "").trim().split(/\s+/)[0] || "";
+        var lang = highlight.language(tag);
         var code = [];
         i++;
         while (i < lines.length && !RE_FENCE.test(lines[i])) { code.push(lines[i]); i++; }
         i++; // the closing fence, or the end of what has come so far
         var pre = el("pre"), c = el("code");
-        c.textContent = code.join("\n");
+        highlight.tokens(lang, code.join("\n")).forEach(function (t) {
+          if (!t[0]) { c.appendChild(txt(t[1])); return; }
+          var s = el("span");
+          s.className = "hl-" + t[0];
+          s.textContent = t[1];
+          c.appendChild(s);
+        });
         pre.appendChild(c);
         parent.appendChild(pre);
         continue;
@@ -484,6 +510,47 @@
     scrollEnd();
     return d;
   }
+  // the diff of a file change: a head (the path, the counts) and the rows, the removed and added
+  // lines tinted, the code coloured by the classes of highlight.js (hl-kw, hl-str, ...). Nodes only.
+  function diffView(d) {
+    var box = el("div");
+    box.className = "msg diff";
+    var head = el("div");
+    head.className = "diff-head";
+    head.textContent = d.path + (d.new ? " (new)" : "") +
+      (d.binary ? ": a binary file" : ": +" + d.added + " -" + d.removed);
+    box.appendChild(head);
+    if (!d.binary) {
+      var body = el("div");
+      body.className = "diff-body";
+      (d.rows || []).forEach(function (r) {
+        var row = el("div");
+        if (r.op === "@@" || r.op === "...") {
+          row.className = "hunk";
+          row.textContent = r.op === "@@" ? "@@ line " + r.ln + " @@" : "... the diff goes on";
+        } else {
+          row.className = "dl " + (r.op === "+" ? "add" : r.op === "-" ? "del" : "ctx");
+          var mark = el("span");
+          mark.className = "mark";
+          mark.textContent = r.op + " ";
+          row.appendChild(mark);
+          (r.t || []).forEach(function (t) {
+            if (!t[0]) { row.appendChild(txt(t[1])); return; }
+            var s = el("span");
+            s.className = "hl-" + t[0];
+            s.textContent = t[1];
+            row.appendChild(s);
+          });
+        }
+        body.appendChild(row);
+      });
+      box.appendChild(body);
+    }
+    log.appendChild(box);
+    scrollEnd();
+    return box;
+  }
+
   // a tool line: with the whole call (its arguments in full) it is a button that opens it, as the
   // thinking block does; without one it is a plain line
   function toolLine(text, full) {
@@ -1194,6 +1261,13 @@
     waitHide();
     thinkEnd();
     add("result", JSON.parse(e.data).text);
+    current = null;
+  });
+  // the diff of a file a tool changed: its rows (ui.pm sends them as ai::diff_rows made them)
+  es.addEventListener("diff", function (e) {
+    waitHide();
+    thinkEnd();
+    diffView(JSON.parse(e.data));
     current = null;
   });
   // a file a tool wrote: its picture or download, after the result (the session is in the event)

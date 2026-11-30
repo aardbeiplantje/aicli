@@ -20,7 +20,7 @@ use Socket ();
 use IO::Socket::UNIX ();
 use MIME::Base64 ();
 
-our ($listen, $token, $port, $bind, $html_file, $theme_file, $gate);
+our ($listen, $token, $port, $bind, $html_file, $theme_file, $highlight_file, $gate);
 our $tls_ctx;  # the TLS context, when the interface is https (--tls-cert and --tls-key)
 our $voice;     # the speech recognizer: undef (not checked yet), 'ok', 'none' (AI_ASR_URL unset), 'unreachable'
 our %conn;      # fileno => connection
@@ -73,6 +73,7 @@ sub start {
     log::notice("web interface listening on $bind port $port");
     $html_file = File::Basename::dirname(__FILE__)."/ai/ui/index.html";
     $theme_file = File::Basename::dirname(__FILE__)."/ai/ui/theme.css";
+    $highlight_file = File::Basename::dirname(__FILE__)."/ai/ui/highlight.js";
     loop::watch($listen, \&_accept);
     loop::timer(15, \&_ping);
     $ai::EVENT_SINK = \&publish;
@@ -1442,6 +1443,14 @@ sub _dispatch {
             close($tfh);
         }
         $html =~ s{/\*theme\.css\*/}{$theme};
+        # the highlighter of the code blocks (ai/ui/highlight.js, the rules of highlight.pm), inline too
+        my $highlight = '';
+        if(open(my $hfh, '<:raw', $highlight_file)){
+            local $/;
+            $highlight = <$hfh>;
+            close($hfh);
+        }
+        $html =~ s{/\*highlight\.js\*/}{$highlight};
         return _respond($cn, 200, 'text/html; charset=utf-8', $html);
     }
 

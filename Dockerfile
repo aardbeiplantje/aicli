@@ -44,7 +44,7 @@ FROM system AS base
 ENV DEBIAN_FRONTEND=noninteractive
 
 # ai.pl and its modules, named one by one (a glob would also take scratch files)
-COPY ai.pl ai.pm md.pm remote_agent.pm remote_hub.pm tui.pm utils.pm ui.pm worker.pm /
+COPY ai.pl ai.pm highlight.pm md.pm remote_agent.pm remote_hub.pm tui.pm utils.pm ui.pm worker.pm /
 COPY ai /ai
 RUN perl -cw /ai.pl
 
@@ -76,7 +76,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr tesseract-ocr-eng tesseract-ocr-nld tesseract-ocr-deu tesseract-ocr-fra \
     && rm -rf /var/lib/apt/lists/*
 
-COPY ai.pl ai.pm md.pm remote_agent.pm remote_hub.pm tui.pm utils.pm ui.pm worker.pm /
+COPY ai.pl ai.pm highlight.pm md.pm remote_agent.pm remote_hub.pm tui.pm utils.pm ui.pm worker.pm /
 COPY ai /ai
 RUN perl -cw /ai.pl
 RUN perl -I/ -Mai -e 'tools::devel_build("/usr/share/aicli/devel")'

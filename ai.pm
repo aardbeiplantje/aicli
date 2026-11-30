@@ -5,6 +5,7 @@ use strict; use warnings;
 use utils;
 use tui;
 use md;
+use highlight;
 
 use Cwd ();
 use Encode ();
@@ -1412,59 +1413,129 @@ sub diff_lines {
     return ((map {[' ', $_]} @a[0 .. $s - 1]), @mid, (map {[' ', $_]} @a[@a - $e .. $#a]));
 }
 
-# A diff for the terminal: changed lines with $context lines around them,
-# line numbers of the old file at each hunk, colors, at most $max lines.
-# Returns ($text, $added, $removed).
-sub format_diff {
+# The rows of a diff: changed lines with $context lines around them, a hunk row ('@@', with the
+# line number of the old file) where a gap starts, at most $max lines (then a '...' row). Each
+# line row has its op ('+', '-' or ' '), and its text as [class, text] tokens (highlight.pm, by the
+# language of $o{path}; the removed lines are coloured by the old file, the others by the new one).
+# Returns (\@rows, $added, $removed); no rows when nothing changed.
+sub diff_rows {
     my ($old, $new, %o) = @_;
     my $context = $o{context} // 2;
+    $old = to_text($old // ''); # the lines are text here, as the page and the highlighter need
+    $new = to_text($new // '');
     my @d = diff_lines($old, $new);
     my ($added, $removed) = (scalar(grep {$_->[0] eq '+'} @d), scalar(grep {$_->[0] eq '-'} @d));
-    return ('', 0, 0) unless $added or $removed;
+    return ([], 0, 0) unless $added or $removed;
+    my $lang = highlight::language($o{path} // $o{lang});
+    my ($old_tok, $new_tok) = $lang
+        ? (highlight::lines(highlight::tokens($lang, $old)), highlight::lines(highlight::tokens($lang, $new)))
+        : ([], []);
     # which lines to show
     my @keep = (0) x @d;
     foreach my $i (grep {$d[$_][0] ne ' '} 0 .. $#d){
         $keep[$_] = 1 for grep {$_ >= 0 and $_ <= $#d} $i - $context .. $i + $context;
     }
-    my ($out, $ln, $shown, $gap) = ('', 1, 0, 1);
+    my @rows;
+    my ($ln, $shown, $gap, $oi, $ni) = (1, 0, 1, 0, 0);
     my $max = $o{max} // 0;
-    my $width = term_width() - 4;
     foreach my $i (0 .. $#d){
         my ($op, $line) = @{$d[$i]};
         if($keep[$i]){
             if($max and $shown >= $max){
-                $out .= "  ${colors::cyan_color}... the diff goes on${colors::reset_color}\n";
+                push @rows, {op => '...'};
                 last;
             }
-            $out .= "  ${colors::cyan_color}\@\@ line $ln \@\@${colors::reset_color}\n" if $gap;
+            push @rows, {op => '@@', ln => $ln} if $gap;
             $gap = 0;
-            my $l = to_text($line) =~ s/\t/    /gr =~ s/[^\P{Cc}]//gr;
-            $l = substr($l, 0, $width - 1)."\x{2026}" if length($l) > $width;
-            my $color = $op eq '+' ? $colors::green_color : $op eq '-' ? $colors::red_color : '';
-            $out .= "  $color$op ".to_bytes($l).($color ? $colors::reset_color : '')."\n";
+            my $tok = $op eq '-' ? $old_tok->[$oi] : $new_tok->[$ni];
+            $tok = [['', $line]] unless $lang;
+            my @t = map {[$_->[0], $_->[1] =~ s/\t/    /gr =~ s/[^\P{Cc}]//gr]} @{$tok // []};
+            push @rows, {op => $op, t => \@t};
             $shown++;
         } else {
             $gap = 1;
         }
         $ln++ if $op ne '+';
+        $oi++ if $op ne '+';
+        $ni++ if $op ne '-';
+    }
+    return (\@rows, $added, $removed);
+}
+
+# the tokens of a line cut to $n characters, the cut marked with an ellipsis
+sub _clip_tokens {
+    my ($t, $n) = @_;
+    my $total = 0;
+    $total += length $_->[1] for @$t;
+    return @$t if $total <= $n;
+    my @out;
+    my $left = $n - 1;
+    foreach my $tok (@$t){
+        last if $left <= 0;
+        my $s = length($tok->[1]) > $left ? substr($tok->[1], 0, $left) : $tok->[1];
+        push @out, [$tok->[0], $s];
+        $left -= length $s;
+    }
+    push @out, ['', "\x{2026}"];
+    return @out;
+}
+
+# A diff for the terminal (the rows of diff_rows, coloured): returns ($text, $added, $removed).
+sub format_diff {
+    my ($old, $new, %o) = @_;
+    my ($rows, $added, $removed) = diff_rows($old, $new, %o);
+    return ('', 0, 0) unless @$rows;
+    my ($out, $width) = ('', term_width() - 4);
+    foreach my $r (@$rows){
+        if($r->{op} eq '@@'){
+            $out .= "  ${colors::cyan_color}\@\@ line $r->{ln} \@\@${colors::reset_color}\n";
+        } elsif($r->{op} eq '...'){
+            $out .= "  ${colors::cyan_color}... the diff goes on${colors::reset_color}\n";
+        } else {
+            my $op = $r->{op};
+            my $color = $op eq '+' ? $colors::green_color : $op eq '-' ? $colors::red_color : '';
+            my $body = '';
+            foreach my $tok (_clip_tokens($r->{t}, $width)){
+                my ($cls, $txt) = @$tok;
+                $txt = to_bytes($txt);
+                $body .= $cls eq '' ? $txt : highlight::ansi($cls).$txt.$colors::reset_color.$color;
+            }
+            $out .= "  $color$op $body".($color ? $colors::reset_color : '')."\n";
+        }
     }
     return ($out, $added, $removed);
 }
 
-# show the file changes the tools just made (and forget them)
+# show the file changes the tools just made (and forget them). The terminal gets the diff as text;
+# the web page gets it as a `diff` event (its rows), a binary file as its name only.
 sub show_changes {
     my ($printer) = @_;
     my @changes = splice(@tools::CHANGES);
     return unless $printer and ($::ORIG_ENV{AI_SHOW_DIFF} // 1);
     foreach my $ch (@changes){
+        my $new = defined $ch->{old} ? 0 : 1;
         if($ch->{binary}){
             # a picture or a sound: there is no diff of its bytes
-            &{$printer}("  ${colors::cyan_color}$ch->{path}".(defined $ch->{old} ? "" : " (new)").": a binary file${colors::reset_color}\n");
+            if($EVENT_SINK){
+                emit(diff => {path => $ch->{path}, new => $new, binary => 1});
+            } else {
+                &{$printer}("  ${colors::cyan_color}$ch->{path}".($new ? " (new)" : "").": a binary file${colors::reset_color}\n");
+            }
             next;
         }
-        my ($diff, $added, $removed) = format_diff($ch->{old}, $ch->{new}, max => $::ORIG_ENV{AI_DIFF_LINES} // 40);
+        if($EVENT_SINK){
+            my ($rows, $added, $removed) = diff_rows($ch->{old}, $ch->{new},
+                path => $ch->{path}, max => $::ORIG_ENV{AI_DIFF_LINES} // 40);
+            next unless @$rows;
+            # a line is cut at a length the page can take (an event has a size limit, see ui.pm)
+            $_->{t} = [_clip_tokens($_->{t}, 2000)] for grep {$_->{t}} @$rows;
+            emit(diff => {path => $ch->{path}, new => $new, added => $added, removed => $removed, rows => $rows});
+            next;
+        }
+        my ($diff, $added, $removed) = format_diff($ch->{old}, $ch->{new},
+            path => $ch->{path}, max => $::ORIG_ENV{AI_DIFF_LINES} // 40);
         next unless length($diff);
-        &{$printer}("  ${colors::cyan_color}$ch->{path}".(defined $ch->{old} ? "" : " (new)").": +$added -$removed${colors::reset_color}\n$diff");
+        &{$printer}("  ${colors::cyan_color}$ch->{path}".($new ? " (new)" : "").": +$added -$removed${colors::reset_color}\n$diff");
     }
     return;
 }

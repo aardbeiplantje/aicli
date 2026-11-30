@@ -52,8 +52,14 @@ sub draw { my $m = md->new(base => "\e[0;32m"); my $o = $m->feed(shift); $o .= $
 {
     my $o = draw("```perl\nmy **x** = 1;\n```\nafter **it**\n");
     like(plain($o), qr/^my \*\*x\*\* = 1;$/m, "code: the block as written");
-    like($o, qr/\e\[0;36mmy \*\*x\*\* = 1;/, "code: in the code colour");
+    like($o, qr/\e\[38;5;75mmy\e\[0m\e\[0;36m \*\*x\*\* = /, "code: a keyword in its colour, the rest in the code colour");
     like(plain($o), qr/^after it$/m, "code: back to markdown after the fence");
+}
+
+# a block with no known language is all in the code colour
+{
+    my $o = draw("```\nmy **x** = 1;\n```\n");
+    like($o, qr/\e\[0;36mmy \*\*x\*\* = 1;\e\[0m/, "code: no language, the code colour only");
 }
 
 # tables: aligned, the header bold, the separator dropped

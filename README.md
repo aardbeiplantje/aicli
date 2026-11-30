@@ -786,6 +786,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 - `utils.pm` - the event loop (curl multi, child pipes, keyboard watch, timers in one `select()`), `fork_run()`, logging
 - `tui.pm` - the screen: the status footer (scroll region) or the status line
 - `md.pm` - markdown of the answer, drawn line by line
+- `highlight.pm` - syntax colours for code: the answer's code blocks in the terminal and the diffs (the page has its own copy of the rules, `ai/ui/highlight.js`)
 - `ai/` - system prompt templates (`default`, `coder`)
 - `aicli.sh`, `Dockerfile`, `docker-bake.hcl` - docker wrapper, image, and the bake file for it
 - `t/` - tests

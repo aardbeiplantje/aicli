@@ -334,7 +334,6 @@ account in its path. Renaming a login does not move its projects.
 - **Questions and plans:** the model asks a clarifying question when unsure,
   and can outline a plan before it acts.
 - **Tools:** a side-by-side diff.
-- **Answers:** syntax highlighting of code blocks.
 - **Live voice.** The footer preview re-sends the audio every few seconds and
   shows the words that two passes agree on (LocalAgreement), so it is not word
   by word as you speak. A recognizer with real streaming would do that;

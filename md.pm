@@ -10,10 +10,11 @@ package md;
 use strict; use warnings;
 
 use tui ();
+use highlight ();
 
 my $RESET  = "\033[0m";
 my $CODE   = "\033[38;5;180m"; # inline code: a muted tan
-my $FENCE  = "\033[0;36m";     # code blocks: cyan
+my $FENCE  = "\033[0;36m";     # code blocks: cyan (the plain text of one; a known language is coloured by highlight.pm)
 my $HEAD   = "\033[38;5;33;1m";# headings: bold blue
 my $DIM    = "\033[2m";
 
@@ -25,6 +26,7 @@ sub new {
         base  => $o{base} // '',
         buf   => '',   # the part of a line that is not complete
         fence => 0,    # inside a code block
+        lang  => undef, # the highlight language of that block (its tag), if known
         table => [],   # the rows of the table being read
     }, $class;
 }
@@ -60,13 +62,24 @@ sub _line {
     if($self->{fence}){
         if($l =~ m/^\s*```\s*$/){
             $self->{fence} = 0;
+            $self->{lang} = undef;
             return $DIM."```".$RESET."\n";
+        }
+        # a line of code: each line is coloured on its own (a comment or a string over lines is not carried)
+        if(defined $self->{lang}){
+            my $out = '';
+            foreach my $tok (@{highlight::tokens($self->{lang}, $l)}){
+                my ($cls, $txt) = @$tok;
+                $out .= $cls eq '' ? $FENCE.$txt.$RESET : highlight::ansi($cls).$txt.$RESET;
+            }
+            return $out."\n";
         }
         return $FENCE.$l.$RESET."\n";
     }
     if($l =~ m/^\s*```(.*)$/){
         my $lang = $1 =~ s/^\s+|\s+$//gr;
         $self->{fence} = 1;
+        $self->{lang} = highlight::language($lang);
         return $self->_table_text().$DIM."```$lang".$RESET."\n";
     }
     if($l =~ m/^\s*\|.*\|\s*$/){
