@@ -95,6 +95,16 @@ ok(tools::available('generate_image'), "available: the image service is set");
         "the request names the model; its size and steps go to the service as they are");
 }
 
+# FLUX.2 klein 4B: named in the request; its size and steps go to the service as they are (the service checks them)
+{
+    my ($res, $err) = ai::execute_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red lego minifigure', 'klein.png', '1024x1024', '4', '7', 'flux2-klein-4b']);
+    ok(!$err, "a picture of flux2-klein-4b") or diag($err);
+    like($res, qr/\Awrote klein\.png: 1024x1024, seed 7, \d+ bytes \(flux2-klein-4b\)/, "the result names the model");
+    is_deeply($J->decode($REQ[-1]{data}),
+        {model => 'flux2-klein-4b', prompt => 'a red lego minifigure', response_format => 'b64_json', size => '1024x1024', steps => 4, seed => 7},
+        "the request names the model; its size and steps go to the service as they are");
+}
+
 # a file of that name already there is kept as it is: the picture goes to the first free name, and
 # the result names it (the chat shows each picture as it was made)
 {
