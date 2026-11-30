@@ -332,4 +332,28 @@ is(jobs::undelivered(), 0, "nothing waits");
     jobs::deliver();
 }
 
+# 22. the wakes of an idle chat are bounded: after AI_JOB_TURNS wakes in a row, without a message of the user, a result only
+# waits for the user's next message; a message of the user starts the count again
+{
+    my $woke = 0;
+    local $jobs::WAKE = sub { $woke++ };
+    local $::ORIG_ENV{AI_JOB_TURNS} = 2;
+    local $jobs::WAKES = 0;
+    for my $n (1 .. 3) {
+        my ($res) = image("wake$n.png");
+        ok(started($res), "a job for wake $n") or diag($res);
+        answer();
+    }
+    is($woke, 2, "an idle chat is woken twice in a row, not for the third result");
+    ok(jobs::undelivered() >= 3, "the third result waits in the chat's queue");
+    TestAI::mock_http([TestAI::content("ok"), TestAI::done()]);
+    TestAI::capture {ai::chat_completion("a question")};
+    is($jobs::WAKES, 0, "a message of the user starts the count again");
+    my ($res4) = image("wake4.png");
+    ok(started($res4), "a job after the user's message") or diag($res4);
+    answer();
+    is($woke, 3, "so its result wakes the chat once more");
+    jobs::deliver();
+}
+
 done_testing();

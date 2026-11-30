@@ -2351,6 +2351,7 @@ sub retry_delay {
 sub chat_completion {
     my ($input) = @_;
     log::info("User input: $input");
+    jobs::user_wrote();
     apply_pending_model(); # a switch the model asked for in the last turn: this turn uses it
     return 0 if over_budget();
     jobs::deliver();
@@ -5046,6 +5047,18 @@ our %JOB;     # id => {id, tool, state (running, done, failed, cancelled), text,
 our @DELIVER; # the ids of the jobs that ended and whose result is not in the chat yet
 our $SEQ = 0;
 our $WAKE;    # set by the web interface's worker: queues a turn for an idle chat
+our $WAKES = 0; # the wakes of an idle chat since the user last wrote (see wake_limit)
+
+# A result wakes an idle chat at most AI_JOB_TURNS times in a row without a message of the user: a model that answers each
+# result with another job would otherwise go on without end. The result still goes into the chat (the user's next message
+# brings it in). 0: an idle chat is never woken for a job.
+sub wake_limit {
+    my $n = $::ORIG_ENV{AI_JOB_TURNS};
+    return defined $n && $n =~ m/\A\d+\z/ ? 0 + $n : 3;
+}
+
+# the user wrote: the wakes start again
+sub user_wrote { $WAKES = 0; return }
 
 sub running { return scalar grep {$JOB{$_}{state} eq 'running'} keys %JOB }
 
@@ -5120,7 +5133,13 @@ sub _finish {
     }
     push @DELIVER, $id;
     _changed();
-    $WAKE->() if $rec->{wake} and $WAKE and !$ai::BUSY;
+    if ($rec->{wake} and $WAKE and !$ai::BUSY) {
+        if ($WAKES < wake_limit()) { $WAKES++; $WAKE->() }
+        elsif ($WAKES == wake_limit()) {
+            $WAKES++;
+            log::notice("the job results wait for the next message: AI_JOB_TURNS (" . wake_limit() . ") turns came from jobs in a row");
+        }
+    }
     return;
 }
 

@@ -465,6 +465,9 @@ list comes with the state and with each `jobs` event (`jobs::view()`). A revert 
 exchange out too (`jobs::drop`: a running one is cancelled, its record goes), and a job's result is not an exchange's
 question (`is_user_input`).
 
+A result wakes an idle web chat at most `AI_JOB_TURNS` (3) times in a row without a message of the user (`jobs::wake_limit`,
+`jobs::user_wrote` in `chat_completion`): a model that answers each result with another job would otherwise go on without end.
+
 ## Sub-agents
 
 `package agent`. `agent::launch($task)` creates one (queued when
