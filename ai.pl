@@ -558,10 +558,17 @@ is cheaper to print, each hollow with a drain hole C<drain_mm> wide from its low
 default, 0 for none). Arguments: the picture, the output (default: the
 picture's name with C<.glb> or C<.stl>; a file of that name already there is kept, and the model
 goes to the first free name, C<name-2.glb>, ...), the resolution (512 or 1024, the default), the
-seed (0), the faces of the mesh (700000), the texture size (4096), the format, the size, the walls and the drain. A model takes minutes: the job is started, its state is asked every
-B<AI_3D_POLL> seconds on a timer of the event loop (nothing waits in a blocking way), and the
-model is downloaded when it is done; a stop (ctrl-C) cancels the service's job too. Only with
-B<AI_3D_URL> set, and by B<AI_3D>.
+seed (0), the faces of the mesh (700000), the texture size (4096), the format, the size, the walls and the drain. A model takes minutes: the call starts the job and answers its id at once, and the chat goes on
+meanwhile. The job's state is asked every B<AI_3D_POLL> seconds on a timer of the event loop, and the
+model is written to the workspace when the job is done. A stop (ctrl-C) during the start cancels the
+job; a job that runs goes on in the service. Only with B<AI_3D_URL> set, and by B<AI_3D>.
+
+=item B<generate_3d_status>
+
+The state of a job of B<generate_3d>, by its id (C<3d_> and 32 hex digits, as the call gave it):
+its progress while it runs (and its model is written when it is done), its failure, or an interrupted job, which the
+service resumes from its finished stages. C<output> names the file (default: the job's id with C<.glb> or C<.stl>);
+a job's model is written once, and asking again gives the same answer. Only with B<AI_3D_URL> set, and by B<AI_3D>.
 
 =item B<transcribe>
 
