@@ -2300,6 +2300,7 @@ sub rewind_chat {
     return unless @gone;
     archive_messages(@gone);
     write_messages(@msgs);
+    _failed(0); # the exchange that failed is gone
     return @gone;
 }
 
@@ -2335,6 +2336,37 @@ sub chat_completion {
     apply_pending_model(); # a switch the model asked for in the last turn: this turn uses it
     return 0 if over_budget();
     append_messages({role => 'user', content => to_text($input)});
+    return run_turn();
+}
+
+# A turn failed when a request of it failed (the server did not answer, or the answer was cut
+# short): the session's marker file says so until the next turn, a revert or a restart (see
+# restart_turn). The web page shows its restart button for it; the event goes out on each change.
+sub failed_turn {
+    my $dir = $AI_SESSION_DIR;
+    return defined $dir && -e "$dir/failed" ? 1 : 0;
+}
+
+sub _failed {
+    my ($on) = @_;
+    my $dir = $AI_SESSION_DIR;
+    return unless defined $dir and -d $dir;
+    my $was = failed_turn();
+    $on = $on ? 1 : 0;
+    return if $was == $on;
+    if($on){
+        open(my $fh, '>', "$dir/failed") or return log::info("failed marker: $!");
+        close($fh);
+    } else {
+        unlink "$dir/failed";
+    }
+    emit(restart => {on => $on});
+    return;
+}
+
+# the rest of a turn: the requests and the tool runs, until the model has nothing left to run
+sub run_turn {
+    _failed(0);
     my $ok = 1; # false when the turn ended with an error
 
     my $max_turns = $::ORIG_ENV{AI_MAX_TURNS} // 50;
@@ -2414,6 +2446,7 @@ sub chat_completion {
             } else {
                 # the stamp of the last try: the page's error can be looked up in the server's log
                 log::error(${colors::red_color}.$err.(($info // {})->{ref} ? " (request $info->{ref})" : '').${colors::reset_color});
+                _failed(1); # a request failed: the restart can make it again
             }
             last;
         }
@@ -2434,6 +2467,23 @@ sub chat_completion {
     # not when the next message is sent (not for -p, which exits)
     manage_context() if $ok and !utils::aborted() and !$ONE_SHOT and ($::ORIG_ENV{AI_AUTO_COMPACT} // 1);
     return utils::aborted() ? 0 : $ok;
+}
+
+# Restart a turn whose request failed: the request is made again on the chat as it stands. The tool
+# runs of the turn stay (a restart after a tool call does not run the tool again). An answer that was
+# cut short, a part of text or calls that did not run, is taken out first: that is the request made
+# again. Returns 0 when no turn failed (nothing to restart), else what run_turn returns.
+sub restart_turn {
+    return 0 unless failed_turn();
+    return 0 if over_budget();
+    my @msgs = load_messages();
+    if(@msgs and ($msgs[-1]{role} // '') eq 'assistant'){
+        archive_messages($msgs[-1]);
+        write_messages(@msgs[0 .. $#msgs - 1]);
+        emit(restart => {drop => 1}); # the page shows the chat again, without the cut answer
+    }
+    log::info("restart: the failed request is made again");
+    return run_turn();
 }
 
 #------------------------------------------------------------------------------
@@ -3325,6 +3375,20 @@ our @COMMANDS;
             return 0;
         },
         complete => sub {return +{reset => sub {0}}},
+    },
+    '/restart' => {
+        help => 'make the request that failed (a server error) again, on the chat as it is: the tool runs before it stay',
+        run  => sub {
+            if(!failed_turn()){
+                print "Nothing to restart: the last request did not fail.\n";
+                return 0;
+            }
+            local $BUSY = 1;
+            $::ABORT = 0;
+            restart_turn();
+            $::ABORT = 0;
+            return 0;
+        },
     },
     '/retry' => {
         help => 'ask the last request again: its answer and tool runs are dropped',
@@ -4331,11 +4395,13 @@ sub chat_loop {
             print "\n" if -t STDIN;
             last;
         }
-        next if $chat_request =~ m/^\s*$/;
+        # a restart (the web page's button: the input gives it as a hash) makes the failed request again
+        my $restart = ref($chat_request) eq 'HASH' && $chat_request->{restart};
+        next if !$restart and $chat_request =~ m/^\s*$/;
         {
             local $BUSY = 1;
             emit(turn => {state => 'start'});
-            eval {chat_completion($chat_request); 1}
+            eval {($restart ? restart_turn() : chat_completion($chat_request)); 1}
                 or do {
                     my $err = $@ =~ s/\s+\z//r;
                     log::error(${colors::red_color}.$err.${colors::reset_color});

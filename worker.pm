@@ -58,6 +58,7 @@ sub serve {
     $log::on_error = sub { ui::publish(failed => {text => ai::web_text($_[0])}) };
     loop::watch($sock, \&_readable);
     _relay(state => ui::_state());
+    _relay(restart => {on => ai::failed_turn()});
     ai::chat_loop();
     ai::cleanup_chat();
     loop::unwatch($sock);
@@ -108,6 +109,17 @@ sub _message {
         ui::publish(state => ui::_state());
     } elsif ($m->{abort}) {
         $::ABORT = 1 if $ai::BUSY;
+    } elsif (exists $m->{restart}) {
+        # the failed request is made again (chat_loop does it, after the turn in progress, if any)
+        if ($ai::BUSY) {
+            ui::publish(failed => {text => "wait for the answer before a restart"});
+            return;
+        }
+        if (!ai::failed_turn()) {
+            ui::publish(failed => {text => "nothing to restart: the last request did not fail"});
+            return;
+        }
+        push @ui::queue, {restart => 1};
     } elsif (exists $m->{rewind}) {
         # the last n exchanges are taken out of the chat (the page shows the history again)
         my $n = "$m->{rewind}";

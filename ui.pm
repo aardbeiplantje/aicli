@@ -26,7 +26,7 @@ our $voice;     # the speech recognizer: undef (not checked yet), 'ok', 'none' (
 our %conn;      # fileno => connection
 our @clients;   # connections that read the event stream
 our @queue;     # messages waiting for chat_loop
-our ($active, %worker, %model_of, %pending_rename, %pending_switch, $models, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
+our ($active, %worker, %model_of, %pending_rename, %pending_switch, %restart_on, $models, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
 
 # a project's name in its account's directory: a letter or digit, then letters, digits, '.', '_' or '-'
 our $PROJECT_RE = qr/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/;
@@ -223,6 +223,9 @@ sub input {
             loop::run(sub { @queue or !$::LOOP });
             return unless $::LOOP;
             my $item = shift @queue;
+            if(ref $item eq 'HASH' and $item->{restart}){
+                return $item; # chat_loop makes the failed request again
+            }
             if(ref $item eq 'HASH' and exists $item->{models}){
                 _send_models(1);
                 next;
@@ -339,6 +342,7 @@ sub _master_state {
         queued  => $w ? $w->{pending} : 0,
         voice   => $voice // 'unknown',
         # a rename the model asked for, done when its answer is over (the page shows it at a refresh)
+        restart => ($restart_on{$name} ? 1 : 0), # the session's last request failed: the page offers a restart
         (defined $pending_rename{$name} ? (rename => $pending_rename{$name}) : ()),
         (defined $pending_switch{$name} ? (switch => $pending_switch{$name}) : ()),
     };
@@ -605,6 +609,16 @@ sub _worker_event {
         my $to = $data->{to} // '';
         $pending_switch{$name} = $to if length $to;
         publish(state => _master_state()) if $is_active;
+        return;
+    }
+    if ($type eq 'restart') {
+        # a request of the session's turn failed (on: the page offers its restart), or a restart took the cut
+        # answer out of the chat (drop: the page shows the chat again, as after a switch)
+        if (exists $data->{on}) {
+            $restart_on{$name} = $data->{on} ? 1 : 0;
+            publish(restart => {on => $restart_on{$name}}) if $is_active;
+        }
+        publish(history => _history_data($name)) if $is_active and $data->{drop};
         return;
     }
     if ($type eq 'rename') {
@@ -1763,6 +1777,13 @@ sub _dispatch {
         _send_to($active, {rewind => 0 + $n});
         return _json($cn, 202, {ok => \1});
     }
+    # make the request that failed of the active session's turn again (a restart in the page)
+    if($p eq '/restart' and $m eq 'POST'){
+        return _json($cn, 503, {error => "no session"}) unless defined $active;
+        return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
+        _send_to($active, {restart => 1});
+        return _json($cn, 202, {ok => \1});
+    }
     if($p eq '/state' and $m eq 'GET'){
         return _json($cn, 200, _master_state($acct));
     }
@@ -1779,7 +1800,7 @@ sub _dispatch {
         close($vfh);
         return _respond($cn, 200, 'text/javascript; charset=utf-8', $js);
     }
-    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|rewind|file)$};
+    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|rewind|restart|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }
 

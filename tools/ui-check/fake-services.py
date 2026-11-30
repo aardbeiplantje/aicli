@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # the code of the "diffdemo" message: the first version, then the second (one line changed)
 DEMO = [0]
+FAILNEXT = [False]
 DEMO_V1 = "my $total = 0;\n# add the numbers\nfor my $n (1 .. 3) { $total += $n }\nprint \"total: $total\\n\";\n"
 DEMO_V2 = DEMO_V1.replace("1 .. 3", "1 .. 10")
 
@@ -56,6 +57,11 @@ class Llm(BaseHTTPRequestHandler):
         messages = body.get('messages', [])
         events = []
         last_user = next((m.get('content') or '' for m in reversed(messages) if m.get('role') == 'user'), '')
+        if 'failnext' in last_user and not FAILNEXT[0]:
+            # "failnext": the first request for such a message fails (a server error); the next one, the restart, answers
+            FAILNEXT[0] = True
+            send(self, 500, 'application/json', b'{"error":{"message":"fake server: overloaded, try again later"}}')
+            return
         if 'slow' in last_user:
             # "slow" in the message: a long answer streamed word by word, a second apart (for a cancel); "late"
             # waits five seconds before the first word

@@ -185,6 +185,7 @@ the model:
 | `/undo [list]` | take back the last file change a tool made, `list` shows them |
 | `/usage [reset]` | token usage and context size of this session, and its tool calls with the time they took |
 | `/retry` | ask the last request again, its answer and tool runs are dropped |
+| `/restart` | make the request that failed (a server error) again, on the chat as it is: the tool runs before it stay |
 | `/rewind [n]` | take the last exchange (or n) out of the conversation |
 | `/compact` | summarize the older messages now, to free context |
 | `/voice [seconds]` | record from the microphone, recognize it (`AI_ASR_URL`) and send it; push to talk: Enter starts, Enter or a pause sends, Esc cancels |

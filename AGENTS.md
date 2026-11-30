@@ -580,6 +580,13 @@ nowhere else. `handle_command()` returns undef for chat text, 0 for a handled
 command, 1 to leave; a command line never reaches the LLM. `/retry` and
 `/rewind` use `rewind_chat()`: it only cuts the end of the conversation (to
 `chat.archive`), the start stays as it is.
+`/restart` (and the page's restart button, `POST /restart`) makes the request that failed
+again: `restart_turn()` takes an answer that was cut short off the end of the chat (into
+`chat.archive`) and runs `run_turn()` on what is left, so the tool runs before it stay. A request
+that fails sets the marker file `failed` in the session dir (`_failed()`, `failed_turn()`, a
+`restart` event on each change); a revert clears it. The page gets its restart as the input item
+`{restart => 1}` (the worker queues it, `ui::input()` passes it, `chat_loop` runs it in the turn
+flow). Only the last turn of a session can be restarted, and only while nothing came after it.
 
 ## Sessions
 
@@ -685,6 +692,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/149_model_timeout.t` | the start with a model server that takes the connection and never answers: the model list and the context time out (`ai::LIST_TIMEOUT`), the error says so, the start goes on with no models |
 | `t/147_bash_pictures.t` | a bash call on the web page: the pictures and sounds it made or changed are offered (a file event with a version, the model's result lists them, the history has them), a change to anything else and a failed call offer nothing |
 | `t/156_generate_3d.t` | the generate_3d tool (a textured GLB, the mesh alone, an STL with its size, a hollow STL with its walls and drain): the job's requests (the start's body: the picture in base64 and the options as the service names them; the state asked until it is done; the download), the GLB written whole and journaled, the default name (the picture's name), a name taken goes to the next free one, the refusals (no request made), the service's refusals and failures (busy, too large (413), a reason, no job id, a failed job, a lost job, a download that is not a model), a job over `AI_3D_TIMEOUT`, a sub-agent's call (a job of the loop), a stop, the file offered |
+| `t/161_restart.t` | a restart of a failed request: the request sent again is the one that failed, byte for byte, and the tool runs before it are not run again; a cut answer is taken out (kept in `chat.archive`) and the request is the one before it; a restart with no failure does nothing; the failure marker (set by a failed request, cleared by a restart or a revert, the `restart` events); the `/restart` command; the page's restart as the input item `{restart => 1}` |
 | `t/160_highlight.t` | syntax highlighting: the languages (tags, extensions), the tokens of each language (lossless, the classes), the lines, the terminal colours; diffs as rows (`ai::diff_rows`: the old or new text per line, the gaps, the maximum) and as the terminal draws them; the page's `diff` event (show_changes with an event sink, a binary file by its name); with node: the page's highlighter gives the same tokens as highlight.pm |
 | `t/158_model_view.t` | the 3D view of a model on the page: `/viewer.js` and the `.js` files of `ai/ui/vendor/three` behind the login (nothing else of that directory, no `..`), `GET /file` sends a `.glb` and an `.stl` as downloads, the page's import map and no script from outside, the vendored files as `NOTICE` names them (checksums, no other `.js`, the MIT license); with node: the parsers of the viewer (a binary STL, a glTF with its own data, a glTF with a web address: no request leaves the page) |
 | `t/157_voice_tools.t` | transcribe (the multipart request: the file, the language, the task; the text; no text; a 413 said as the size sent; refusals), voices (the names and their words, a filter, none), create_voice (the request; a name the service has, a refusal with its reason; refusals) |
@@ -746,6 +754,7 @@ The checks are in `tools/ui-check/`:
 - `upload.js`: the "+" picks files (any kind): they go to the project's `uploads/` (a chip with a link each), and the next message names them; the chat file has the message. Needs a fresh fixture (the session runs in the root).
 - `revert-scroll.js`: reverting the last answer of a long chat keeps the page at its end, on a desktop and a phone-sized view (needs a fresh fixture: it adds long exchanges to the chat before the page opens). The history is built off the page and put in place in one step, then the page scrolls once to its end.
 - `bashfiles.js`: "copy the picture" makes the fake model ask for a bash call (`cp live.png copy.png`): the copy is shown inline with its download, live and after a reload, and the result on the page has no list of files.
+- `restart.js`: "failnext" makes the fake model fail its first request (a server error): the error line, the revert and the restart in its tag; a reload keeps the restart; the restart makes the same request again, which answers, and the chat keeps the question once. It needs the fake services and a server started with `AI_RETRIES=0` and `AICLI_CHECK_LLM`, on a fresh fixture.
 - `diff.js`: "diffdemo" makes the fake model write `demo.pl` twice (the second time one line changed): the page shows the write as a diff, its rows tinted and the code in the highlight classes (keywords, variables, numbers, strings, comments). It needs the fake services with the LLM port and a server started with `AICLI_CHECK_LLM` (the first lines of fake-services.py say how).
 - `multi.js`: "draw two cubes" makes the fake model answer with two calls at index 0: two tool lines, two pictures, each result's time, the header's totals (the times are live, not kept with the chat). It needs the fake services and a server started with `AICLI_CHECK_LLM` and `AICLI_CHECK_IMAGE` (the first lines of the file say how).
 - `model.js`: the 3D view of a model: a tool call that wrote an `.stl` gets the page's "view in 3D" button, the

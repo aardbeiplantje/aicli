@@ -293,6 +293,7 @@
 (function () {
   "use strict";
   var log = document.getElementById("log");
+  var restartable = false; // the last request of the session failed: the last exchange offers a restart
   // the end of the chat: where the page goes when something comes in. While the history is built off the
   // page nothing scrolls; stick says whether the reader is at the end (the scroll events keep it up to date).
   var building = false;
@@ -955,12 +956,19 @@
     if (s.session && s.switch) { headerBase += " (switching to " + s.switch + " when this answer is over)"; }
     headerShow();
     setVoice(s.voice);
+    restartable = !!s.restart;
+    refreshReverts();
   }
 
   var es = new EventSource("/events");
   es.onopen = function () { status.textContent = "connected"; };
   es.onerror = function () { status.textContent = "disconnected, retrying…"; };
   es.addEventListener("state", function (e) { setState(JSON.parse(e.data)); });
+  // a request of the turn failed (on), or the next turn or a revert took it away (off): the restart button
+  es.addEventListener("restart", function (e) {
+    restartable = !!JSON.parse(e.data).on;
+    refreshReverts();
+  });
   // the session's tool calls and their time, after each call
   es.addEventListener("stats", function (e) { toolStats = JSON.parse(e.data); headerShow(); });
   // the model changed the look: a name of the list, applied for this page only
@@ -1242,6 +1250,24 @@
     Array.prototype.forEach.call(log.querySelectorAll(".tag > button.revert"), function (b) {
       b.disabled = !last || b.parentNode.parentNode !== last || busy;
     });
+    // a restart: next to the revert of the last exchange, while a request of its turn failed (not while a turn runs)
+    Array.prototype.forEach.call(log.querySelectorAll(".tag > button.restart"), function (b) { b.parentNode.removeChild(b); });
+    var lastTag = last ? last.querySelector(":scope > .tag") : null;
+    if (restartable && !busy && lastTag) {
+      var rs = el("button");
+      rs.type = "button";
+      rs.className = "restart";
+      rs.textContent = "restart";
+      rs.title = "make the request that failed again, on the chat as it is (the tool runs before it stay)";
+      rs.addEventListener("click", restartTurn);
+      var rv = lastTag.querySelector("button.revert");
+      lastTag.insertBefore(rs, rv ? rv.nextSibling : null);
+    }
+  }
+  function restartTurn() {
+    fetch("/restart", { method: "POST", credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not restarted"); }); }
+    }).catch(function () { add("error", "the chat does not answer"); });
   }
   es.addEventListener("usage", function (e) {
     var text = JSON.parse(e.data).text;
