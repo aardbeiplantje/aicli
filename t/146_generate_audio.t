@@ -14,6 +14,8 @@ no warnings 'once';
 $::DEBUG = 0;
 use ai;
 use TestAI;
+# a slow tool is a job (package jobs): its call answers the job's id, and the job's text comes when it has ended
+sub exec_tool { return TestAI::finish_job(ai::execute_tool(@_)) }
 
 my $J = JSON::XS->new->canonical(1)->utf8;
 my $WAV = "RIFF\x24\x00\x00\x00WAVEfmt " . ("\0" x 40);
@@ -47,7 +49,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
 
 # the WAV, its request, its change in the journal
 {
-    my ($res, $err) = ai::execute_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['ocean waves on a shore', 'waves.wav', '5', '100', '3']);
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['ocean waves on a shore', 'waves.wav', '5', '100', '3']);
     ok(!$err, "a WAV is made") or diag($err);
     like($res, qr/wrote waves\.wav: \d+ bytes of WAV \(seconds 5, seed 3\)/, "the result names the file, the length and the seed");
     is(slurp("$ws/waves.wav"), $WAV, "the file is the WAV the service sent");
@@ -66,7 +68,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
 
 # the defaults: the length, the steps and the seed are the server's (5 s, 100 steps, seed 0); the name is audio_<seed>.wav
 {
-    my ($res, $err) = ai::execute_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['rain on a roof']);
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['rain on a roof']);
     ok(!$err, "a prompt alone is enough") or diag($err);
     like($res, qr/wrote audio_0\.wav: \d+ bytes of WAV \(seconds 5, seed 0\)/, "no output name: audio_<seed>.wav, the defaults named");
     is_deeply($J->decode($REQ[-1]{data}), {model => 'audioldm2', prompt => 'rain on a roof', seed => 0},
@@ -78,7 +80,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
 # a file of that name already there is kept as it is: the sound goes to the first free name, and the result names it
 {
     spew("$ws/waves.wav", "old sound");
-    my ($res, $err) = ai::execute_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['wind', 'waves.wav']);
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['wind', 'waves.wav']);
     ok(!$err, "a name already taken is made again") or diag($err);
     like($res, qr/\Awrote waves-2\.wav: /, "the sound goes to waves-2.wav, and the result names it");
     is(slurp("$ws/waves.wav"), "old sound", "the file that was there stays as it was");
@@ -101,7 +103,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
     );
     for my $case (@refuse) {
         my ($args, $re, $what) = @$case;
-        my ($res, $err) = ai::execute_tool('generate_audio', 'GENERATE_AUDIO_5e1c', $args);
+        my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', $args);
         ok($err, "refused: $what") or diag($res);
         like($err // '', $re, "  and the reason says so");
     }
@@ -112,7 +114,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
 {
     my $asked = scalar @REQ;
     local $::ORIG_ENV{AI_AUDIO_URL} = '';
-    my ($res, $err) = ai::execute_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'x.wav']);
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'x.wav']);
     like($err // '', qr/not available here/, "no AI_AUDIO_URL: the tool is refused as not available");
     eval { tools::generate_audio_5e1c(['hi', 'x.wav']) };
     like($@, qr/no audio service is set up \(AI_AUDIO_URL\)/, "and the handler says what is missing");
@@ -122,7 +124,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
 # an answer that is not a WAV is an error, and leaves no file
 {
     $REPLY = sub { {code => 200, error => undef, headers => {}, body => '{"error":"busy"}'} };
-    my ($res, $err) = ai::execute_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'bad.wav']);
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'bad.wav']);
     like($err // '', qr/the audio service sent no WAV/, "an answer that is not a WAV is an error");
     ok(!-e "$ws/bad.wav" && !glob("$ws/.aicli-*"), "and leaves no file or temp file");
     $REPLY = sub { {code => 200, error => undef, headers => {}, body => $WAV} };

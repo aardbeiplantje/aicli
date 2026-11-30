@@ -927,6 +927,21 @@ sub execute_tool {
     my $fn = $t && tools->can(lc $t->{tag});
     return "", "[ERROR] Unknown tool '$tool'" unless $fn;
     return "", "[ERROR] tool '$tool' is not available here" unless tools::available($k);
+    # a slow tool runs as a job (package jobs): its call answers the job's id at once, the result comes later
+    if ($t->{job} and !$tools::ASYNC) {
+        my $job = eval {local $tools::ASYNC = 1; &{$fn}($t_args)};
+        if($@){
+            chomp(my $err = $@);
+            return "", truncate_output("[ERROR] problem running tool '$tool': $err");
+        }
+        return truncate_output($job // ""), undef unless ref($job) eq 'tools::job';
+        my $rec = eval {jobs::start($k, $job, args => $t_args)};
+        if($@){
+            chomp(my $err = $@);
+            return "", truncate_output("[ERROR] problem running tool '$tool': $err");
+        }
+        return "job $rec->{id} started ($k): its result comes into the chat when it is done (the job tool lists the jobs and cancels one)", undef;
+    }
     my $ret = eval {&{$fn}($t_args)};
     if($@){
         chomp(my $err = $@);
@@ -2335,6 +2350,7 @@ sub chat_completion {
     log::info("User input: $input");
     apply_pending_model(); # a switch the model asked for in the last turn: this turn uses it
     return 0 if over_budget();
+    jobs::deliver();
     append_messages({role => 'user', content => to_text($input)});
     return run_turn();
 }
@@ -2377,6 +2393,7 @@ sub run_turn {
     my $compacted = 0; # after a "context too long" error, once per input
     while(1){
         last if utils::aborted();
+        jobs::deliver(); # the results of the jobs that ended since the last request
         if($max_turns and ++$turn > $max_turns){
             log::error("${colors::red_color}stopped after $max_turns tool turns (AI_MAX_TURNS)${colors::reset_color}");
             $ok = 0;
@@ -2450,12 +2467,12 @@ sub run_turn {
             }
             last;
         }
-        last unless length($answer) or @$native;
+        last unless length($answer) or @$native or jobs::undelivered();
 
         # handle tools
         my ($newturns, undef, $r) = handle_llm_response(\$answer, undef, $native);
         append_messages(@{$r // []});
-        last unless $newturns;
+        last unless $newturns or jobs::undelivered();
         if(stuck_check($ai::TURN_ERRORS, \%stuck)){
             my ($first) = split m/\n/, $stuck{text};
             log::error("${colors::red_color}stopped: the same error came back $stuck{count} turns in a row (AI_LOOP_LIMIT): $first${colors::reset_color}");
@@ -4367,6 +4384,13 @@ sub fit_readline {
     return;
 }
 
+# a queued turn for the results of jobs (the web interface wakes an idle chat with one): it runs only while a result
+# waits, since a turn of the user's that came first may have taken it
+sub job_turn {
+    return 0 unless jobs::deliver();
+    return run_turn();
+}
+
 sub chat_loop {
     $::LOOP = 1;
     # the web interface (ui.pm) takes the place of the input: no readline, no status line
@@ -4397,11 +4421,12 @@ sub chat_loop {
         }
         # a restart (the web page's button: the input gives it as a hash) makes the failed request again
         my $restart = ref($chat_request) eq 'HASH' && $chat_request->{restart};
+        my $job_turn = ref($chat_request) eq 'HASH' && $chat_request->{job_turn};
         next if !$restart and $chat_request =~ m/^\s*$/;
         {
             local $BUSY = 1;
             emit(turn => {state => 'start'});
-            eval {($restart ? restart_turn() : chat_completion($chat_request)); 1}
+            eval {($restart ? restart_turn() : $job_turn ? job_turn() : chat_completion($chat_request)); 1}
                 or do {
                     my $err = $@ =~ s/\s+\z//r;
                     log::error(${colors::red_color}.$err.${colors::reset_color});
@@ -4414,6 +4439,7 @@ sub chat_loop {
 }
 
 sub cleanup_chat {
+    jobs::end_local();            # the local jobs of this process end with it
     return unless $$ == $MAIN_PID; # never from a forked tool process
     $TUI->close() if $TUI;        # the whole screen scrolls again
     return unless $::T;
@@ -5004,6 +5030,139 @@ sub _kv_print {
     return $s;
 }
 
+#------------------------------------------------------------------------------
+# Jobs. A slow tool (an image, a sound, a 3D model, a conversion: the tools flagged job) runs as a job of the event loop: its call
+# answers the job's id at once, and the chat goes on. The job's result comes into the chat when it is done, as a user message
+# ("[job J1 (generate_image): done]" and the tool's text): between two requests of the turn that runs (so an answer that is being
+# written takes it when it is over), or, when the chat is idle, as a turn of its own (the web interface queues it: $jobs::WAKE).
+# Jobs run in parallel (AI_MAX_JOBS, 8 by default). A local job ends with the process: its child is killed, its request dropped.
+# A remote one (a 3D model: the service keeps it) goes on in the service; generate_3d_status asks it again.
+package jobs;
+
+our %JOB;     # id => {id, tool, state (running, done, failed, cancelled), text, finish, cancel, child, wake, remote, started, ended}
+our @DELIVER; # the ids of the jobs that ended and whose result is not in the chat yet
+our $SEQ = 0;
+our $WAKE;    # set by the web interface's worker: queues a turn for an idle chat
+
+sub running { return scalar grep {$JOB{$_}{state} eq 'running'} keys %JOB }
+
+# the jobs in progress, and the results not yet delivered: the web master keeps an idle worker that has any
+sub _changed {
+    ai::emit(jobs => {pending => running() + scalar(@DELIVER)});
+    return;
+}
+
+# A job the tool started (its tools::job, see tools::_http and tools::_run): its record, at once
+sub start {
+    my ($tool, $job, %o) = @_;
+    my $max = $::ORIG_ENV{AI_MAX_JOBS} // 8;
+    die "too many jobs running ($max at most, AI_MAX_JOBS): wait for one, or cancel one (the job tool)\n" if running() >= $max;
+    my $id = 'J'.(++$SEQ);
+    my $rec = $JOB{$id} = {id => $id, tool => $tool, state => 'running', started => Time::HiRes::time(), pid => $$,
+        finish => $job->{finish}, cancel => $job->{cancel}, wake => $o{wake} // 1, remote => $job->{remote} // 0,
+        args => $o{args} // []};
+    my $go = $job->{start} // sub {
+        my ($done) = @_;
+        $rec->{child} = loop::spawn($job->{worker}, timeout => $job->{timeout}, on_done => $done);
+    };
+    # a start that dies (no program, no connection) fails the job: it takes no slot of the parallel jobs any more
+    my $ok = eval {$go->(sub {_finish($id, @_)}); 1};
+    my $err = $@;
+    if (!$ok and $rec->{state} eq 'running') {
+        $rec->{state} = 'failed';
+        $rec->{text}  = ($err =~ s/ at \S+ line \d+\.?\n?\z//r) =~ s/\s+\z//r;
+        $rec->{ended} = Time::HiRes::time();
+        delete @$rec{qw(finish cancel child)};
+        _changed();
+        die $err;
+    }
+    log::error("job $id: $err") if !$ok; # it ended before the start died: its result is in the chat already
+    _changed();
+    return $rec;
+}
+
+# the job ended: its result is kept for the chat; an idle chat is woken for it, a busy one takes it at its next safe point
+sub _finish {
+    my ($id, @args) = @_;
+    my $rec = $JOB{$id} or return;
+    return unless $rec->{state} eq 'running'; # cancelled: its end is nobody's
+    my $text = eval {$rec->{finish}->(@args)};
+    if ($@) {
+        $rec->{state} = 'failed';
+        $rec->{text}  = ($@ =~ s/ at \S+ line \d+\.?\n?\z//r) =~ s/\s+\z//r;
+    } else {
+        $rec->{state} = 'done';
+        $rec->{text}  = $text // '';
+    }
+    $rec->{ended} = Time::HiRes::time();
+    delete @$rec{qw(finish cancel child)};
+    # a file the job wrote is offered on the page, as a tool's call would offer it
+    if ($rec->{state} eq 'done') {
+        my $file = eval {tools::offered_file($rec->{tool}, $rec->{args}, $WORKSPACE, $rec->{text})};
+        ai::emit(file => {path => $file, v => tools::file_version($WORKSPACE, $file)}) if defined $file;
+    }
+    push @DELIVER, $id;
+    _changed();
+    $WAKE->() if $rec->{wake} and $WAKE and !$ai::BUSY;
+    return;
+}
+
+# the results not in the chat yet go into it: a user message each, the job's id and state first. Returns how many.
+sub deliver {
+    return 0 unless @DELIVER;
+    my @msgs = map {
+        my $r = $JOB{$_};
+        +{role => 'user', content => ai::to_text("[job $r->{id} ($r->{tool}): $r->{state}]\n".($r->{text} // ''))}
+    } @DELIVER;
+    @DELIVER = ();
+    ai::append_messages(@msgs);
+    _changed();
+    return scalar @msgs;
+}
+
+sub undelivered { return scalar @DELIVER }
+
+sub cancel {
+    my ($id) = @_;
+    my $rec = $JOB{$id} or die "no job $id\n";
+    return "job $id is $rec->{state}" unless $rec->{state} eq 'running';
+    $rec->{state} = 'cancelled';
+    $rec->{ended} = Time::HiRes::time();
+    $rec->{cancel}->() if $rec->{cancel};
+    my $child = $rec->{child};
+    kill('KILL', -$child->{pid}, $child->{pid}) if $child and $child->{pid};
+    delete @$rec{qw(finish cancel child)};
+    _changed();
+    return "job $id cancelled";
+}
+
+# the process ends: its local jobs end with it (a remote job goes on in its service)
+sub end_local {
+    for my $id (grep {$JOB{$_}{state} eq 'running' and !$JOB{$_}{remote} and $JOB{$_}{pid} == $$} keys %JOB) {
+        eval {cancel($id)};
+    }
+    return;
+}
+
+sub _seq { my ($id) = @_; my ($n) = $id =~ m/(\d+)/; return $n // 0 }
+
+sub listing {
+    my @ids = sort {_seq($a) <=> _seq($b)} keys %JOB;
+    return "no jobs in this chat" unless @ids;
+    return join("\n", map {status($_)} @ids);
+}
+
+sub status {
+    my ($id) = @_;
+    my $rec = $JOB{$id} or die "no job $id\n";
+    my $secs = ($rec->{ended} // Time::HiRes::time()) - $rec->{started};
+    my $line = sprintf("job %s (%s): %s, %.0f s", $id, $rec->{tool}, $rec->{state}, $secs);
+    return $line unless $rec->{state} ne 'running' and length($rec->{text} // '');
+    return "$line\n$rec->{text}";
+}
+
+1;
+
 package tools;
 
 # Define available tools for the AI system prompt
@@ -5186,6 +5345,7 @@ EOb
         available => sub {length($::ORIG_ENV{AI_SEARXNG_URL} // '') ? 1 : 0},
     },
     generate_image => {
+        job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "generate an image from a text prompt with a local image model: z-image-turbo (the default: fast, about 30 seconds for 1024 x 1024) or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), or flux2-klein-4b (FLUX.2 klein 4B: four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024). With a picture of the workspace (image) it edits that picture by the prompt instead (qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape). The PNG is written to the output name in the workspace. The same model, prompt, size, steps and seed give the same image",
         syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\nGENERATE_IMAGE_3a7c",
         properties  => {
@@ -5203,6 +5363,7 @@ EOb
         available => sub {(length($::ORIG_ENV{AI_IMAGE_URL} // '') and ai::flag_allows('AI_IMAGE', 'image')) ? 1 : 0},
     },
     speech => {
+        job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "speak a text with the local speech model (Qwen3-TTS) in a voice: the WAV file is written to the output name in the workspace. The voice is the name of a voice the server has; the same text, voice, language and seed give the same audio",
         syntax => "///SPEECH_7e2b+EO_a0c3+EO_4f81+EO_d26e+EO_19b7+EO_c5f0\n{{text}}\nEO_a0c3[LENGTH({{text}})]\n{{voice}}\nEO_4f81[LENGTH({{voice}})]\n{{output}}\nEO_d26e[LENGTH({{output}})]\n{{language}}\nEO_19b7[LENGTH({{language}})]\n{{seed}}\nEO_c5f0[LENGTH({{seed}})]\nSPEECH_7e2b",
         properties  => {
@@ -5217,6 +5378,7 @@ EOb
         available => sub {length($::ORIG_ENV{AI_SPEECH_URL} // '') ? 1 : 0},
     },
     generate_audio => {
+        job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "generate a sound from a text prompt with the local audio model (AudioLDM 2): the WAV file is written to the output name in the workspace, a 16 kHz mono clip of the length asked (1 to 10 seconds; about 50 seconds for a 5 second clip). The same prompt, length, steps and seed give the same sound",
         syntax => "///GENERATE_AUDIO_5e1c+EO_7d3a+EO_e52c+EO_91b8+EO_c04f+EO_2f6e\n{{prompt}}\nEO_7d3a[LENGTH({{prompt}})]\n{{output}}\nEO_e52c[LENGTH({{output}})]\n{{seconds}}\nEO_91b8[LENGTH({{seconds}})]\n{{steps}}\nEO_c04f[LENGTH({{steps}})]\n{{seed}}\nEO_2f6e[LENGTH({{seed}})]\nGENERATE_AUDIO_5e1c",
         properties  => {
@@ -5232,6 +5394,7 @@ EOb
         available => sub {(length($::ORIG_ENV{AI_AUDIO_URL} // '') and ai::flag_allows('AI_AUDIO', 'audio')) ? 1 : 0},
     },
     generate_3d => {
+        job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "make a 3D model from a picture of one object in the workspace with the local 3D model (TRELLIS.2): the object is cut out (by the picture's transparency, or its background is removed), and the model is written to the output name: a textured binary glTF (.glb, the default), the mesh alone as a .glb (faster), or an STL (.stl) of the mesh for a 3D printer, in millimetres: a closed solid, or hollow with walls of hollow_mm and a drain hole (cheaper to print; resin drains out). It takes minutes: about 4 at resolution 512, about 15 to 20 at 1024 (the default), less without a texture; the service makes one model at a time. The call answers at once with the job's id, and the chat goes on meanwhile: the model is written to the output name when the job is done (generate_3d_status with the id gives the job's state, and writes the model if it is not written yet). The same picture, resolution and seed give the same model",
         syntax => "///GENERATE_3D_4c9a+EO_8b13+EO_d7e0+EO_25fa+EO_93c6+EO_e4b8+EO_6a1d+EO_f05c+EO_b3d1+EO_7c2e+EO_5e91+EO_a24c\n{{input}}\nEO_8b13[LENGTH({{input}})]\n{{output}}\nEO_d7e0[LENGTH({{output}})]\n{{resolution}}\nEO_25fa[LENGTH({{resolution}})]\n{{seed}}\nEO_93c6[LENGTH({{seed}})]\n{{background}}\nEO_e4b8[LENGTH({{background}})]\n{{faces}}\nEO_6a1d[LENGTH({{faces}})]\n{{texture_size}}\nEO_f05c[LENGTH({{texture_size}})]\n{{format}}\nEO_b3d1[LENGTH({{format}})]\n{{size_mm}}\nEO_7c2e[LENGTH({{size_mm}})]\n{{hollow_mm}}\nEO_5e91[LENGTH({{hollow_mm}})]\n{{drain_mm}}\nEO_a24c[LENGTH({{drain_mm}})]\nGENERATE_3D_4c9a",
         properties  => {
@@ -5252,9 +5415,19 @@ EOb
         # when the server lists a 3D model)
         available => sub {(length($::ORIG_ENV{AI_3D_URL} // '') and ai::flag_allows('AI_3D', '3d')) ? 1 : 0},
     },
+    job => {
+        description => "the jobs of this chat: a slow tool (a picture, a sound, a speech, a 3D model, a conversion) runs as a job, and its call answers the job's id at once; the job's result comes into the chat when it is done. With no id: the jobs and their states. With an id: the job's state, and its result when it is done. With action cancel: the job is stopped (a local job's child is killed; its request dropped). A 3D model's job is also asked by generate_3d_status",
+        syntax => "///JOB_6b1d+EO_1f8e+EO_9a4c\n{{id}}\nEO_1f8e[LENGTH({{id}})]\n{{action}}\nEO_9a4c[LENGTH({{action}})]\nJOB_6b1d",
+        properties  => {
+            "id"     => {type => "string", description => "The job's id, as its call answered it (J1, J2, ...); empty for all the jobs"},
+            "action" => {type => "string", description => "cancel to stop the job; empty to ask its state"},
+        },
+        required => [],
+        available => sub {$ai::IN_AGENT ? 0 : 1},
+    },
     generate_3d_status => {
         description => "the state of a 3D job that generate_3d started, by the job's id (3d_ and 32 hex digits, as generate_3d answered it): its progress while it runs, or that it is done (its model is written to the output name when it is done: this call writes it if no watch has yet), or that it failed. An interrupted job (the service stopped) is resumed by the service from its finished stages",
-        syntax => "///STATUS_3D_7f2a+EO_3a9c+EO_c5d4\n{{id}}\nEO_3a9c[LENGTH({{id}})]\n{{output}}\nEO_c5d4[LENGTH({{output}})]\nSTATUS_3D_7f2a",
+        syntax => "///GENERATE_3D_STATUS_7f2a+EO_3a9c+EO_c5d4\n{{id}}\nEO_3a9c[LENGTH({{id}})]\n{{output}}\nEO_c5d4[LENGTH({{output}})]\nGENERATE_3D_STATUS_7f2a",
         properties  => {
             "id"     => {type => "string", description => "The job's id, as generate_3d answered it"},
             "output" => {type => "string", description => "The file to write the model to in the workspace, when it is done: the name generate_3d was given; empty for the job's id with .glb (or .stl for an STL)"},
@@ -5316,6 +5489,7 @@ EOb
         available => sub {ai::vision_allowed() ? 1 : 0},
     },
     convert => {
+        job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "convert a picture with ImageMagick and write it to the output name: a smaller size (the proportions are kept, a picture is never made bigger), a crop, a turn, another format (by the name: png, jpg, gif, webp, bmp, tif), the quality of jpg and webp, and the colours: gray (black and white) or sepia. The metadata (GPS, camera) is removed and the picture turned upright. Input and output are in the workspace",
         syntax => "///CONVERT_5d1a+EO_c7e2+EO_0b93+EO_4a6f+EO_e18c+EO_7d20+EO_b5f9+EO_3c61+EO_b1f7\n{{input}}\nEO_c7e2[LENGTH({{input}})]\n{{output}}\nEO_0b93[LENGTH({{output}})]\n{{width}}\nEO_4a6f[LENGTH({{width}})]\n{{height}}\nEO_e18c[LENGTH({{height}})]\n{{crop}}\nEO_7d20[LENGTH({{crop}})]\n{{rotate}}\nEO_b5f9[LENGTH({{rotate}})]\n{{quality}}\nEO_3c61[LENGTH({{quality}})]\n{{colour}}\nEO_b1f7[LENGTH({{colour}})]\nCONVERT_5d1a",
         properties  => {
@@ -6029,11 +6203,6 @@ sub generate_3d_4c9a {
     my $limit = $::ORIG_ENV{AI_3D_TIMEOUT} // 3600;
     my $every = $::ORIG_ENV{AI_3D_POLL} // 5;
     my %common = (proxy => $proxy, follow => 0, connect_timeout => 10);
-    my $watch = sub {  # the watch of a started job: its outcome is the model's text, or the error
-        my ($id) = @_;
-        _watch_3d(base => $base, id => $id, common => \%common, every => $every, limit => $limit, ext => $ext, name => $name,
-                  body => \%body, first => 'wait', done => _job_done_3d($id, $ext, $name, \%body));
-    };
     # the start: its POST answers the id (or the error); a stop before that cancels the job the service just started
     my $post = sub {
         my ($done, $started) = @_;
@@ -6054,25 +6223,25 @@ sub generate_3d_4c9a {
             });
         });
     };
+    my $jid;
     my $job_obj = bless({
-        start => sub {  # (a sub-agent: its job of the loop, waited for as it is)
+        start => sub {  # the start answers the id; then the watch follows the job until it is done (its outcome is the job's)
             my ($done) = @_;
             $post->($done, sub {
-                my ($jid) = @_;
+                ($jid) = @_;
                 _watch_3d(base => $base, id => $jid, common => \%common, every => $every, limit => $limit, ext => $ext,
                           name => $name, first => 'wait', done => $done);
             });
         },
         finish => sub { _finish_3d($_[0], $ext, $name, \%body) },
+        remote => 1, # the service keeps the job: it goes on when aicli ends
+        cancel => sub { # the job is cancelled in the service (its watch ends with the job's failure)
+            return unless length($jid // '');
+            loop::http(%common, url => "$base/v1/3d/generations/$jid", method => 'delete', timeout => 30, keep_on_abort => 1,
+                headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {});
+        },
     }, 'tools::job');
-    return _wait_job($job_obj) if $tools::ASYNC;
-    # the chat: the start answers the id, then the watch goes on in the background; the tool answers at once
-    my ($over, $early, $jid);
-    $post->(sub { $early = $_[0]; $over = 1 }, sub { ($jid) = @_; $over = 1; $watch->($jid) });
-    loop::run(sub {$over});
-    die "$early->{error}\n" if $early;
-    my $when = ($body{resolution} // 1024) == 512 ? 'about three minutes' : 'fifteen to twenty minutes';
-    return "the 3D job $jid is running in the service: its model goes to $name when it is done ($when at this resolution), and the chat goes on meanwhile. generate_3d_status $jid gives its state.";
+    return _wait_job($job_obj); # a job of the chat (package jobs) and of a sub-agent; a direct call waits for the model
 }
 
 # the watch of a 3D job (its id in the service): its state asked on a timer (AI_3D_POLL seconds) until it is done, an interrupted
@@ -6180,9 +6349,21 @@ sub _finish_3d {
         $to, length($model), $what, $job->{options}{resolution} // $body->{resolution} // 1024, $body->{seed} // 0, $job->{seconds} // 0));
 }
 
+# job: the jobs of this chat (package jobs): the list, a job's state or result, or its cancel. A 3D model's job is asked by
+# generate_3d_status (its id is the service's, the call of a 3D model gives it when its job is done).
+sub job_6b1d {
+    my ($t_args) = @_;
+    my ($id, $action) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
+    die "action: cancel, or empty\n" if length($action) and $action ne 'cancel';
+    return jobs::listing() unless length $id;
+    die "a 3D model's job is asked by generate_3d_status\n" if $id =~ m/\A3d_/;
+    return jobs::cancel($id) if $action eq 'cancel';
+    return jobs::status($id);
+}
+
 # generate_3d_status: a 3D job of generate_3d, by its id: its progress while it runs (and the watch that writes its model when it
 # is done), the model written (it was done before), or its failure. An interrupted job (the service stopped) is resumed.
-sub status_3d_7f2a {
+sub generate_3d_status_7f2a {
     my ($t_args) = @_;
     my ($id, $out) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
     die "no job id: the id generate_3d gave (3d_ and 32 hex digits)\n" unless $id =~ m/\A3d_[0-9a-f]{32}\z/;

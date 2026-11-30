@@ -6,6 +6,7 @@ use strict; use warnings;
 use FindBin;
 use File::Temp ();
 use JSON::XS ();
+use Time::HiRes ();
 
 our $ROOT = "$FindBin::Bin/..";
 our $TMP;
@@ -164,6 +165,19 @@ sub mock_agent_http {
 }
 
 # the messages of request number $i (0 based) as sent to the API
+# A tool call of a slow tool answers its job's id (package jobs): the loop runs until that job has ended, and the call's
+# answer is the job's text, or its error when it failed. Any other answer goes through unchanged.
+sub finish_job {
+    my ($res, $err) = @_;
+    return ($res, $err) if defined $err;
+    my ($id) = ($res // '') =~ m/\Ajob (J\d+) started/ or return ($res, $err);
+    my $t = Time::HiRes::time();
+    loop::run(sub { $jobs::JOB{$id}{state} ne 'running' or Time::HiRes::time() - $t > 20 });
+    my $rec = $jobs::JOB{$id} or return (undef, "no job $id");
+    return (undef, $rec->{text}) if $rec->{state} eq 'failed' or $rec->{state} eq 'cancelled';
+    return ($rec->{text}, undef);
+}
+
 sub sent_messages {
     my ($i) = @_;
     return JSON::XS::decode_json($REQUESTS[$i]{data})->{messages};

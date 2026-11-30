@@ -435,6 +435,26 @@ unless a request names its own `proxy`; web tools pass
 none. `loop::http` always sets the proxy option, also to empty, so libcurl
 never reads the environment on its own. Web requests carry no API key.
 
+## Jobs
+
+`package jobs` (ai.pm). A tool with `job => 1` in `$tools::TOOLS` (`convert`, `generate_image`, `speech`,
+`generate_audio`, `generate_3d`) runs as a job. `execute_tool()` calls its handler with `$tools::ASYNC` set, so the
+handler returns a `tools::job` (`start`, `finish`, and `cancel` or `remote`) instead of waiting, and `jobs::start()`
+registers it on the event loop. The call answers `job J<n> started (<tool>)` at once, and the chat goes on.
+
+When the job ends (`jobs::_finish`), its result is kept, the file it wrote is offered on the page (a `file` event, as
+for a call), and its id waits in `@DELIVER`. `jobs::deliver()` puts the waiting results into the chat as user messages:
+`[job J1 (generate_image): done]` and the tool's text. `chat_completion` and each request of `run_turn` take them, so a
+result that comes while the model answers is in the chat at its next request. An idle web chat is woken for a result
+(`$jobs::WAKE`, set by worker.pm: a `{job_turn => 1}` input). The terminal chat takes results at its next input,
+because readline blocks while it waits.
+
+Jobs run in parallel, at most `AI_MAX_JOBS` (8 by default). The `job` tool lists them, shows one, or cancels one. A
+cancelled HTTP job is dropped when its answer comes: its transfer is not cut short. A 3D job is cancelled in the service
+(DELETE). The records are in memory only. `jobs::end_local()` ends the chat's local jobs when the process ends; a remote
+job (a 3D model) goes on in the service, and `generate_3d_status` takes it up again. A sub-agent's call runs its tool
+itself and waits for it: it is not one of the chat's jobs.
+
 ## Sub-agents
 
 `package agent`. `agent::launch($task)` creates one (queued when
@@ -497,7 +517,8 @@ A tool is an entry in `$tools::TOOLS` plus a sub in package `tools` named
 after the lowercased tag of its `syntax` (`bash_7c48`, `write_edf5`, ...). The
 sub gets an arrayref of arguments (bytes), returns the result or dies with the
 error. Tag and argument sentinels are derived from `syntax` in the `BEGIN`
-block.
+block. A tool that takes long (a service, a process) sets `job => 1` in its entry: its call is a job (see Jobs below),
+and its handler returns a `tools::job` when `$tools::ASYNC` is set.
 
 ```
 ///BASH_7c48+EO_dfd7        header: tag + one sentinel per argument
@@ -536,7 +557,8 @@ How they run:
 | speech | the same for the speech service (`AI_SPEECH_URL`): the WAV, named by `speech_output()` (a taken name gets `free_name()`'s next one), written by `_write_whole`; the answer must start with RIFF; `offered_file()` reads the name from the result. Only with `AI_SPEECH_URL` |
 | generate_audio | the same for the audio service (`AI_AUDIO_URL`, AudioLDM 2): the WAV, named by `audio_output()`, written by `_write_whole`; the answer must start with RIFF; `offered_file()` reads the name from the result. Only with `AI_AUDIO_URL` |
 | generate_3d | a job of several requests (`AI_3D_URL`, TRELLIS.2): POST `/v1/3d/generations` (the picture in base64, checked by `_image_type`) answers a job id (a 413 of the web server in front: `_model3d_too_large`, the sizes and the advice to shrink it), `GET .../ID` is asked on a `loop::timer` every `AI_3D_POLL` seconds until the job is completed or failed (`AI_3D_TIMEOUT` stops asking), `GET .../ID/content` is the model (a GLB must start with `glTF`; an STL is 84 bytes and 50 a face, as its count says), written by `_write_whole` and named by `model3d_output()` (`.glb` or `.stl`) and `free_name()`. The format `mesh` asks for `texture: false`, `stl` for `format: stl` and its `size_mm`, `hollow_mm` and `drain_mm` (an STL only; a drain only with a hollow). For the main agent the start (POST) is waited for, the tool answers the job's id at once, and the watch (`_watch_3d`) goes on on the event loop: it asks the state on a timer and, when the job is done, downloads the model and writes it (`_finish_3d`; the outcome is kept by id in `%DONE3D`, and the watch's log line says it). A sub-agent's call is one `tools::job` whose `start` chains the same requests (waited for by `_wait_job()`, handed back as it is). A stop during the start cancels the job (DELETE); after it the job goes on in the service, and a watch the program ends leaves it to the service. An interrupted job is resumed by the service (POST `.../resume`, once). Offered by `AI_3D` like the other generators (the capability `3d`) |
-| generate_3d_status | the state of a job by its id (`status_3d_7f2a`): running (the progress, and its watch from now on), done (the model written by its watch, or written now when no watch has it), failed, or interrupted (the service is asked to resume it, then the watch follows). The outcome of a job that was written is kept (`%DONE3D`), so asking again sends nothing. `output` names the file (default the job's id with `.glb` or `.stl`); an id that is not a job's id is refused |
+| generate_3d_status | the state of a job by its id (`generate_3d_status_7f2a`): running (the progress, and its watch from now on), done (the model written by its watch, or written now when no watch has it), failed, or interrupted (the service is asked to resume it, then the watch follows). The outcome of a job that was written is kept (`%DONE3D`), so asking again sends nothing. `output` names the file (default the job's id with `.glb` or `.stl`); an id that is not a job's id is refused |
+| job | the jobs of this chat: the list, one job's state and result, or its cancel (see Jobs) | in-process (package `jobs`), no process |
 | transcribe | `tools::_http` to `AI_ASR_URL` (the recognizer of `/voice`): a multipart body (`ai::multipart_body`, `ai::asr_parts`) with the file, the language and, for translate, the task; the text of the JSON answer |
 | voices, create_voice | `tools::_http` to the speech service (`AI_SPEECH_URL`): `GET /v1/audio/voices` (the names and the words of their recordings, a name filter), `POST /v1/audio/voices` (multipart: the WAV, `ref_text`, `name`; 409 is a name the service has) |
 | agent | `agent::launch` + `agent::wait` |
@@ -694,6 +716,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/147_bash_pictures.t` | a bash call on the web page: the pictures and sounds it made or changed are offered (a file event with a version, the model's result lists them, the history has them), a change to anything else and a failed call offer nothing |
 | `t/156_generate_3d.t` | the generate_3d tool and generate_3d_status (the call answers at once, the watch writes the model when the loop runs, the status states, a resume, the stops during the start and after it) (a textured GLB, the mesh alone, an STL with its size, a hollow STL with its walls and drain): the job's requests (the start's body: the picture in base64 and the options as the service names them; the state asked until it is done; the download), the GLB written whole and journaled, the default name (the picture's name), a name taken goes to the next free one, the refusals (no request made), the service's refusals and failures (busy, too large (413), a reason, no job id, a failed job, a lost job, a download that is not a model), a job over `AI_3D_TIMEOUT`, a sub-agent's call (a job of the loop), a stop, the file offered |
 | `t/161_restart.t` | a restart of a failed request: the request sent again is the one that failed, byte for byte, and the tool runs before it are not run again; a cut answer is taken out (kept in `chat.archive`) and the request is the one before it; a restart with no failure does nothing; the failure marker (set by a failed request, cleared by a restart or a revert, the `restart` events); the `/restart` command; the page's restart as the input item `{restart => 1}` |
+| `t/162_jobs.t` | jobs (package jobs): a call answers its job's id at once, parallel jobs, the cap (AI_MAX_JOBS), a result delivered once (a user message with the id and state), a failed job, a cancel (the job tool; a late answer is nobody's), the job tool's list, status and refusals, the wake of an idle chat and no wake of a busy one, a start that dies takes no slot, a local job ends with the process and a remote one goes on, the web master's idle check keeps a worker with jobs |
 | `t/160_highlight.t` | syntax highlighting: the languages (tags, extensions), the tokens of each language (lossless, the classes), the lines, the terminal colours; diffs as rows (`ai::diff_rows`: the old or new text per line, the gaps, the maximum) and as the terminal draws them; the page's `diff` event (show_changes with an event sink, a binary file by its name); with node: the page's highlighter gives the same tokens as highlight.pm |
 | `t/158_model_view.t` | the 3D view of a model on the page: `/viewer.js` and the `.js` files of `ai/ui/vendor/three` behind the login (nothing else of that directory, no `..`), `GET /file` sends a `.glb` and an `.stl` as downloads, the page's import map and no script from outside, the vendored files as `NOTICE` names them (checksums, no other `.js`, the MIT license); with node: the parsers of the viewer (a binary STL, a glTF with its own data, a glTF with a web address: no request leaves the page) |
 | `t/157_voice_tools.t` | transcribe (the multipart request: the file, the language, the task; the text; no text; a 413 said as the size sent; refusals), voices (the names and their words, a filter, none), create_voice (the request; a name the service has, a refusal with its reason; refusals) |

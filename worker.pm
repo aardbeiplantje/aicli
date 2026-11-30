@@ -54,6 +54,7 @@ sub serve {
     $SIG{INT}  = sub { $::ABORT = 1 if $ai::BUSY };
     $SIG{TERM} = sub { $::ABORT = 1 if $ai::BUSY };
     $ui::RELAY = \&_relay;
+    $jobs::WAKE = sub { push @ui::queue, {job_turn => 1} }; # a finished job: an idle chat runs its turn
     $ai::EVENT_SINK = \&ui::publish;
     $log::on_error = sub { ui::publish(failed => {text => ai::web_text($_[0])}) };
     loop::watch($sock, \&_readable);

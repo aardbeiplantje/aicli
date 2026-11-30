@@ -14,6 +14,8 @@ $::DEBUG = ($ENV{DEBUG}//"0") == "1"?1:0;
 
 use ai;
 use TestAI;
+# a slow tool is a job (package jobs): its call answers the job's id, and the job's text comes when it has ended
+sub exec_tool { return TestAI::finish_job(ai::execute_tool(@_)) }
 use File::Temp ();
 use File::Basename ();
 use MIME::Base64 ();
@@ -98,7 +100,7 @@ sub run_quiet {
     write_file("$ws/shot.png", $PNG);
     ok(tools::available('convert'), "stub: convert is there where a magick program is");
 
-    my ($res, $err) = ai::execute_tool('convert', 'CONVERT_5d1a', ['shot.png', 'out.jpg', '800', '', '', '', '80']);
+    my ($res, $err) = exec_tool('convert', 'CONVERT_5d1a', ['shot.png', 'out.jpg', '800', '', '', '', '80']);
     ok(!$err, "stub: a conversion runs") or diag($err);
     like($res, qr{converted shot\.png to out\.jpg}, "stub: the result names both files");
 
@@ -124,7 +126,7 @@ sub run_quiet {
 
     # a file of that name already there stays as it was: the picture goes to the first free name
     write_file("$ws/out.jpg", "old");
-    my ($again) = ai::execute_tool('convert', 'CONVERT_5d1a', ['shot.png', 'out.jpg']);
+    my ($again) = exec_tool('convert', 'CONVERT_5d1a', ['shot.png', 'out.jpg']);
     like($again // '', qr/\Awrote out-2\.jpg: converted shot\.png to out-2\.jpg/, "stub: the result names the new file");
     is(slurp_file("$ws/out.jpg"), 'old', "stub: the file that was there stays");
     is(slurp_file("$ws/out-2.jpg"), 'stub-output', "stub: the picture is the new file");
@@ -161,13 +163,13 @@ sub run_quiet {
     );
     foreach my $case (@refused){
         my ($args, $re) = @$case;
-        my (undef, $e) = ai::execute_tool('convert', 'CONVERT_5d1a', $args);
+        my (undef, $e) = exec_tool('convert', 'CONVERT_5d1a', $args);
         like($e // '', $re, "refused: ".join(' ', map {"'$_'"} @$args));
     }
     ok(!glob("$ws/o*") && !-e "$ws/o.jpg", "refused: nothing was written");
 
     # the program fails: the reason is the result, and nothing is written
-    my (undef, $e) = ai::execute_tool('convert', 'CONVERT_5d1a', ['fail.png', 'o.jpg']);
+    my (undef, $e) = exec_tool('convert', 'CONVERT_5d1a', ['fail.png', 'o.jpg']);
     like($e // '', qr/exit code: 3/, "failed: the reason of the program is the error");
     ok(!-e "$ws/o.jpg" && !glob("$ws/.aicli-convert-*"), "failed: no output and no temp file");
 }
@@ -175,7 +177,7 @@ sub run_quiet {
 {
     my $ws = fresh_stub(AI_CONVERT_MAX => 10);
     write_file("$ws/shot.png", $PNG);
-    my (undef, $e) = ai::execute_tool('convert', 'CONVERT_5d1a', ['shot.png', 'o.jpg']);
+    my (undef, $e) = exec_tool('convert', 'CONVERT_5d1a', ['shot.png', 'o.jpg']);
     like($e // '', qr/more than AI_CONVERT_MAX \(10\)/, "limit: a bigger input is refused by AI_CONVERT_MAX");
 }
 
@@ -186,17 +188,17 @@ sub run_quiet {
     write_file("$ws/shot.png", $PNG);
     my %option = (gray => ['-colorspace', 'Gray'], sepia => ['-sepia-tone', '80%']);
     for my $c ('gray', 'Gray', 'sepia') {
-        my (undef, $e) = ai::execute_tool('convert', 'CONVERT_5d1a', ['shot.png', 'c.png', '', '', '', '', '', $c]);
+        my (undef, $e) = exec_tool('convert', 'CONVERT_5d1a', ['shot.png', 'c.png', '', '', '', '', '', $c]);
         ok(!$e, "colour: '$c' runs") or diag($e);
         my @args = map {s/^ARG //r} grep {/^ARG /} lines_of("$ws/stub.log");
         my ($flag, $value) = @{$option{lc $c}};
         my ($at) = grep {$args[$_] eq $flag} 0 .. $#args;
         ok(defined $at && $args[$at + 1] eq $value, "colour: '$c' is the option $flag $value");
     }
-    ai::execute_tool('convert', 'CONVERT_5d1a', ['shot.png', 'c.png']);
+    exec_tool('convert', 'CONVERT_5d1a', ['shot.png', 'c.png']);
     my @plain = map {s/^ARG //r} grep {/^ARG /} lines_of("$ws/stub.log");
     ok(!grep({$_ eq '-colorspace' || $_ eq '-sepia-tone'} @plain), "colour: none adds no option, the colours are kept");
-    my (undef, $e) = ai::execute_tool('convert', 'CONVERT_5d1a', ['shot.png', 'c.png', '', '', '', '', '', 'negative']);
+    my (undef, $e) = exec_tool('convert', 'CONVERT_5d1a', ['shot.png', 'c.png', '', '', '', '', '', 'negative']);
     like($e // '', qr/colour must be gray \(black and white\) or sepia: negative/, "colour: another one is refused");
 }
 
@@ -228,7 +230,7 @@ sub run_quiet {
 {
     my $ws = fresh_stub(AI_IMAGE_MAX => 10);
     write_file("$ws/shot.png", $PNG);
-    my (undef, $e) = ai::execute_tool('image', 'IMAGE_4e0b', ['shot.png']);
+    my (undef, $e) = exec_tool('image', 'IMAGE_4e0b', ['shot.png']);
     like($e // '', qr/more than AI_IMAGE_MAX \(10\), and could not be made smaller: ImageMagick wrote no JPEG/,
         "shrink: a program that writes no JPEG is refused");
     ok(!glob("$ws/aicli-shrink-*") && !@tools::IMAGES, "shrink: nothing is queued, no temp file");
@@ -262,21 +264,21 @@ SKIP: {
     my $ws = fresh_real();
     ok(run_quiet({}, $real, '-size', '100x50', 'xc:red', "$ws/red.png") == 0, "real: a test picture is made");
 
-    my ($r, $e) = ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', 'small.jpg', '40']);
+    my ($r, $e) = exec_tool('convert', 'CONVERT_5d1a', ['red.png', 'small.jpg', '40']);
     ok(!$e, "real: a resize runs") or diag($e);
     is($dims->('small.jpg'), '40 20', "real: resized to the width, the proportions kept");
 
-    ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', 'big.png', '200', '200']);
+    exec_tool('convert', 'CONVERT_5d1a', ['red.png', 'big.png', '200', '200']);
     is($dims->('big.png'), '100 50', "real: a picture is never made bigger");
 
-    ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', 'crop.png', '', '', '20x10+5+5']);
+    exec_tool('convert', 'CONVERT_5d1a', ['red.png', 'crop.png', '', '', '20x10+5+5']);
     is($dims->('crop.png'), '20 10', "real: a crop");
 
-    ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', 'turn.png', '', '', '', '90']);
+    exec_tool('convert', 'CONVERT_5d1a', ['red.png', 'turn.png', '', '', '', '90']);
     is($dims->('turn.png'), '50 100', "real: a turn by 90 degrees");
 
     for my $f (qw(png gif webp bmp tif)){
-        ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', "f.$f"]);
+        exec_tool('convert', 'CONVERT_5d1a', ['red.png', "f.$f"]);
     }
     ok(substr($magic->('f.png'), 0, 4) eq "\x89PNG", "real: png written");
     ok(substr($magic->('f.gif'), 0, 3) eq 'GIF', "real: gif written");
@@ -284,8 +286,8 @@ SKIP: {
     ok(substr($magic->('f.bmp'), 0, 2) eq 'BM', "real: bmp written");
     ok(substr($magic->('f.tif'), 0, 4) =~ m/\A(?:II\*\0|MM\0\*)\z/, "real: tif written");
 
-    ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', 'q10.jpg', '', '', '', '', '10']);
-    ai::execute_tool('convert', 'CONVERT_5d1a', ['red.png', 'q95.jpg', '', '', '', '', '95']);
+    exec_tool('convert', 'CONVERT_5d1a', ['red.png', 'q10.jpg', '', '', '', '', '10']);
+    exec_tool('convert', 'CONVERT_5d1a', ['red.png', 'q95.jpg', '', '', '', '', '95']);
     ok(-s "$ws/q10.jpg" < -s "$ws/q95.jpg", "real: a lower quality makes a smaller jpg");
     @tools::CHANGES = ();
 
@@ -301,7 +303,7 @@ SKIP: {
     my $big = fresh_real(AI_IMAGE_MAX => 300000);
     ok(run_quiet({}, $real, '-size', '1500x1500', 'xc:', '+noise', 'Random', "$big/noise.png") == 0, "real: a big picture is made");
     ok(-s "$big/noise.png" > 300000, "real: and it is bigger than the limit");
-    my ($ir, $ie) = ai::execute_tool('image', 'IMAGE_4e0b', ['noise.png']);
+    my ($ir, $ie) = exec_tool('image', 'IMAGE_4e0b', ['noise.png']);
     ok(!$ie, "real: an oversized picture is made smaller") or diag($ie);
     like($ir // '', qr{image/jpeg, \d+ bytes, made from \d+ bytes}, "real: the result says it was made smaller");
     my $img = $tools::IMAGES[0] // {};

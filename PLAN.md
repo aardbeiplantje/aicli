@@ -322,6 +322,25 @@ account in its path. Renaming a login does not move its projects.
   a device image that needs one adds it itself. The android stage uses JDK 21 (Debian trixie has no
   JDK 17); not yet checked against the Android Gradle Plugin it would build with.
 
+## Open: jobs (slow tools)
+
+The slow tools are jobs (AGENTS.md, "Jobs"). Open:
+
+- **A result while the terminal waits.** The terminal chat takes a job's result at its next input:
+  readline blocks while it waits, so a picture finished meanwhile is not shown until the user types.
+  A wake-up needs readline's event hook running the event loop (Term::ReadLine::Gnu; not verified here).
+  Open question: should the result print at once with a line, or wait for the next input?
+- **A cancel does not stop an HTTP transfer.** `job ... cancel` on `generate_image`, `speech`,
+  `generate_audio` or `convert` drops the answer when it comes; the request runs to its end (an image can
+  take minutes). Stopping it needs the curl handle of `loop::http` to be aborted.
+- **The records are in memory.** A restart forgets the chat's jobs. A 3D model's job can be found again by
+  its id (`generate_3d_status`); the others are lost with the process.
+- **A 3D job's progress is not in the `job` tool.** `job J<n>` shows the state and the seconds; the service's
+  stage and step are shown by `generate_3d_status` only.
+- **The web master's keep-alive is tested on its decision, not on a worker running a job.** An idle worker
+  with pending jobs is kept (`_idle_check`); a job that never ends keeps its worker until the job's own
+  timeout ends it (`AI_3D_TIMEOUT`; `AI_IMAGE_TIMEOUT`, `AI_SPEECH_TIMEOUT`, `AI_AUDIO_TIMEOUT`: an hour each).
+
 ## Ideas, not started
 
 - **Sub-agent roles:** a config file with endpoints and models, a `role`

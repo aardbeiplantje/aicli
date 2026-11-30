@@ -14,6 +14,8 @@ no warnings 'once';
 $::DEBUG = 0;
 use ai;
 use TestAI;
+# a slow tool is a job (package jobs): its call answers the job's id, and the job's text comes when it has ended
+sub exec_tool { return TestAI::finish_job(ai::execute_tool(@_)) }
 
 my $J = JSON::XS->new->canonical(1)->utf8;
 my $WAV = "RIFF\x24\x00\x00\x00WAVEfmt " . ("\0" x 40);
@@ -47,7 +49,7 @@ ok(tools::available('speech'), "available: the speech service is set");
 
 # the WAV, its request, its change in the journal
 {
-    my ($res, $err) = ai::execute_tool('speech', 'SPEECH_7e2b', ['Good morning.', 'ana', 'morning.wav', 'en', '5']);
+    my ($res, $err) = exec_tool('speech', 'SPEECH_7e2b', ['Good morning.', 'ana', 'morning.wav', 'en', '5']);
     ok(!$err, "a WAV is made") or diag($err);
     like($res, qr/wrote morning\.wav: \d+ bytes of WAV \(voice ana\)/, "the result names the file and the voice");
     is(slurp("$ws/morning.wav"), $WAV, "the file is the WAV the service sent");
@@ -68,7 +70,7 @@ ok(tools::available('speech'), "available: the speech service is set");
 # result names it
 {
     spew("$ws/morning.wav", "old sound");
-    my ($res, $err) = ai::execute_tool('speech', 'SPEECH_7e2b', ['Good evening.', 'ana', 'morning.wav']);
+    my ($res, $err) = exec_tool('speech', 'SPEECH_7e2b', ['Good evening.', 'ana', 'morning.wav']);
     ok(!$err, "a name already taken is made again") or diag($err);
     like($res, qr/\Awrote morning-2\.wav: /, "the sound goes to morning-2.wav, and the result names it");
     is(slurp("$ws/morning.wav"), "old sound", "the file that was there stays as it was");
@@ -79,7 +81,7 @@ ok(tools::available('speech'), "available: the speech service is set");
 
 # the default name: speech_<voice>.wav
 {
-    my ($res) = ai::execute_tool('speech', 'SPEECH_7e2b', ['Hello.', 'ben']);
+    my ($res) = exec_tool('speech', 'SPEECH_7e2b', ['Hello.', 'ben']);
     like($res, qr/wrote speech_ben\.wav:/, "no output name: speech_<voice>.wav");
     ok(-f "$ws/speech_ben.wav", "the file is there");
     @tools::CHANGES = ();
@@ -98,7 +100,7 @@ ok(tools::available('speech'), "available: the speech service is set");
     );
     for my $case (@refuse) {
         my ($args, $re, $what) = @$case;
-        my ($res, $err) = ai::execute_tool('speech', 'SPEECH_7e2b', $args);
+        my ($res, $err) = exec_tool('speech', 'SPEECH_7e2b', $args);
         ok($err, "refused: $what") or diag($res);
         like($err // '', $re, "  and the reason says so");
     }
@@ -108,7 +110,7 @@ ok(tools::available('speech'), "available: the speech service is set");
 # an answer that is not a WAV is an error, and leaves no file
 {
     $REPLY = sub { {code => 200, error => undef, headers => {}, body => '{"error":"no voice"}'} };
-    my ($res, $err) = ai::execute_tool('speech', 'SPEECH_7e2b', ['hi', 'ana', 'bad.wav']);
+    my ($res, $err) = exec_tool('speech', 'SPEECH_7e2b', ['hi', 'ana', 'bad.wav']);
     like($err // '', qr/the speech service sent no WAV/, "an answer that is not a WAV is an error");
     ok(!-e "$ws/bad.wav" && !glob("$ws/.aicli-*"), "and leaves no file or temp file");
     $REPLY = sub { {code => 200, error => undef, headers => {}, body => $WAV} };

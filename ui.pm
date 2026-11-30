@@ -223,6 +223,9 @@ sub input {
             loop::run(sub { @queue or !$::LOOP });
             return unless $::LOOP;
             my $item = shift @queue;
+            if(ref $item eq 'HASH' and $item->{job_turn}){
+                return $item; # chat_loop runs a turn for the results of the jobs
+            }
             if(ref $item eq 'HASH' and $item->{restart}){
                 return $item; # chat_loop makes the failed request again
             }
@@ -599,6 +602,11 @@ sub _worker_event {
     my $type = $ev->{event} // return;
     my $data = ref($ev->{data}) eq 'HASH' ? $ev->{data} : {};
     my $is_active = defined $active && $name eq $active;
+    if ($type eq 'jobs') {
+        # the worker's jobs in progress (and their results not in the chat yet): an idle worker with any is kept
+        $w->{jobs} = $data->{pending} // 0;
+        return;
+    }
     if ($type eq 'create') {
         # the model's new session in its project: made now (the name is the worker's)
         _create_session($name, $data->{name} // '');
@@ -739,7 +747,7 @@ sub _idle_check {
     my $now = time();
     for my $name (keys %worker) {
         my $w = $worker{$name};
-        next if $w->{busy} or $w->{closing} or $w->{fake};
+        next if $w->{busy} or $w->{closing} or $w->{fake} or ($w->{jobs} // 0);
         next if defined $active and $name eq $active;
         next if $now - $w->{seen} < $IDLE;
         _stop_worker($name);

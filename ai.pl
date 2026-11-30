@@ -517,6 +517,9 @@ C<bash> (the common tools on the PATH). An optional filter is a regular
 expression for the names. The list is kept for the rest of the process. Only
 the profiles are offered; the system prompt does not carry the list.
 
+The slow tools (B<convert>, B<generate_image>, B<speech>, B<generate_audio>, B<generate_3d>) are jobs: the call
+answers the job's id at once, and the result comes into the chat when the job is done (see B<job>).
+
 =item B<convert>
 
 Convert a picture with ImageMagick (the C<magick> or C<convert> program on the
@@ -569,6 +572,12 @@ The state of a job of B<generate_3d>, by its id (C<3d_> and 32 hex digits, as th
 its progress while it runs (and its model is written when it is done), its failure, or an interrupted job, which the
 service resumes from its finished stages. C<output> names the file (default: the job's id with C<.glb> or C<.stl>);
 a job's model is written once, and asking again gives the same answer. Only with B<AI_3D_URL> set, and by B<AI_3D>.
+
+=item B<job>
+
+The jobs of this chat: with no argument the list; with an id (C<J1>, C<J2>, ...) that job's state and its result;
+with C<cancel> the job is stopped. A cancelled HTTP job's answer is dropped when it comes, its transfer is not cut
+short; a 3D model's job is cancelled in the service. A sub-agent does not have it.
 
 =item B<transcribe>
 
