@@ -4,7 +4,9 @@
 // exchange of a running job with its job, and on a phone the status is above the chat, with no sideways scroll.
 // Needs the fake services and a fresh fixture (see "Testing the page in a browser" in AGENTS.md):
 //   python3 tools/ui-check/fake-services.py 8790 8791 &
-//   AICLI_CHECK_PORT=8772 AICLI_CHECK_LLM=http://127.0.0.1:8790/v1 AICLI_CHECK_IMAGE=http://127.0.0.1:8791/rocm sh tools/ui-check/start-server.sh
+//   AI_IMAGE=1 AICLI_CHECK_PORT=8772 AICLI_CHECK_LLM=http://127.0.0.1:8790/v1 AICLI_CHECK_IMAGE=http://127.0.0.1:8791/rocm sh tools/ui-check/start-server.sh
+// (AI_IMAGE=1: the generate_image tool is offered, the fake model's list has no capability for it. Stop the
+// server of an earlier run first: a server on the same port keeps the page, and the new one does not start.)
 //   AICLI_URL=http://127.0.0.1:8772 AICLI_STATE=<state dir> NODE_PATH=$(npm root -g) node jobs.js
 const fs = require('fs');
 const { open, state } = require('./common');
@@ -67,6 +69,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     return lis.length >= 2 && last && last.querySelector('.jstate') && last.querySelector('.jstate').textContent === 'running';
   }, null, { timeout: 30000 });
   const before = (chat().match(/draw a cube bigpicture/g) || []).length;
+  // the revert of the new exchange comes with its answer, after the turn: until then the last revert in the
+  // page is an earlier exchange's, which stays disabled (so the click waits for the new one, enabled)
+  await p.waitForFunction(() => { const r = document.querySelectorAll('#log .tag button.revert');
+    return r.length > 0 && !r[r.length - 1].disabled; }, null, { timeout: 30000 });
   const revert = p.locator('#log .tag button.revert').last();
   await revert.click();
   await revert.click();

@@ -115,7 +115,8 @@ class Llm(BaseHTTPRequestHandler):
             events.append({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_copy', 'type': 'function',
                 'function': {'name': 'bash', 'arguments': json.dumps(args)}}]}}]})
             events.append({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})
-        elif body.get('tools') and messages and messages[-1].get('role') != 'tool':
+        elif body.get('tools') and messages and messages[-1].get('role') != 'tool' and '[job ' not in last_user:
+            # (a message that tells the result of a job is not a question: the model answers it in text)
             # "two" in the message asks for two pictures in one answer: both calls at index 0, as some
             # servers send them, with an id each
             last = next((m.get('content') or '' for m in reversed(messages) if m.get('role') == 'user'), '')
