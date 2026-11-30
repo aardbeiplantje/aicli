@@ -241,4 +241,95 @@ is(jobs::undelivered(), 0, "nothing waits");
     is(scalar(@TestAI::REQUESTS), 0, "a queued turn with nothing waiting asks nothing");
 }
 
+# 15. the model is told the result comes by itself: the start answer and a running job's state say not to ask again
+{
+    my ($res9, $err9) = image('cube9.png');
+    like($res9 // '', qr/its result comes into the chat when it is done, by itself\. Nothing is to do meanwhile: end your answer/,
+        "the start answer says the result comes by itself");
+    my $j9 = started($res9);
+    my ($st9) = job_tool($j9);
+    like($st9 // '', qr/\Ajob $j9 \(generate_image\): running, \d+ s\nits result comes into the chat by itself when it is done: end your answer/,
+        "a running job's state says the same");
+    answer();
+    ok(-f "$ws/cube9.png", "the job ends") or diag($jobs::JOB{$j9}{text});
+    jobs::deliver();
+}
+
+# 16. a result the model reads through the job tool is not delivered into the chat again
+{
+    my ($res10) = image('cube10.png');
+    my $j10 = started($res10);
+    answer();
+    my ($shown) = job_tool($j10);
+    like($shown // '', qr/\Ajob $j10 \(generate_image\): done, \d+ s\nwrote cube10\.png/, "the job tool shows the result");
+    is(jobs::undelivered(), 0, "so it is not waiting for the chat any more");
+    is(jobs::deliver(), 0, "and it is not delivered again");
+}
+
+# 17. an answer with no picture says what the service sent (its code and its body), not only that there is none
+{
+    my ($res11) = image('cube11.png');
+    my $j11 = started($res11);
+    answer({code => 200, error => undef, headers => {}, body => '{"error":"the queue is full"}'});
+    is($jobs::JOB{$j11}{state}, 'failed', "the job failed");
+    like($jobs::JOB{$j11}{text} // '', qr/\Athe image service sent no image \(HTTP 200\): \{"error":"the queue is full"\}\z/,
+        "and says what came back");
+    jobs::deliver();
+}
+
+# 18. a job's result is not a question: it does not start an exchange (a revert takes only what a question started)
+{
+    ok(!ai::is_user_input({role => 'user', content => "[job J1 (generate_image): done]\nwrote cube.png: 1 bytes"}),
+        "a job's result is not an exchange's question");
+    ok(ai::is_user_input({role => 'user', content => "draw a cube"}), "a question is");
+}
+
+# 19. a revert stops the jobs its taken-out exchange started: a running one is cancelled, its answer is not written, its record goes
+{
+    my ($res12) = image('cube12.png');
+    my $j12 = started($res12);
+    ok($j12, "a job in the last exchange") or diag($res12);
+    ai::append_messages({role => 'user', content => 'draw a cube'}, {role => 'tool', tool_call_id => 'call_12', content => $res12});
+    my @gone = ai::rewind_chat(1);
+    ok(scalar(@gone), "the exchange is taken out of the chat") or diag("nothing was taken out");
+    ok(!$jobs::JOB{$j12}, "and its job is forgotten");
+    is(jobs::running(), 0, "so no job runs");
+    answer();    # the picture comes after the revert: nobody's
+    ok(!-e "$ws/cube12.png", "its late picture is not written");
+    is(jobs::undelivered(), 0, "and nothing is delivered for it");
+}
+
+# 20. the page's stop of a job: the worker stops it at once, and an unknown job is a failure of the page, not an error
+{
+    require worker;
+    my ($res13) = image('cube13.png');
+    my $j13 = started($res13);
+    worker::_message({job_cancel => $j13});
+    is($jobs::JOB{$j13}{state}, 'cancelled', "the page's stop cancels the job");
+    answer();
+    ok(!-e "$ws/cube13.png", "its late picture is not written");
+    my $ok = eval {worker::_message({job_cancel => 'J999'}); 1};
+    ok($ok, "a stop of an unknown job is not an error of the chat");
+}
+
+# 21. the list the page's status shows: the jobs event carries it, the master keeps it and gives it in the state
+{
+    my @EV;
+    local $ai::EVENT_SINK = sub { push @EV, [@_] };
+    my ($res14) = image('cube14.png');
+    my $j14 = started($res14);
+    my ($ev) = grep {$_->[0] eq 'jobs'} @EV;
+    my ($row) = grep {$_->{id} eq $j14} @{$ev->[1]{list} // []};
+    is($row ? $row->{state} : undef, 'running', "the jobs event lists the job as running");
+    ok($ev->[1]{now} > 0, "with the time it was made");
+    local $ui::active = 'tst';
+    local %ui::worker = (tst => {});
+    ui::_worker_event('tst', {event => 'jobs', data => $ev->[1]});
+    is(scalar(@{$ui::worker{tst}{joblist}{list}}), scalar(@{$ev->[1]{list}}), "the master keeps the list of the worker");
+    my $st = ui::_master_state();
+    is(scalar(@{$st->{jobs}{list}}), scalar(@{$ev->[1]{list}}), "and gives it in the page's state");
+    answer();
+    jobs::deliver();
+}
+
 done_testing();

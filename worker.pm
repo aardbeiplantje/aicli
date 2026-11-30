@@ -121,6 +121,12 @@ sub _message {
             return;
         }
         push @ui::queue, {restart => 1};
+    } elsif (exists $m->{job_cancel}) {
+        # a job of the chat the page's status stops: at once, also while a turn runs (the job's result is then not delivered)
+        my $id = $m->{job_cancel} // '';
+        return ui::publish(failed => {text => "no job $id in this chat"})
+            unless $id =~ m/\AJ\d+\z/ and $jobs::JOB{$id};
+        jobs::cancel($id);
     } elsif (exists $m->{rewind}) {
         # the last n exchanges are taken out of the chat (the page shows the history again)
         my $n = "$m->{rewind}";

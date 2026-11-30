@@ -455,6 +455,16 @@ cancelled HTTP job is dropped when its answer comes: its transfer is not cut sho
 job (a 3D model) goes on in the service, and `generate_3d_status` takes it up again. A sub-agent's call runs its tool
 itself and waits for it: it is not one of the chat's jobs.
 
+The model is told that a result comes by itself: the start's answer, a running job's state and the job tool's description
+say so, since a poll resends the whole conversation and a model that polls spends its turn on it. A result the model
+reads through `job` is not delivered again (`jobs::status` takes it off `@DELIVER`).
+
+The web page shows the chat's jobs in a status beside the chat (on a phone above it): each job's tool, state and
+seconds, and a cancel for a running one (`POST /job/cancel`, the worker stops it at once, also during a turn). The
+list comes with the state and with each `jobs` event (`jobs::view()`). A revert (`rewind_chat`) takes the jobs of the
+exchange out too (`jobs::drop`: a running one is cancelled, its record goes), and a job's result is not an exchange's
+question (`is_user_input`).
+
 ## Sub-agents
 
 `package agent`. `agent::launch($task)` creates one (queued when
@@ -771,6 +781,9 @@ The checks are in `tools/ui-check/`:
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
+- `jobs.js`: the jobs status: a running job is shown with a cancel, a reload keeps it, a cancel writes no picture, a revert
+  takes out the exchange of a running job with its job, and on a phone the status is above the chat. It needs the fake
+  services and a server with `AI_IMAGE=1` (the image tool is offered by the flag when the model list has no capability).
 - `fake-services.py`: a fake chat (it asks for `generate_image` for each new message of the user, and answers in text after a tool result; "sound" in the message asks for `generate_audio`, "copy" for a bash call that copies a picture), a fake image service (a 256 pixel PNG) and a fake audio service (a WAV clip), so a turn runs without a model.
 - `audio.js`: a clip a tool made plays (the audio element) and downloads, live and after a reload. It needs the fake services with the audio service (`AICLI_CHECK_AUDIO`).
 - `files.js`: a picture a tool wrote is shown inline and downloads, live and after a reload; a tool line opens to the whole call; a follow-up picture goes to a new name and each entry keeps its own.

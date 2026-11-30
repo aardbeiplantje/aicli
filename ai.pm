@@ -940,7 +940,7 @@ sub execute_tool {
             chomp(my $err = $@);
             return "", truncate_output("[ERROR] problem running tool '$tool': $err");
         }
-        return "job $rec->{id} started ($k): its result comes into the chat when it is done (the job tool lists the jobs and cancels one)", undef;
+        return "job $rec->{id} started ($k): its result comes into the chat when it is done, by itself. Nothing is to do meanwhile: end your answer, and do not ask the job's state again and again (the job tool shows it, and cancels it)", undef;
     }
     my $ret = eval {&{$fn}($t_args)};
     if($@){
@@ -2243,6 +2243,7 @@ sub is_user_input {
     my ($m) = @_;
     return 0 unless ($m->{role} // '') eq 'user' and !is_tool_result($m);
     return 0 if ($m->{content} // '') =~ m/\A\[(?:Summary of the conversation so far|The older messages of this conversation)/;
+    return 0 if ($m->{content} // '') =~ m/\A\[job J\d+ \(/; # a job's result, taken in by package jobs
     return 1;
 }
 
@@ -2316,6 +2317,8 @@ sub rewind_chat {
     archive_messages(@gone);
     write_messages(@msgs);
     _failed(0); # the exchange that failed is gone
+    # the jobs the taken-out exchanges started are stopped: their results would come into the chat with no question
+    jobs::drop(map {m/\bjob (J\d+) started \(/g} map {$_->{content} // ''} @gone);
     return @gone;
 }
 
@@ -5035,7 +5038,7 @@ sub _kv_print {
 # answers the job's id at once, and the chat goes on. The job's result comes into the chat when it is done, as a user message
 # ("[job J1 (generate_image): done]" and the tool's text): between two requests of the turn that runs (so an answer that is being
 # written takes it when it is over), or, when the chat is idle, as a turn of its own (the web interface queues it: $jobs::WAKE).
-# Jobs run in parallel (AI_MAX_JOBS, 8 by default). A local job ends with the process: its child is killed, its request dropped.
+# Jobs run in parallel (AI_MAX_JOBS, 8 by default). A local job ends with the process: its child is killed; an HTTP job's answer is dropped.
 # A remote one (a 3D model: the service keeps it) goes on in the service; generate_3d_status asks it again.
 package jobs;
 
@@ -5046,10 +5049,24 @@ our $WAKE;    # set by the web interface's worker: queues a turn for an idle cha
 
 sub running { return scalar grep {$JOB{$_}{state} eq 'running'} keys %JOB }
 
-# the jobs in progress, and the results not yet delivered: the web master keeps an idle worker that has any
+# the jobs in progress, and the results not yet delivered: the web master keeps an idle worker that has any. The list is
+# what the page's status shows (see view), with the time it was made: the page counts the seconds of a running job itself
 sub _changed {
-    ai::emit(jobs => {pending => running() + scalar(@DELIVER)});
+    ai::emit(jobs => {pending => running() + scalar(@DELIVER), list => view(), now => Time::HiRes::time()});
     return;
+}
+
+# the jobs as the page shows them, the oldest first, the last 30 at most: its id, tool, state, when it started and ended,
+# and the first line of its text (a failure's reason, or a result's name)
+sub view {
+    my @ids = sort {_seq($a) <=> _seq($b)} keys %JOB;
+    splice(@ids, 0, @ids - 30) if @ids > 30;
+    return [map {
+        my $r = $JOB{$_};
+        my ($note) = split /\n/, ($r->{text} // ''), 2;
+        {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
+         note => substr($note // '', 0, 200)};
+    } @ids];
 }
 
 # A job the tool started (its tools::job, see tools::_http and tools::_run): its record, at once
@@ -5136,6 +5153,18 @@ sub cancel {
     return "job $id cancelled";
 }
 
+# jobs that are no longer wanted (their exchange was taken out of the chat by a revert): a running one is cancelled, its
+# result is not kept for the chat, and its record goes (the page does not show it any more)
+sub drop {
+    for my $id (grep {defined $JOB{$_}} @_) {
+        cancel($id) if $JOB{$id}{state} eq 'running';
+        @DELIVER = grep {$_ ne $id} @DELIVER;
+        delete $JOB{$id};
+    }
+    _changed();
+    return;
+}
+
 # the process ends: its local jobs end with it (a remote job goes on in its service)
 sub end_local {
     for my $id (grep {$JOB{$_}{state} eq 'running' and !$JOB{$_}{remote} and $JOB{$_}{pid} == $$} keys %JOB) {
@@ -5157,7 +5186,13 @@ sub status {
     my $rec = $JOB{$id} or die "no job $id\n";
     my $secs = ($rec->{ended} // Time::HiRes::time()) - $rec->{started};
     my $line = sprintf("job %s (%s): %s, %.0f s", $id, $rec->{tool}, $rec->{state}, $secs);
-    return $line unless $rec->{state} ne 'running' and length($rec->{text} // '');
+    return "$line\nits result comes into the chat by itself when it is done: end your answer, do not ask again"
+        if $rec->{state} eq 'running';
+    return $line unless length($rec->{text} // '');
+    # the model reads the text here: it is not delivered into the chat a second time
+    my $n = @DELIVER;
+    @DELIVER = grep {$_ ne $id} @DELIVER;
+    _changed() if @DELIVER != $n;
     return "$line\n$rec->{text}";
 }
 
@@ -5416,7 +5451,7 @@ EOb
         available => sub {(length($::ORIG_ENV{AI_3D_URL} // '') and ai::flag_allows('AI_3D', '3d')) ? 1 : 0},
     },
     job => {
-        description => "the jobs of this chat: a slow tool (a picture, a sound, a speech, a 3D model, a conversion) runs as a job, and its call answers the job's id at once; the job's result comes into the chat when it is done. With no id: the jobs and their states. With an id: the job's state, and its result when it is done. With action cancel: the job is stopped (a local job's child is killed; its request dropped). A 3D model's job is also asked by generate_3d_status",
+        description => "the jobs of this chat: a slow tool (a picture, a sound, a speech, a 3D model, a conversion) runs as a job, and its call answers the job's id at once; the job's result comes into the chat by itself when it is done, so do not ask a job's state again and again: end your answer and wait for it. With no id: the jobs and their states. With an id: the job's state, and its result when it is done. With action cancel: the job is stopped (a local job's child is killed; an HTTP job's answer is dropped when it comes). A 3D model's job is also asked by generate_3d_status",
         syntax => "///JOB_6b1d+EO_1f8e+EO_9a4c\n{{id}}\nEO_1f8e[LENGTH({{id}})]\n{{action}}\nEO_9a4c[LENGTH({{action}})]\nJOB_6b1d",
         properties  => {
             "id"     => {type => "string", description => "The job's id, as its call answered it (J1, J2, ...); empty for all the jobs"},
@@ -6015,7 +6050,11 @@ sub generate_image_3a7c {
         my $reply = eval {JSON::XS->new->utf8->decode($r->{body})};
         my $b64 = ref($reply) eq 'HASH' && ref($reply->{data}) eq 'ARRAY' && ref($reply->{data}[0]) eq 'HASH'
             ? $reply->{data}[0]{b64_json} : undef;
-        die "the image service sent no image\n" unless length($b64 // '');
+        unless (length($b64 // '')) {  # what came back, so that the chat says why
+            my $said = $r->{body} // '';
+            $said =~ s/\s+/ /g;
+            die "the image service sent no image (HTTP ".($r->{code} // 0)."): ".(length($said) ? substr($said, 0, 300) : 'an empty answer')."\n";
+        }
         my $png = MIME::Base64::decode_base64($b64);
         die "the image service sent no PNG\n" unless (_image_type($png) // '') eq 'image/png';
         # the name is taken now, as the picture is written: a picture of that name already there stays

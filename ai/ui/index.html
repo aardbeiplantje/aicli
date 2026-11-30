@@ -76,6 +76,22 @@
   @media (min-width: 700px) { #menu { left: auto; width: 680px; max-width: calc(100vw - 16px); border-left: 1px solid var(--line); } }
 
   main { max-width: 960px; margin: 0; padding: 16px; } /* left: the text starts at the left edge */
+  /* the jobs of the chat: a status, each job's tool, state and seconds, a cancel for a running one. On a phone it sits above the chat */
+  #jobs { padding: 12px 16px 0; }
+  #jobs[hidden] { display: none; }
+  #jobs h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  #joblist { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+  #joblist li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+  #joblist .jtool { font-family: ui-monospace, monospace; font-size: 13px; }
+  #joblist .jstate { color: var(--muted); }
+  #joblist .jstate.failed { color: var(--fg); font-weight: 600; }
+  #joblist .jsec { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #joblist button { font: inherit; font-size: 13px; padding: 1px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  @media (min-width: 900px) {
+    #page { display: grid; grid-template-columns: minmax(0, 1fr) 260px; align-items: start; }
+    #page > main { grid-column: 1; grid-row: 1; }
+    #jobs { grid-column: 2; grid-row: 1; position: sticky; top: 52px; border-left: 1px solid var(--line); padding: 16px; max-height: calc(100vh - 60px); overflow: auto; }
+  }
   #log { overflow-wrap: anywhere; }
   .msg { margin: 0 0 14px; white-space: pre-wrap; }
   /* an answer is markdown: the line breaks come from the markdown, not the source */
@@ -265,6 +281,11 @@
     </div>
   </div>
 </header>
+<div id="page">
+<aside id="jobs" hidden aria-label="jobs of this chat">
+  <h2>jobs</h2>
+  <ul id="joblist"></ul>
+</aside>
 <main>
   <div id="log"></div>
   <div id="wait" class="wait" hidden><span id="wait-spin" class="think-spin"></span><span id="wait-label"></span></div>
@@ -288,6 +309,7 @@
     </div>
   </form>
 </main>
+</div>
 <script>
 /*highlight.js*/
 (function () {
@@ -946,8 +968,54 @@
     }
     status.textContent = headerBase + stats;
   }
+  // the jobs of the chat: each one's tool, state and seconds, and a cancel for a running one. The server's clock comes with
+  // each list, so the seconds of a running job count here between the lists
+  var jobsEl = document.getElementById("jobs"), joblist = document.getElementById("joblist");
+  var jobsOffset = 0; // the server's clock minus this page's, in seconds
+  function jobSeconds(j) {
+    var end = j.ended != null ? j.ended : (Date.now() / 1000 + jobsOffset);
+    return Math.max(0, Math.round(end - j.started));
+  }
+  function renderJobs(d) {
+    var list = d && d.list ? d.list : [];
+    if (d && d.now) { jobsOffset = d.now - Date.now() / 1000; }
+    jobsEl.hidden = list.length === 0;
+    joblist.textContent = "";
+    list.forEach(function (j) {
+      var li = el("li");
+      var tool = el("span"); tool.className = "jtool"; tool.textContent = j.tool; li.appendChild(tool);
+      var id = el("span"); id.textContent = j.id; li.appendChild(id);
+      var st = el("span"); st.className = "jstate " + j.state; st.textContent = j.state; li.appendChild(st);
+      var sec = el("span"); sec.className = "jsec"; sec.dataset.started = j.started;
+      if (j.ended != null) { sec.dataset.ended = j.ended; }
+      sec.textContent = jobSeconds(j) + " s"; li.appendChild(sec);
+      if (j.state === "running") {
+        var b = el("button"); b.type = "button"; b.textContent = "cancel";
+        b.setAttribute("aria-label", "cancel job " + j.id);
+        b.addEventListener("click", function () { cancelJob(j.id); });
+        li.appendChild(b);
+      }
+      if (j.note) { li.title = j.note; }
+      joblist.appendChild(li);
+    });
+  }
+  function cancelJob(id) {
+    fetch("/job/cancel", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: id }) }).then(function (r) {
+        if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not stopped"); }); }
+      }).catch(function () { add("error", "the chat does not answer"); });
+  }
+  setInterval(function () {
+    var secs = joblist.querySelectorAll(".jsec[data-started]");
+    for (var i = 0; i < secs.length; i++) {
+      if (secs[i].dataset.ended) { continue; }
+      secs[i].textContent = Math.max(0, Math.round(Date.now() / 1000 + jobsOffset - parseFloat(secs[i].dataset.started))) + " s";
+    }
+  }, 1000);
+
   function setState(s) {
     setCurrent(s.model);
+    renderJobs(s.jobs);
     toolStats = s.tools || null;
     // the session, with its project in front: account/project/session (the root has no account)
     headerBase = s.session ? "session " + (s.project ? s.project + "/" : "") + s.session : "";
@@ -964,6 +1032,7 @@
   es.onopen = function () { status.textContent = "connected"; };
   es.onerror = function () { status.textContent = "disconnected, retrying…"; };
   es.addEventListener("state", function (e) { setState(JSON.parse(e.data)); });
+  es.addEventListener("jobs", function (e) { renderJobs(JSON.parse(e.data)); });
   // a request of the turn failed (on), or the next turn or a revert took it away (off): the restart button
   es.addEventListener("restart", function (e) {
     restartable = !!JSON.parse(e.data).on;

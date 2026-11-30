@@ -346,6 +346,7 @@ sub _master_state {
         voice   => $voice // 'unknown',
         # a rename the model asked for, done when its answer is over (the page shows it at a refresh)
         restart => ($restart_on{$name} ? 1 : 0), # the session's last request failed: the page offers a restart
+        jobs    => ($w && $w->{joblist}) ? $w->{joblist} : {list => [], now => time()}, # the page's status of the jobs
         (defined $pending_rename{$name} ? (rename => $pending_rename{$name}) : ()),
         (defined $pending_switch{$name} ? (switch => $pending_switch{$name}) : ()),
     };
@@ -603,8 +604,11 @@ sub _worker_event {
     my $data = ref($ev->{data}) eq 'HASH' ? $ev->{data} : {};
     my $is_active = defined $active && $name eq $active;
     if ($type eq 'jobs') {
-        # the worker's jobs in progress (and their results not in the chat yet): an idle worker with any is kept
+        # the worker's jobs in progress (and their results not in the chat yet): an idle worker with any is kept; the list
+        # is the page's status of the jobs, sent when it is the active session's
         $w->{jobs} = $data->{pending} // 0;
+        $w->{joblist} = {list => $data->{list} // [], now => $data->{now} // time()};
+        publish(jobs => $w->{joblist}) if $is_active;
         return;
     }
     if ($type eq 'create') {
@@ -676,6 +680,7 @@ sub _worker_gone {
     waitpid($w->{pid}, 0) if $w->{pid};
     my $is_active = defined $active && $name eq $active;
     publish(turn => {state => 'end'}) if $w->{busy} and $is_active;
+    publish(jobs => {list => [], now => time()}) if $is_active and $w->{joblist};
     publish(failed => {text => "the session '$name' stopped"}, session => $name) unless $w->{closing};
     publish_each(busy => sub { {list => _busy_list($_[0])} });
     return;
@@ -1783,6 +1788,17 @@ sub _dispatch {
         return _json($cn, 503, {error => "no session"}) unless defined $active;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
         _send_to($active, {rewind => 0 + $n});
+        return _json($cn, 202, {ok => \1});
+    }
+    # stop a job of the active session (the page's status of the jobs): at once, also during a turn
+    if($p eq '/job/cancel' and $m eq 'POST'){
+        my $d = eval { $::JSON->decode($body // '') };
+        my $id = ref $d eq 'HASH' ? $d->{id} : undef;
+        return _json($cn, 400, {error => "id: the job's id, as the status shows it (J1, J2, ...)"})
+            unless defined $id and !ref $id and $id =~ m/\AJ\d+\z/;
+        return _json($cn, 503, {error => "no session"}) unless defined $active;
+        return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
+        _send_to($active, {job_cancel => $id});
         return _json($cn, 202, {ok => \1});
     }
     # make the request that failed of the active session's turn again (a restart in the page)
