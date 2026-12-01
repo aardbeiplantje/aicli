@@ -561,6 +561,15 @@ sub _http_done {
     return;
 }
 
+# Stop an HTTP request now (a job's cancel, a revert): its transfer is taken out of the loop, which closes its connection, and its
+# on_done is called with the reason. A request that is over, or none, is left alone (returns false).
+sub http_abort {
+    my ($req, $why) = @_;
+    return 0 unless $req and defined $req->{key} and $http{$req->{key}} and $http{$req->{key}} == $req;
+    _http_done($req, $why // 'cancelled');
+    return 1;
+}
+
 # Run $worker_sub in a forked child (see utils::fork_child). timeout in
 # seconds, on_done is called with ($output, $exit_code, $signal, $why).
 sub spawn {

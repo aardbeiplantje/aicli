@@ -330,9 +330,15 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
   readline blocks while it waits, so a picture finished meanwhile is not shown until the user types.
   A wake-up needs readline's event hook running the event loop (Term::ReadLine::Gnu; not verified here).
   Open question: should the result print at once with a line, or wait for the next input?
-- **A cancel does not stop an HTTP transfer.** `job ... cancel` on `generate_image`, `speech`,
-  `generate_audio` or `convert` drops the answer when it comes; the request runs to its end (an image can
-  take minutes). Stopping it needs the curl handle of `loop::http` to be aborted.
+- **A cancelled HTTP job's service may go on.** `job ... cancel` on `generate_image`, `speech` or
+  `generate_audio` now closes the connection (`loop::http_abort`). Whether the image service stops its own
+  work when the connection closes is not checked here; if it does not, a cancel saves only the transfer.
+- **generate_3d_status cannot be used by the model.** `generate_3d` answers `job J<n> started`; the service's
+  id (`3d_` and 32 hex digits, the record's `service`) is set when the POST answers and is shown nowhere, but
+  `generate_3d_status` and its description ask for that id ("as generate_3d answered it"). So the model can only
+  ask `job J<n>`. Open: show the id (in the `job` tool's status of the job, or in the start's answer, which
+  cannot have it at once), or let generate_3d_status take the job's J-number. A check through `job` is covered
+  by the watching rule; a check through generate_3d_status is covered too (t/167) once it has an id.
 - **The records are in memory.** A restart forgets the chat's jobs. A 3D model's job can be found again by
   its id (`generate_3d_status`); the others are lost with the process.
 - **A 3D job's progress is not in the `job` tool.** `job J<n>` shows the state and the seconds; the service's

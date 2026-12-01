@@ -294,7 +294,7 @@ WRITE_edf5
 In text mode the result goes back as the next message, `[WRITE_edf5 RESULT_d170 ... RESULT_d170]`
 or `[WRITE_edf5 ERROR_9a78 ... ERROR_9a78]`. In native mode it is a tool message.
 
-The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one. A job ends with the chat's process, except a 3D model, which the service keeps (`generate_3d_status` takes it up again).
+The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). A job ends with the chat's process, except a 3D model, which the service keeps (`generate_3d_status` takes it up again).
 
 | Tool | What it does | How it runs |
 |------|--------------|-------------|

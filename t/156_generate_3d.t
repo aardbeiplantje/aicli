@@ -46,11 +46,13 @@ sub reset_service {
             content => sub { {code => 200, error => undef, body => $GLB} },
             delete  => sub { {code => 200, error => undef, body => ''} });
 }
+my (@HELD, $HOLD); # with $HOLD a start's POST is kept in @HELD until the test answers it (a cancel while the start waits for the id)
 {
     no warnings 'redefine';
     *loop::http = sub {
         my (%r) = @_;
         push @REQ, \%r;
+        if (($r{method} // '') eq 'post' and $HOLD) { push @HELD, \%r; return }
         my $reply;
         if (($r{method} // '') eq 'post' and $r{url} =~ m{/resume\z}) {
             $reply = $SVC{start}->(\%r);
@@ -412,6 +414,28 @@ is(tools::offered_file('generate_3d', ['vase.png', 'vase-model.glb'], $ws,
     ok(!-e "$ws/later.glb", "and nothing is written yet");
     is(tools::watching_3d(), 0, "no watch is left");
     $SVC{done} = {status => 'completed', seconds => 10, options => {resolution => 512}};
+    @tools::CHANGES = ();
+}
+
+# a cancel of the chat's job while its start waits for the service's id (the POST is held): the POST is not stopped (its answer is the
+# id), the job the service started is cancelled when the id comes (DELETE), and no watch is started for it
+{
+    reset_service(); @REQ = (); @HELD = ();
+    $HOLD = 1;
+    my ($res, $err) = ai::execute_tool('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'held.glb']);
+    ok(!$err, "the call answers its job") or diag($err);
+    my ($jid) = ($res // '') =~ m/\b(J\d+)\b/;
+    is(scalar(@HELD), 1, "the start waits: its POST is held");
+    is(jobs::cancel($jid), "job $jid cancelled", "the job is cancelled while its start waits");
+    ok(!(grep { ($_->{method} // '') eq 'delete' } @REQ), "no DELETE yet: the service has not given its id");
+    $HOLD = 0;
+    my $held = shift @HELD;
+    $held->{on_done}->({headers => {}, code => 200, error => undef,
+        body => $J->encode({id => '3d_000000000000000000000000000000ff', status => 'in_progress'})});
+    my ($del) = grep { ($_->{method} // '') eq 'delete' } @REQ;
+    ok($del && $del->{url} =~ m{/3d_000000000000000000000000000000ff\z}, "when the id comes, the job the service started is cancelled (DELETE)");
+    is(tools::watching_3d(), 0, "and no watch is started for it");
+    ok(!-e "$ws/held.glb", "and no model is written");
     @tools::CHANGES = ();
 }
 
