@@ -623,6 +623,11 @@ sub pending {
     return scalar(keys %http) + scalar(keys %child) + scalar(@timers);
 }
 
+# the HTTP transfers in progress (the ones a process waits for when it ends)
+sub transfers {
+    return scalar keys %http;
+}
+
 # one round: wait for whatever comes first, at most $max seconds, handle it
 sub step {
     my ($max) = @_;

@@ -5067,8 +5067,9 @@ sub _kv_print {
 # answers the job's id at once, and the chat goes on. The job's result comes into the chat when it is done, as a user message
 # ("[job J1 (generate_image): done]" and the tool's text): between two requests of the turn that runs (so an answer that is being
 # written takes it when it is over), or, when the chat is idle, as a turn of its own (the web interface queues it: $jobs::WAKE).
-# Jobs run in parallel (AI_MAX_JOBS, 8 by default). A local job ends with the process: its child is killed; an HTTP job's transfer is stopped (its connection is closed).
-# A remote one (a 3D model: the service keeps it) goes on in the service; generate_3d_status asks it again.
+# Jobs run in parallel (AI_MAX_JOBS, 8 by default). A local job ends with the process: its child is killed; an HTTP job's transfer
+# is stopped (its connection is closed). A remote one (a 3D model: its service has it) is cancelled in the service when the chat
+# ends (end_local); a stop of the turn does not end it.
 package jobs;
 
 our %JOB;     # id => {id, tool, state (running, done, failed, cancelled), text, finish, cancel, child, wake, remote, started, ended}
@@ -5125,9 +5126,9 @@ sub start {
         my ($done) = @_;
         $rec->{child} = loop::spawn($job->{worker}, timeout => $job->{timeout}, on_done => $done);
     };
-    # a start that dies (no program, no connection) fails the job: it takes no slot of the parallel jobs any more. The start gets
-    # a callback for the service's id of a 3D model (its record keeps it, see watching)
-    my $ok = eval {$go->(sub {_finish($id, @_)}, sub { $JOB{$id}{service} = $_[0] if $JOB{$id} }); 1};
+    # a start that dies (no program, no connection) fails the job: it takes no slot of the parallel jobs any more. The start gets a
+    # note callback (key, value) for the record: a 3D model's service id and its progress
+    my $ok = eval {$go->(sub {_finish($id, @_)}, sub { my ($k, $v) = @_; $JOB{$id}{$k} = $v if $JOB{$id} }); 1};
     my $err = $@;
     if (!$ok and $rec->{state} eq 'running') {
         $rec->{state} = 'failed';
@@ -5192,21 +5193,12 @@ sub undelivered { return scalar @DELIVER }
 # The calls of a turn that are all checks of jobs still running (the job tool, asked for one job, not a cancel) need nothing
 # from the model: the result comes into the chat by itself when the job is done (see _finish). The turn ends there, and the
 # model is not asked again: it asked again and again, each time a request to the local model, while the picture was made.
-# The 3D model's state (generate_3d_status, by the service's id) is a check of the same kind while its job of this chat runs
-# (the record keeps the id, see start): its result comes into the chat by itself too. A 3D job that no chat job waits for (a
-# watch that generate_3d_status started) is not one: its result would not come into the chat, so the model goes on.
 # The calls are the records the turn ran (@ai::CALLS_RUN: native or in the text). Call it after the calls ran. An empty
 # list, a call that is not a check, a job that is not running: false.
 sub watching {
     my ($calls) = @_;
     return 0 unless @{$calls // []};
     for my $c (@$calls) {
-        my @args = ref($c->{args}) eq 'ARRAY' ? @{$c->{args}} : ();
-        if (($c->{k} // '') eq 'generate_3d_status') {
-            my $sid = utils::trim($args[0] // '');
-            return 0 unless length($sid) and grep {$_->{state} eq 'running' and ($_->{service} // '') eq $sid} values %JOB;
-            next;
-        }
         return 0 unless ($c->{k} // '') eq 'job' and ref($c->{args}) eq 'ARRAY';
         my ($id, $action) = map {$_ // ''} @{$c->{args}}[0, 1];
         return 0 if $action eq 'cancel' or !length($id);
@@ -5241,10 +5233,16 @@ sub drop {
     return;
 }
 
-# the process ends: its local jobs end with it (a remote job goes on in its service)
+# the process ends: its running jobs end with it. A local one is killed (its child) or its transfer is stopped. A remote one (a 3D
+# model) is cancelled in its service too: nothing would collect its model, so the service's work is stopped. The cancels are sent
+# and waited for, at most 10 seconds.
 sub end_local {
-    for my $id (grep {$JOB{$_}{state} eq 'running' and !$JOB{$_}{remote} and $JOB{$_}{pid} == $$} keys %JOB) {
+    for my $id (grep {$JOB{$_}{state} eq 'running' and $JOB{$_}{pid} == $$} keys %JOB) {
         eval {cancel($id)};
+    }
+    if (loop::transfers()) {
+        my $until = Time::HiRes::time() + 10;
+        loop::run(sub { !loop::transfers() or Time::HiRes::time() > $until });
     }
     return;
 }
@@ -5262,6 +5260,7 @@ sub status {
     my $rec = $JOB{$id} or die "no job $id\n";
     my $secs = ($rec->{ended} // Time::HiRes::time()) - $rec->{started};
     my $line = sprintf("job %s (%s): %s, %.0f s", $id, $rec->{tool}, $rec->{state}, $secs);
+    $line .= ", $rec->{progress}" if $rec->{state} eq 'running' and length($rec->{progress} // ''); # a 3D model: its stage and step
     return "$line\nits result comes into the chat by itself when it is done: end your answer, do not ask again"
         if $rec->{state} eq 'running';
     return $line unless length($rec->{text} // '');
@@ -5506,7 +5505,7 @@ EOb
     },
     generate_3d => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
-        description => "make a 3D model from a picture of one object in the workspace with the local 3D model (TRELLIS.2): the object is cut out (by the picture's transparency, or its background is removed), and the model is written to the output name: a textured binary glTF (.glb, the default), the mesh alone as a .glb (faster), or an STL (.stl) of the mesh for a 3D printer, in millimetres: a closed solid, or hollow with walls of hollow_mm and a drain hole (cheaper to print; resin drains out). It takes minutes: about 4 at resolution 512, about 15 to 20 at 1024 (the default), less without a texture; the service makes one model at a time. The call answers at once with the job's id, and the chat goes on meanwhile: the model is written to the output name when the job is done (generate_3d_status with the id gives the job's state, and writes the model if it is not written yet). The same picture, resolution and seed give the same model",
+        description => "make a 3D model from a picture of one object in the workspace with the local 3D model (TRELLIS.2): the object is cut out (by the picture's transparency, or its background is removed), and the model is written to the output name: a textured binary glTF (.glb, the default), the mesh alone as a .glb (faster), or an STL (.stl) of the mesh for a 3D printer, in millimetres: a closed solid, or hollow with walls of hollow_mm and a drain hole (cheaper to print; resin drains out). It takes minutes: about 4 at resolution 512, about 15 to 20 at 1024 (the default), less without a texture; the service makes one model at a time. The call answers at once with the job's id, and the chat goes on meanwhile: the model is written to the output name when the job is done (the job tool shows its state, and its progress: the stage and step). The same picture, resolution and seed give the same model",
         syntax => "///GENERATE_3D_4c9a+EO_8b13+EO_d7e0+EO_25fa+EO_93c6+EO_e4b8+EO_6a1d+EO_f05c+EO_b3d1+EO_7c2e+EO_5e91+EO_a24c\n{{input}}\nEO_8b13[LENGTH({{input}})]\n{{output}}\nEO_d7e0[LENGTH({{output}})]\n{{resolution}}\nEO_25fa[LENGTH({{resolution}})]\n{{seed}}\nEO_93c6[LENGTH({{seed}})]\n{{background}}\nEO_e4b8[LENGTH({{background}})]\n{{faces}}\nEO_6a1d[LENGTH({{faces}})]\n{{texture_size}}\nEO_f05c[LENGTH({{texture_size}})]\n{{format}}\nEO_b3d1[LENGTH({{format}})]\n{{size_mm}}\nEO_7c2e[LENGTH({{size_mm}})]\n{{hollow_mm}}\nEO_5e91[LENGTH({{hollow_mm}})]\n{{drain_mm}}\nEO_a24c[LENGTH({{drain_mm}})]\nGENERATE_3D_4c9a",
         properties  => {
             "input"        => {type => "string", description => "The picture of the object in the workspace (PNG, JPEG, GIF or WebP): one object, best on a plain background or with the background transparent"},
@@ -5527,7 +5526,7 @@ EOb
         available => sub {(length($::ORIG_ENV{AI_3D_URL} // '') and ai::flag_allows('AI_3D', '3d')) ? 1 : 0},
     },
     job => {
-        description => "the jobs of this chat: a slow tool (a picture, a sound, a speech, a 3D model, a conversion) runs as a job, and its call answers the job's id at once; the job's result comes into the chat by itself when it is done, so do not ask a job's state again and again: end your answer and wait for it. With no id: the jobs and their states. With an id: the job's state, and its result when it is done. With action cancel: the job is stopped (a local job's child is killed, an HTTP job's transfer is stopped; a 3D model is cancelled in its service). A 3D model's job is also asked by generate_3d_status",
+        description => "the jobs of this chat: a slow tool (a picture, a sound, a speech, a 3D model, a conversion) runs as a job, and its call answers the job's id at once; the job's result comes into the chat by itself when it is done, so do not ask a job's state again and again: end your answer and wait for it. With no id: the jobs and their states. With an id: the job's state, and its result when it is done. With action cancel: the job is stopped (a local job's child is killed, an HTTP job's transfer is stopped; a 3D model is cancelled in its service). A 3D model's state has its progress",
         syntax => "///JOB_6b1d+EO_1f8e+EO_9a4c\n{{id}}\nEO_1f8e[LENGTH({{id}})]\n{{action}}\nEO_9a4c[LENGTH({{action}})]\nJOB_6b1d",
         properties  => {
             "id"     => {type => "string", description => "The job's id, as its call answered it (J1, J2, ...); empty for all the jobs"},
@@ -5535,17 +5534,6 @@ EOb
         },
         required => [],
         available => sub {$ai::IN_AGENT ? 0 : 1},
-    },
-    generate_3d_status => {
-        description => "the state of a 3D job that generate_3d started, by the job's id (3d_ and 32 hex digits, as generate_3d answered it): its progress while it runs, or that it is done (its model is written to the output name when it is done: this call writes it if no watch has yet), or that it failed. An interrupted job (the service stopped) is resumed by the service from its finished stages",
-        syntax => "///GENERATE_3D_STATUS_7f2a+EO_3a9c+EO_c5d4\n{{id}}\nEO_3a9c[LENGTH({{id}})]\n{{output}}\nEO_c5d4[LENGTH({{output}})]\nGENERATE_3D_STATUS_7f2a",
-        properties  => {
-            "id"     => {type => "string", description => "The job's id, as generate_3d answered it"},
-            "output" => {type => "string", description => "The file to write the model to in the workspace, when it is done: the name generate_3d was given; empty for the job's id with .glb (or .stl for an STL)"},
-        },
-        required => ["id"],
-        # only with the 3D service to ask (AI_3D_URL), and by the flag AI_3D, as generate_3d
-        available => sub {(length($::ORIG_ENV{AI_3D_URL} // '') and ai::flag_allows('AI_3D', '3d')) ? 1 : 0},
     },
     transcribe => {
         description => "write down the speech in a sound file of the workspace (a WAV file) with the local speech recognizer (Whisper): the text comes back. Give the language of the speech as a code such as en, nl or de; the task translate gives the text in English instead",
@@ -5961,13 +5949,13 @@ sub model3d_output {
 }
 
 # the tools that write a file as a whole, and the argument that names it
-our %WRITES = (write => 'path', convert => 'output', generate_image => 'output', speech => 'output', generate_audio => 'output', qr_encode => 'output', generate_3d => 'output', generate_3d_status => 'output');
+our %WRITES = (write => 'path', convert => 'output', generate_image => 'output', speech => 'output', generate_audio => 'output', qr_encode => 'output', generate_3d => 'output');
 
 # The workspace file a call of these tools wrote, relative to the workspace $base. undef when the call
 # names no file, or the file is not there (outside the workspace, or gone). What the page offers for
 # download (and shows, for a picture). A generated file's name is the one its result gives ("wrote
 # NAME: ..."), since a name already taken gets another (see free_name); the others are the arguments.
-our %NAMED_BY_RESULT = (generate_image => 1, speech => 1, generate_audio => 1, convert => 1, qr_encode => 1, generate_3d => 1, generate_3d_status => 1);
+our %NAMED_BY_RESULT = (generate_image => 1, speech => 1, generate_audio => 1, convert => 1, qr_encode => 1, generate_3d => 1);
 
 # the version of a workspace file, for the page's address of it: a changed file gets a new address, so
 # the browser does not keep showing the old picture
@@ -6254,18 +6242,17 @@ sub _model3d_too_large {
         ." the model sees the object at 1024 pixels at most", $input, $bytes / 1e6, $sent / 1e6);
 }
 
-# The 3D jobs of the chat (generate_3d and generate_3d_status), by their id: WATCH3D while a watch on the event loop follows one,
-# DONE3D its outcome (the text the model was written as, or the error) once it is over
-my (%WATCH3D, %DONE3D);
+# The 3D jobs of the chat (generate_3d): WATCH3D while a watch on the event loop follows one, by its id in the service
+my %WATCH3D;
 sub watching_3d { return scalar keys %WATCH3D }  # the number of 3D jobs a watch on the event loop follows (for the tests)
 
 # generate_3d: a picture to a 3D model through the 3D service (AI_3D_URL, TRELLIS.2): a textured GLB, the mesh alone as a GLB
 # (texture false), or an STL of the mesh for a 3D printer (format stl). A job of minutes: the job is started (POST: the picture in
-# base64 and the options) and the tool answers its id at once. The job goes on in the service; a watch on the event loop writes the
-# model to the workspace when it is done (as the other generators write theirs), so the chat goes on meanwhile.
-# generate_3d_status gives a job's state at any time. The waits are timers of the event loop (nothing blocks); a stop (ctrl-C)
-# during the start cancels the job (DELETE); a job that runs goes on, and a watch that ends with the program leaves the job to the
-# service (generate_3d_status picks it up again).
+# base64 and the options), and the tool answers the chat's job id at once (J<n>, as for the other jobs). The service keeps the job
+# under its own id (3d_ and 32 hex digits); the chat only has the job's id: the `job` tool shows its state and its progress. A watch
+# on the event loop follows the job and writes the model to the workspace when it is done, so the chat goes on meanwhile.
+# A stop of the chat's turn (ctrl-C) during the start cancels the job; after the start a stop does not: the watch and its requests
+# are kept. The end of the chat cancels a running job in the service (jobs::end_local): nothing would collect its model.
 sub generate_3d_4c9a {
     my ($t_args) = @_;
     my ($input, $out, $res, $seed, $bg, $faces, $tex, $fmt, $size, $hollow, $drain) = map {utils::trim($t_args->[$_] // '')} 0 .. 10;
@@ -6322,7 +6309,7 @@ sub generate_3d_4c9a {
     # the start: its POST answers the id (or the error); a stop before that cancels the job the service just started. A cancel of the
     # chat's job while the POST waits for the id is kept ($stopped): the job is cancelled when the id comes (the POST is not stopped,
     # its answer is the id)
-    my ($jid, $stopped);
+    my ($jid, $stopped, $stop_watch);
     my $post = sub {
         my ($done, $started) = @_;
         loop::http(%common, url => "$base/v1/3d/generations", method => 'post', data => $data, timeout => 600, keep_on_abort => 1,
@@ -6344,18 +6331,19 @@ sub generate_3d_4c9a {
     };
     my $job_obj = bless({
         start => sub {  # the start answers the id; then the watch follows the job until it is done (its outcome is the job's)
-            my ($done, $on_id) = @_;
+            my ($done, $note) = @_;
             $post->($done, sub {
                 ($jid) = @_;
-                $on_id->($jid) if $on_id; # the chat's job keeps the service's id (generate_3d_status: its state, see jobs::watching)
-                _watch_3d(base => $base, id => $jid, common => \%common, every => $every, limit => $limit, ext => $ext,
-                          name => $name, first => 'wait', done => $done);
+                $stop_watch = _watch_3d(base => $base, id => $jid, common => \%common, every => $every, limit => $limit, ext => $ext,
+                                        name => $name, done => $done, note => $note);
             });
         },
         finish => sub { _finish_3d($_[0], $ext, $name, \%body) },
-        remote => 1, # the service keeps the job: it goes on when aicli ends
-        cancel => sub { # the job is cancelled in the service (its watch ends with the job's failure)
+        remote => 1, # the service has the job: it is cancelled there when the chat ends (jobs::end_local)
+        cancel => sub { # the job is cancelled in the service: its watch ends (the job's failure is nobody's), and a start still
+            # waiting for the id cancels it when the id comes
             $stopped = 1;
+            $stop_watch->() if $stop_watch;
             return unless length($jid // '');
             loop::http(%common, url => "$base/v1/3d/generations/$jid", method => 'delete', timeout => 30, keep_on_abort => 1,
                 headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {});
@@ -6366,13 +6354,16 @@ sub generate_3d_4c9a {
 
 # the watch of a 3D job (its id in the service): its state asked on a timer (AI_3D_POLL seconds) until it is done, an interrupted
 # job resumed once (the service continues it from its stage outputs), its model downloaded; done gets the reply (the model with the
-# job's state, or the error). Nothing waits for it: it goes on while the event loop runs. first: 'wait' (after a timer: a job just
-# started) or 'poll' (now: a job of generate_3d_status). The program ending ends the watch; the job goes on in the service.
+# job's state, or the error). Nothing waits for it: it goes on while the event loop runs. A stop of the chat's turn does not stop it:
+# its requests are kept (keep_on_abort; its timer asks on after a stop as well). note: the job's record gets its progress (note =>
+# text) while it runs.
+# Returns the stop of the watch: its next state ends it (the job's cancel asks the service to cancel the job itself).
 sub _watch_3d {
     my (%o) = @_;
-    my ($base, $id, $common, $every, $limit, $ext, $name, $done) = @o{qw(base id common every limit ext name done)};
+    my ($base, $id, $common, $every, $limit, $ext, $name, $done, $note) = @o{qw(base id common every limit ext name done note)};
+    $note //= sub {};
     my $t0 = Time::HiRes::time();
-    my ($poll, $wait, $resumed);
+    my ($poll, $wait, $resumed, $stop);
     my $end = sub {
         undef $poll;
         delete $WATCH3D{$id};
@@ -6381,27 +6372,31 @@ sub _watch_3d {
         $d->(@_) if $d;
     };
     $wait = sub {
-        loop::timer($every, sub {
-            my ($aborted) = @_;
-            return $end->({error => "the watch stops with the program: the job goes on in the service (generate_3d_status $id)"})
-                if $aborted;
+        loop::timer($every, sub { # a stop of the turn is no reason to stop asking: the job goes on
+            return $end->({error => "cancelled"}) if $stop;
             $poll->();
         });
     };
     $poll = sub {
-        loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'get', timeout => 30, max_size => 1_000_000,
+        loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'get', timeout => 30, max_size => 1_000_000, keep_on_abort => 1,
             headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
+            return $end->({error => "cancelled"}) if $stop;
             my ($state, $err) = _model3d_reply($_[0], 'the state of the 3D job');
             return $end->({error => $err}) if $err;
             my $status = $state->{status} // '';
             if ($status eq 'in_progress') {
-                return $end->({error => "not done after $limit seconds (AI_3D_TIMEOUT): it goes on in the service"})
-                    if $limit and Time::HiRes::time() - $t0 > $limit;
+                if ($limit and Time::HiRes::time() - $t0 > $limit) { # the chat gives up on it: the service is asked to stop it too
+                    loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
+                        headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {});
+                    return $end->({error => "not done after $limit seconds (AI_3D_TIMEOUT): cancelled in the service"});
+                }
+                $note->(progress => _progress_3d($state->{progress}));
                 return $wait->();
             }
             if ($status eq 'interrupted' and !$resumed++) {  # the server stopped while it ran: it goes on from its stage outputs
+                $note->(progress => 'interrupted: resumed by the service');
                 return loop::http(%$common, url => "$base/v1/3d/generations/$id/resume", method => 'post', timeout => 60,
-                    max_size => 1_000_000, headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
+                    max_size => 1_000_000, keep_on_abort => 1, headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
                     my (undef, $rerr) = _model3d_reply($_[0], 'the resume of the 3D job');
                     return $end->({error => $rerr}) if $rerr;
                     return $wait->();
@@ -6409,35 +6404,24 @@ sub _watch_3d {
             }
             return $end->({error => "failed: ".($state->{error} // 'no reason given')}) unless $status eq 'completed';
             loop::http(%$common, url => "$base/v1/3d/generations/$id/content", method => 'get', timeout => 900,
-                max_size => 1_000_000_000, headers => ["Accept: ".($ext eq 'stl' ? 'model/stl' : 'model/gltf-binary'), "User-Agent: aicli"],
-                on_done => sub {
+                max_size => 1_000_000_000, keep_on_abort => 1,
+                headers => ["Accept: ".($ext eq 'stl' ? 'model/stl' : 'model/gltf-binary'), "User-Agent: aicli"], on_done => sub {
                 my ($r) = @_;
                 $end->({%$r, job => $state});
             });
         });
     };
     $WATCH3D{$id} = 1;
-    $o{first} eq 'poll' ? $poll->() : $wait->();
-    return;
+    $wait->();
+    return sub { $stop = 1 };
 }
 
-# the outcome of a watched 3D job: its model written to the workspace (the text kept for generate_3d_status), or its error
-sub _job_done_3d {
-    my ($id, $ext, $name, $body) = @_;
-    return sub {
-        my ($r) = @_;
-        my $text = eval { _finish_3d($r, $ext, $name, $body) };
-        if (defined $text) {
-            $DONE3D{$id} = $text;
-            $ai::TUI->clear() if $ai::TUI;  # (the footer is drawn while the loop runs: clear it before a line is printed)
-            log::notice("3D job $id: $text");
-            return;
-        }
-        my $error = ($@ || 'no model') =~ s/ at \S+ line \d+\.?\n?\z//r;
-        $DONE3D{$id} = "the 3D job $id: $error";
-        $ai::TUI->clear() if $ai::TUI;
-        log::error("3D job $id: $error");
-    };
+# the progress of a 3D job, as the job's line shows it: its stage and step ("sparse structure 4 of 12"), or starting
+sub _progress_3d {
+    my ($p) = @_;
+    $p //= {};
+    my $stage = length($p->{stage} // '') ? $p->{stage} : 'starting';
+    return $stage.(($p->{steps} // 0) ? " $p->{step} of $p->{steps}" : '');
 }
 
 # the model of a finished 3D job, written to the workspace under its name (a file of that name already there stays): the text
@@ -6469,69 +6453,15 @@ sub _finish_3d {
         $to, length($model), $what, $job->{options}{resolution} // $body->{resolution} // 1024, $body->{seed} // 0, $job->{seconds} // 0));
 }
 
-# job: the jobs of this chat (package jobs): the list, a job's state or result, or its cancel. A 3D model's job is asked by
-# generate_3d_status (its id is the service's, the call of a 3D model gives it when its job is done).
+# job: the jobs of this chat: the list, one job's state and result, or its cancel. A 3D model's job is one of them: its progress is
+# in its state, and its model is written to the workspace when it is done
 sub job_6b1d {
     my ($t_args) = @_;
     my ($id, $action) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
     die "action: cancel, or empty\n" if length($action) and $action ne 'cancel';
     return jobs::listing() unless length $id;
-    die "a 3D model's job is asked by generate_3d_status\n" if $id =~ m/\A3d_/;
     return jobs::cancel($id) if $action eq 'cancel';
     return jobs::status($id);
-}
-
-# generate_3d_status: a 3D job of generate_3d, by its id: its progress while it runs (and the watch that writes its model when it
-# is done), the model written (it was done before), or its failure. An interrupted job (the service stopped) is resumed.
-sub generate_3d_status_7f2a {
-    my ($t_args) = @_;
-    my ($id, $out) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
-    die "no job id: the id generate_3d gave (3d_ and 32 hex digits)\n" unless $id =~ m/\A3d_[0-9a-f]{32}\z/;
-    return $DONE3D{$id} if defined $DONE3D{$id} and !$WATCH3D{$id};
-    my $base = $::ORIG_ENV{AI_3D_URL} // '';
-    die "no 3D service is set up (AI_3D_URL)\n" unless length $base;
-    $base =~ s{/+\z}{};
-    my $proxy = $::ORIG_ENV{AI_3D_PROXY} // '';
-    $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
-    my %common = (proxy => $proxy, follow => 0, connect_timeout => 10);
-    my ($state, $err, $over);
-    loop::http(%common, url => "$base/v1/3d/generations/$id", method => 'get', timeout => 30, max_size => 1_000_000,
-        headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
-        ($state, $err) = _model3d_reply($_[0], 'the state of the 3D job');
-        $over = 1;
-    });
-    loop::run(sub {$over});
-    die "$err\n" if $err;
-    my $status = $state->{status} // '';
-    my $ext = ($state->{options}{format} // 'glb') eq 'stl' ? 'stl' : 'glb';
-    my $name = length $out ? $out : "$id.$ext";
-    _path($name); # refused when it is outside the workspace
-    return "the 3D job $id failed: ".($state->{error} // 'no reason given') if $status eq 'failed';
-    my $every = $::ORIG_ENV{AI_3D_POLL} // 5;
-    my $limit = $::ORIG_ENV{AI_3D_TIMEOUT} // 3600;
-    my $body = $state->{options} // {};
-    if ($status eq 'interrupted') {  # the service goes on from the job's stage outputs: asked now, and the watch follows it
-        my ($rover, $rerr);
-        loop::http(%common, url => "$base/v1/3d/generations/$id/resume", method => 'post', timeout => 60, max_size => 1_000_000,
-            headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
-            (undef, $rerr) = _model3d_reply($_[0], 'the resume of the 3D job');
-            $rover = 1;
-        });
-        loop::run(sub {$rover});
-        die "$rerr\n" if $rerr;
-    }
-    if (!$WATCH3D{$id}) {
-        _watch_3d(base => $base, id => $id, common => \%common, every => $every, limit => $limit, ext => $ext, name => $name,
-                  first => ($status eq 'completed' ? 'poll' : 'wait'), done => _job_done_3d($id, $ext, $name, $body));
-    }
-    return "the 3D job $id is done: its model is being written to $name" if $status eq 'completed';
-    my $p = $state->{progress} // {};
-    return sprintf("the 3D job %s is running: %s%s, %.0f s so far; its model goes to %s when it is done", $id,
-        length($p->{stage} // '') ? $p->{stage} : 'starting', ($p->{steps} // 0) ? " $p->{step} of $p->{steps}" : '',
-        $state->{seconds} // 0, $name) if $status eq 'in_progress';
-    return "the 3D job $id was interrupted (the server stopped): it is resumed from its finished stages; its model goes to $name"
-        if $status eq 'interrupted';
-    return "the 3D job $id is $status";
 }
 
 # the MIME type of a sound file by its name, for an upload

@@ -148,7 +148,7 @@ is(jobs::undelivered(), 0, "nothing waits");
     my (undef, $e2) = job_tool($J1, 'stop');
     like($e2 // '', qr/action: cancel, or empty/, "an action other than cancel is refused");
     my (undef, $e3) = job_tool('3d_' . ('0' x 32));
-    like($e3 // '', qr/a 3D model's job is asked by generate_3d_status/, "a 3D model's job is asked by its own tool");
+    like($e3 // '', qr/no job 3d_/, "the service's id is not a job's id: the job tool has the chat's jobs only");
 }
 
 # 9. the result of a job that ends while the chat is idle wakes it; while a turn runs, the turn takes it at its next request
@@ -190,7 +190,7 @@ is(jobs::undelivered(), 0, "nothing waits");
     is($jobs::JOB{"J$jobs::SEQ"}{state}, 'failed', "the job failed");
 }
 
-# 12. a local job ends with the process; a remote one (a 3D model: the service keeps it) goes on
+# 12. a local job ends with the process; a remote one (a 3D model: the service has it) is cancelled in its service too
 {
     my ($cancelled, $remote_done) = (0);
     my $remote = bless({
@@ -202,15 +202,14 @@ is(jobs::undelivered(), 0, "nothing waits");
     my $rid = jobs::start('generate_3d', $remote)->{id};
     jobs::end_local();
     is($jobs::JOB{$J6}{state}, 'cancelled', "the local job ends with the process");
-    is($jobs::JOB{$rid}{state}, 'running', "the remote job goes on in its service");
-    is($cancelled, 0, "and is not cancelled");
+    is($jobs::JOB{$rid}{state}, 'cancelled', "the remote job is cancelled too: nobody would collect its model");
+    is($cancelled, 1, "in its service (its cancel is called once)");
     answer();    # the local job's picture comes after its end: nobody's
     ok(!-e "$ws/cube6.png", "its late picture is not written");
     is($jobs::JOB{$J6}{state}, 'cancelled', "and it stays cancelled");
     $remote_done->({text => 'the model is made'});
-    is($jobs::JOB{$rid}{state}, 'done', "the remote job ends when its service has it");
-    is($jobs::JOB{$rid}{text}, 'the model is made', "with its text");
-    is(jobs::deliver(), 1, "and its result is delivered");
+    is($jobs::JOB{$rid}{state}, 'cancelled', "a late end of the remote job is nobody's");
+    is(jobs::deliver(), 0, "and nothing is delivered");
 }
 
 # 13. the web master keeps an idle worker that has jobs; a busy worker, and an idle one without jobs, are as before

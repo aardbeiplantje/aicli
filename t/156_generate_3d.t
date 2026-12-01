@@ -1,11 +1,10 @@
 #!/usr/bin/perl
 # generate_3d: a picture of the workspace to a 3D model through the 3D service (TRELLIS.2): a textured GLB, the mesh alone or an
-# STL. The job is started (POST: the picture in base64 and the options) and the tool answers its id at once; the job goes on in
+# STL. The job is started (POST: the picture in base64 and the options) and the tool answers its job id at once; the job goes on in
 # the service, and a watch on the event loop asks its state on a timer until it is done, downloads the model and writes it to the
-# workspace whole (the undo journal first; a failure leaves nothing). generate_3d_status gives a job's state at any time, starts a
-# watch for it, writes its model, resumes an interrupted job. The arguments are checked before anything is asked; the service's
-# refusals and failures; a job over AI_3D_TIMEOUT; a sub-agent's call (a job of the loop); a stop during the start cancels the job,
-# a stop after it does not.
+# workspace whole (the undo journal first; a failure leaves nothing). The job tool shows the job's progress. The arguments are checked
+# before anything is asked; the service's refusals and failures; a job over AI_3D_TIMEOUT; a sub-agent's call (a job of the loop); a
+# stop during the start cancels the job, a stop after it does not; the end of the chat cancels a running job in the service.
 use strict; use warnings;
 
 use Test::More;
@@ -94,11 +93,10 @@ sub call3d {
 }
 
 ok(tools::available('generate_3d'), "available: the 3D service is set");
-ok(tools::available('generate_3d_status'), "and the status tool with it");
+ok(!tools::available('generate_3d_status'), "no status tool: the job tool shows the progress");
 {
     local $::ORIG_ENV{AI_3D_URL} = '';
     ok(!tools::available('generate_3d'), "not available without AI_3D_URL");
-    ok(!tools::available('generate_3d_status'), "nor the status tool");
 }
 
 # the model: the start answers the id at once, the watch asks the state until it is done, the model is downloaded and written
@@ -284,86 +282,61 @@ ok(tools::available('generate_3d_status'), "and the status tool with it");
     }
 }
 
-# a job that is not done in AI_3D_TIMEOUT: the watch stops asking and says so; the job goes on in the service
+# a job that is not done in AI_3D_TIMEOUT: the watch stops asking, says so, and the service is asked to cancel the job
 {
-    reset_service();
+    reset_service(); @REQ = ();
     $SVC{done} = {status => 'in_progress'};
     local $::ORIG_ENV{AI_3D_TIMEOUT} = 0.05;
     local $::ORIG_ENV{AI_3D_POLL} = 0.02;
     my ($res, $err, $notes) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'slow.glb']);
-    like($err // '', qr/not done after 0\.05 seconds \(AI_3D_TIMEOUT\): it goes on in the service/,
-        "a job over AI_3D_TIMEOUT: the job says so, and goes on in the service");
+    like($err // '', qr/not done after 0\.05 seconds \(AI_3D_TIMEOUT\): cancelled in the service/,
+        "a job over AI_3D_TIMEOUT: the job says so");
+    ok((grep { ($_->{method} // '') eq 'delete' } @REQ), "  and the service is asked to cancel it");
     ok(!-e "$ws/slow.glb", "  and writes nothing");
 }
 
-# generate_3d_status: a job's state by its id. In progress: the progress, and its watch from now on; done before its watch: the
-# model written; failed; interrupted: resumed by the service; the job's id must be one of the form generate_3d gives
+# the progress of a job is in the job tool: the stage and step the service gives while it runs
 {
     reset_service(); @REQ = ();
-    $SVC{polls} = [];
-    $SVC{done} = {status => 'in_progress', progress => {stage => 'sparse structure', step => 4, steps => 12}, seconds => 90};
-    my ($res, $err) = ai::execute_tool('generate_3d_status', 'GENERATE_3D_STATUS_7f2a', ['3d_11111111111111111111111111111111', 'status.glb']);
-    ok(!$err, "the status of a running job") or diag($err);
-    like($res // '', qr/\Athe 3D job 3d_11111111111111111111111111111111 is running: sparse structure 4 of 12, 90 s so far; its model goes to status\.glb when it is done\z/,
-        "its progress, and where the model goes");
-    is(tools::watching_3d(), 1, "the job is watched from now on");
+    $SVC{polls} = [{status => 'in_progress', progress => {stage => 'sparse structure', step => 4, steps => 12}}];
+    $SVC{done} = {status => 'in_progress', progress => {stage => 'shape', step => 9, steps => 12}};
+    my ($res, $err) = ai::execute_tool('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'progress.glb']);
+    ok(!$err, "the job is started") or diag($err);
+    my ($jid) = ($res // '') =~ m/\b(J\d+)\b/;
+    my $steps = 0;
+    loop::run(sub { $steps++ >= 3 });
+    my ($one, $jerr) = ai::execute_tool('job', 'JOB_6b1d', [$jid]);
+    ok(!$jerr, "the job tool answers") or diag($jerr);
+    like($one // '', qr/\Ajob \Q$jid\E \(generate_3d\): running, \d+ s, shape 9 of 12\n/,
+        "while it runs, the job tool gives its stage and step");
+    is(tools::watching_3d(), 1, "the watch follows the job");
     $SVC{done} = {status => 'completed', seconds => 120, options => {resolution => 512}};
-    my $notes;
-    @NOTES = ();
     settle();
-    is(slurp("$ws/status.glb"), $GLB, "its watch writes the model when it is done");
-    like(join("\n", @NOTES), qr/3D job 3d_11111111111111111111111111111111: wrote status\.glb: /, "and says so");
+    is($jobs::JOB{$jid}{state}, 'done', "the job is done when the service has the model");
+    is(slurp("$ws/progress.glb"), $GLB, "and the model is written");
     @tools::CHANGES = ();
 }
-{
-    reset_service(); @REQ = ();
-    $SVC{polls} = [];
-    $SVC{done} = {status => 'completed', seconds => 800, options => {resolution => 1024, format => 'glb'}};
-    my ($res, $err) = ai::execute_tool('generate_3d_status', 'GENERATE_3D_STATUS_7f2a', ['3d_22222222222222222222222222222222']);
-    ok(!$err, "the status of a job that is done, with no name") or diag($err);
-    like($res // '', qr/\Athe 3D job 3d_22222222222222222222222222222222 is done: its model is being written to 3d_22222222222222222222222222222222\.glb\z/, "its model goes to the job's id with .glb");
-    @NOTES = ();
-    settle();
-    is(slurp("$ws/3d_22222222222222222222222222222222.glb"), $GLB, "and the model is written");
-    @tools::CHANGES = ();
-    my $asked = scalar @REQ;
-    my ($again) = ai::execute_tool('generate_3d_status', 'GENERATE_3D_STATUS_7f2a', ['3d_22222222222222222222222222222222']);
-    like($again // '', qr/\Awrote 3d_22222222222222222222222222222222\.glb: /, "asked again, the job's outcome is given, with no request");
-    is(scalar(@REQ), $asked, "  and no request went to the service");
-    @tools::CHANGES = ();
-}
-{
-    reset_service(); @REQ = ();
-    $SVC{polls} = [];
-    $SVC{done} = {status => 'failed', error => 'out of memory'};
-    my ($res, $err) = ai::execute_tool('generate_3d_status', 'GENERATE_3D_STATUS_7f2a', ['3d_00000000000000000000000000000a0a']);
-    ok(!$err, "the status of a failed job") or diag($err);
-    like($res // '', qr/\Athe 3D job 3d_00000000000000000000000000000a0a failed: out of memory\z/, "says it failed, and why");
-    is(tools::watching_3d(), 0, "and no watch is started for it");
-}
+# an interrupted job (the service stopped) is resumed by the service, once, and its model is written when it is done
 {
     reset_service(); @REQ = ();
     $SVC{polls} = [{status => 'interrupted', error => 'the server stopped while it ran'}];
     $SVC{done} = {status => 'completed', seconds => 40, options => {resolution => 512, format => 'glb'}};
-    my ($res, $err) = ai::execute_tool('generate_3d_status', 'GENERATE_3D_STATUS_7f2a', ['3d_44444444444444444444444444444444', 'resumed.glb']);
-    ok(!$err, "the status of an interrupted job") or diag($err);
-    like($res // '', qr/was interrupted \(the server stopped\): it is resumed from its finished stages; its model goes to resumed\.glb/,
-        "says it is resumed");
-    @NOTES = ();
-    settle();
-    ok((grep { ($_->{url} // '') =~ m{/3d_44444444444444444444444444444444/resume\z} && ($_->{method} // '') eq 'post' } @REQ), "the service is asked to resume it");
+    my ($res, $err) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'resumed.glb']);
+    ok(!$err, "the job is done after its resume") or diag($err);
+    ok((grep { ($_->{url} // '') =~ m{/resume\z} && ($_->{method} // '') eq 'post' } @REQ), "the service is asked to resume it");
     is(slurp("$ws/resumed.glb"), $GLB, "and its model is written when it is done");
     @tools::CHANGES = ();
 }
+# a failed job: its failure is its result, and no model is written
 {
-    my ($res, $err) = ai::execute_tool('generate_3d_status', 'GENERATE_3D_STATUS_7f2a', ['not-a-job']);
-    like($err // '', qr/no job id: the id generate_3d gave/, "an id that is not a job's id is refused, with no request");
+    reset_service(); @REQ = ();
+    $SVC{polls} = [];
+    $SVC{done} = {status => 'failed', error => 'out of memory'};
+    my ($res, $err) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'failed.glb']);
+    like($err // '', qr/\Afailed: out of memory\z/, "a failed job says why");
+    is(tools::watching_3d(), 0, "and no watch is left");
+    ok(!-e "$ws/failed.glb", "and no model is written");
 }
-# the file a status call wrote is offered (its result names it); a call that is still running names no file
-is(tools::offered_file('generate_3d_status', ['3d_11111111111111111111111111111111', 'status.glb'], $ws, "wrote status.glb: 208 bytes of GLB (resolution 512)\n"),
-    'status.glb', "the file a status call wrote is offered");
-ok(!defined tools::offered_file('generate_3d_status', ['3d_11111111111111111111111111111111', 'status.glb'], $ws, "the 3D job 3d_11111111111111111111111111111111 is running: its model goes to status.glb\n"),
-    "a running job offers no file");
 is(tools::offered_file('generate_3d', ['vase.png', 'vase-model.glb'], $ws,
     "the 3D job 3d_11111111111111111111111111111111 is running in the service: its model goes to vase-model.glb\n"), undef,
     "the call of generate_3d offers no file either: its model comes when it is written");
@@ -397,8 +370,8 @@ is(tools::offered_file('generate_3d', ['vase.png', 'vase-model.glb'], $ws,
     @tools::CHANGES = ();
 }
 
-# a stop (ctrl-C) after the start: the chat has its answer, and the job goes on in the service (no DELETE); the watch ends with the
-# program, and generate_3d_status takes the job up again
+# a stop (ctrl-C) of the chat's turn after the start: the job goes on in the service (no DELETE, not failed), its watch is kept, and its
+# model is written when the service has it
 {
     reset_service(); @REQ = ();
     $SVC{done} = {status => 'in_progress'};
@@ -406,14 +379,35 @@ is(tools::offered_file('generate_3d', ['vase.png', 'vase-model.glb'], $ws,
     ok(!$err, "the call answered with the job") or diag($err);
     my ($jid) = ($res // '') =~ m/\b(J\d+)\b/;
     $::ABORT = 1;
-    settle();
+    my $steps = 0;
+    loop::run(sub { $steps++ >= 5 });
     $::ABORT = 0;
     ok(!(grep { ($_->{method} // '') eq 'delete' } @REQ), "no DELETE: the job goes on in the service");
-    like($jobs::JOB{$jid}{text} // '', qr/the watch stops with the program: the job goes on in the service \(generate_3d_status 3d_000000000000000000000000000000ff\)/,
-        "the watch says it stopped with the program");
+    is($jobs::JOB{$jid}{state}, 'running', "the job is still running: a stop of the turn does not fail it");
+    is(tools::watching_3d(), 1, "its watch is kept");
     ok(!-e "$ws/later.glb", "and nothing is written yet");
-    is(tools::watching_3d(), 0, "no watch is left");
     $SVC{done} = {status => 'completed', seconds => 10, options => {resolution => 512}};
+    settle();
+    is($jobs::JOB{$jid}{state}, 'done', "when the service has the model, the job is done");
+    is(slurp("$ws/later.glb"), $GLB, "and its model is written");
+    @tools::CHANGES = ();
+}
+# the end of the chat cancels a running job in the service (DELETE): nobody would collect its model, and no model is written
+{
+    reset_service(); @REQ = ();
+    $SVC{done} = {status => 'in_progress'};
+    my ($res, $err) = ai::execute_tool('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'ended.glb']);
+    ok(!$err, "the call answered with the job") or diag($err);
+    my ($jid) = ($res // '') =~ m/\b(J\d+)\b/;
+    my $steps = 0;
+    loop::run(sub { $steps++ >= 3 });
+    jobs::end_local();
+    my ($del) = grep { ($_->{method} // '') eq 'delete' } @REQ;
+    ok($del && $del->{url} =~ m{/3d_000000000000000000000000000000ff\z}, "the end of the chat: the job is cancelled in the service (DELETE)");
+    is($jobs::JOB{$jid}{state}, 'cancelled', "the job is cancelled");
+    settle();
+    is(tools::watching_3d(), 0, "and its watch ends");
+    ok(!-e "$ws/ended.glb", "and no model is written");
     @tools::CHANGES = ();
 }
 

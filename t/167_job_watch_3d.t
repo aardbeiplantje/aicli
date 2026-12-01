@@ -1,8 +1,8 @@
 #!/usr/bin/perl
-# generate_3d_status of a 3D model's job of this chat is a check of the job, as the job tool's are (t/163): while the job runs, a turn
-# whose calls are only such checks gets one answer in text and ends; the job's result comes into the chat by itself. A state of a job
-# that is done goes on with the model. A 3D job that no chat job waits for (a watch that generate_3d_status started) goes on too: its
-# result would not come into the chat, so the model is asked again as before.
+# A 3D model's job of the chat, as the job tool shows it: its progress (the stage and step the service gives) while it runs. A check
+# of it in a turn ends the turn with one answer in text, as the other jobs' checks do (t/163). A stop of the chat's turn does not stop
+# the job (its watch is kept, the job's result comes into the chat as it does). The end of the chat cancels the job in the service
+# (DELETE): nothing would collect its model. The 3D service here answers at once; the watch's timers run in the loop.
 use strict; use warnings;
 
 use Test::More;
@@ -21,13 +21,14 @@ my $J = JSON::XS->new->canonical(1)->utf8;
 my $PNG = MIME::Base64::decode_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
 my $GLB = "glTF\x02\0\0\0" . ("\x07" x 200);
 
-# the 3D service: each job gets its own id (the watches of the earlier jobs are dropped by fresh). Its state is %SVC{state}.
-my ($SEQ3D, %SVC) = (0);
+# the 3D service: each job gets its own id; its state is %SVC{state}; the requests are kept in @SVC_REQ
+my ($SEQ3D, %SVC, @SVC_REQ) = (0);
 {
     no warnings 'redefine';
     *loop::http = sub {
         my (%r) = @_;
         die "not a 3D request: $r{url}\n" unless ($r{url} // '') =~ m{/v1/3d/};
+        push @SVC_REQ, \%r;
         my $m = lc($r{method} // 'get');
         my $reply;
         if ($m eq 'post') {
@@ -87,6 +88,7 @@ sub fresh {
     %jobs::JOB = (); @jobs::DELIVER = (); $jobs::SEQ = 0; # each block has its own jobs: J1 is its model
     @loop::timers = (); # the watches of the blocks before are dropped (their timers would ask their own jobs)
     %SVC = (state => {status => 'in_progress', progress => {stage => 'shape', step => 3, steps => 12}});
+    @SVC_REQ = ();
     $ai::WORKSPACE = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
     chdir($ai::WORKSPACE);
     open(my $h, '>:raw', "$ai::WORKSPACE/vase.png") or die $!;
@@ -101,68 +103,91 @@ sub quiet(&) {
     TestAI::capture { $ret = $code->() };
     return $ret;
 }
+# the loop runs for a few steps: the watch asks the service on each (AI_3D_POLL is 0)
+sub steps { my ($n) = @_; my $k = 0; loop::run(sub { $k++ >= $n }) }
+# the loop runs until the job is not running any more (a guard of 100 steps)
+sub until_over { my ($id) = @_; my $k = 0; loop::run(sub { $k++ > 100 or $jobs::JOB{$id}{state} ne 'running' }) }
+sub slurp { my ($f) = @_; open(my $h, '<:raw', $f) or return undef; local $/; my $d = <$h>; close $h; return $d }
 
-my $make = ['generate_3d', {input => 'vase.png', output => 'vase.glb'}];
-# the id the next job gets from the service (the counter is not reset: each job's id is its own)
-sub next_id { sprintf('3d_%032x', $SEQ3D + 1) }
+my $make  = ['generate_3d', {input => 'vase.png', output => 'vase.glb'}];
+my $check = ['job', {id => 'J1', action => ''}];
 
-# 1. a state check of a 3D job that runs (its watch is the chat job's): one answer in text, then the turn ends
+# 1. a check of a running 3D job (the job tool, as for any job): one answer in text, then the turn ends
 {
-    my $id = next_id();
-    # the model would ask again (a second check in the answer: not run, and the turn ends there; without the rule it is run)
-    fresh('native', calls_reply($make), calls_reply(['generate_3d_status', {id => $id}]),
-          calls_reply(['generate_3d_status', {id => $id}]), text_reply('not asked'));
+    fresh('native', calls_reply($make), calls_reply($check), text_reply('the model is being made'), calls_reply($check), text_reply('not asked'));
     quiet { ai::chat_completion('make a 3D model of the vase') };
-    is(scalar(@TestAI::REQUESTS), 3, 'a state check of a running 3D job: one answer more, then the turn ends');
+    is(scalar(@TestAI::REQUESTS), 3, 'a check of a running 3D job: one answer more, then the turn ends');
     like($TestAI::REQUESTS[2]{data}, qr/"tool_choice":"none"/, 'that answer is asked without calls (tool_choice none)');
     my @msgs = ai::load_messages();
-    like($msgs[-1]{content}, qr/is running/, 'and the chat ends with that check\'s result: the calls of the answer are not kept');
-    is(scalar(grep {$_->{tool_calls}} @msgs), 2, 'the chat has the two calls, and none from the answer');
+    ok(!(grep { ($_->{content} // '') =~ /not asked/ } @msgs), 'the calls of that answer are not run');
 }
 
-# 2. the job is done (its watch wrote the model, and its result came into the chat as a job's): a state check goes on with the model
+# 2. the job tool gives the stage and step the service reports while the job runs
 {
-    my $id = next_id();
-    fresh('native', calls_reply($make), text_reply('the model is being made'),
-          calls_reply(['generate_3d_status', {id => $id}]), text_reply('it is there'));
+    fresh('native', calls_reply($make), text_reply('the model is being made'));
     quiet { ai::chat_completion('make a 3D model of the vase') };
-    is(scalar(@TestAI::REQUESTS), 2, 'the first turn: the model is being made, and the turn ends');
+    $SVC{state} = {status => 'in_progress', progress => {stage => 'sparse structure', step => 4, steps => 12}};
+    steps(2);
+    like(jobs::status('J1'), qr/\Ajob J1 \(generate_3d\): running, \d+ s, sparse structure 4 of 12\n/,
+        'the job tool: the job runs, with the stage and step of the service');
+    is($jobs::JOB{J1}{state}, 'running', 'and it is still running');
+}
+
+# 3. a stop of the chat's turn does not stop the job: its watch goes on, and its model is written when the service has it
+{
+    fresh('native', calls_reply($make), text_reply('the model is being made'));
+    quiet { ai::chat_completion('make a 3D model of the vase') };
+    my $watches = tools::watching_3d(); # (the watches of the blocks before may be left: their counts are not this block's)
+    $::ABORT = 1;
+    steps(5);
+    $::ABORT = 0;
+    is($jobs::JOB{J1}{state}, 'running', 'a stop of the turn: the job is still running, not failed');
+    ok(!(grep { ($_->{method} // '') eq 'delete' } @SVC_REQ), 'and nothing is cancelled in the service');
+    is(tools::watching_3d(), $watches, 'its watch is kept');
     $SVC{state} = {status => 'completed', seconds => 10, options => {resolution => 512}};
-    my $steps = 0;
-    quiet { loop::run(sub { $steps++ > 100 or $jobs::JOB{J1}{state} ne 'running' }) };
-    is($jobs::JOB{J1}{state}, 'done', 'the job is done: its watch asked the service and wrote the model');
+    until_over('J1');
+    is($jobs::JOB{J1}{state}, 'done', 'when the service has the model, the job is done');
+    is(slurp("$ai::WORKSPACE/vase.glb"), $GLB, 'and its model is written');
+}
+
+# 4. the end of the chat cancels the job in the service (DELETE): no model is written, and the watch ends
+{
+    fresh('native', calls_reply($make), text_reply('the model is being made'));
+    quiet { ai::chat_completion('make a 3D model of the vase') };
+    my $id = sprintf('3d_%032x', $SEQ3D); # the id the service gave this job (the counter goes on from the blocks before)
+    my $watches = tools::watching_3d();
+    steps(2);
+    jobs::end_local();
+    my ($del) = grep { ($_->{method} // '') eq 'delete' } @SVC_REQ;
+    ok($del && $del->{url} =~ m{/\Q$id\E\z}, 'the end of the chat: the job is cancelled in the service');
+    is($jobs::JOB{J1}{state}, 'cancelled', 'the job is cancelled');
+    steps(2);
+    is(tools::watching_3d(), $watches - 1, 'its watch ends');
+    ok(!-e "$ai::WORKSPACE/vase.glb", 'and no model is written');
+}
+
+# 5. the job is done: a check of it goes on with the model, as the other jobs' checks do when they are done
+{
+    fresh('native', calls_reply($make), text_reply('the model is being made'), calls_reply($check), text_reply('it is there'));
+    quiet { ai::chat_completion('make a 3D model of the vase') };
+    $SVC{state} = {status => 'completed', seconds => 10, options => {resolution => 512}};
+    until_over('J1');
+    is($jobs::JOB{J1}{state}, 'done', 'the job is done');
     quiet { ai::chat_completion('and now?') };
-    is(scalar(@TestAI::REQUESTS), 4, 'a state check of a job that is done: the model is asked again for it');
+    is(scalar(@TestAI::REQUESTS), 4, 'a check of a job that is done: the model is asked again for it');
     my @msgs = ai::load_messages();
     is($msgs[-1]{content}, 'it is there', 'and it answers');
 }
 
-# 3. a 3D job no chat job waits for (a watch that generate_3d_status started): its state is asked as before, the model goes on
+# 6. the same in the text (AI_TOOL_CALLS=text): a check of the running job gets one answer, then the turn ends
 {
-    fresh('native', calls_reply(['generate_3d_status', {id => sprintf('3d_%032x', 999)}]),
-          text_reply('the model is being made'), text_reply('not asked'));
-    quiet { ai::chat_completion('how is the model?') };
-    is(scalar(@TestAI::REQUESTS), 2, 'a state check no chat job waits for: the model is asked again (its result would not come in)');
-}
-
-# 4. the same in the text (AI_TOOL_CALLS=text, as Anthropic and a model that writes its calls do)
-{
-    my $id = next_id();
     fresh('text', text_reply(text_call('generate_3d', input => 'vase.png', output => 'vase.glb')),
-                  text_reply(text_call('generate_3d_status', id => $id)),
-                  text_reply(text_call('generate_3d_status', id => $id)), text_reply('not asked'));
+                  text_reply(text_call('job', id => 'J1', action => '')),
+                  text_reply(text_call('job', id => 'J1', action => '')), text_reply('not asked'));
     quiet { ai::chat_completion('make a 3D model of the vase') };
-    is(scalar(@TestAI::REQUESTS), 3, 'text calls: a state check of a running 3D job gets one answer, then the turn ends');
+    is(scalar(@TestAI::REQUESTS), 3, 'text calls: a check of a running 3D job gets one answer, then the turn ends');
     my @msgs = ai::load_messages();
-    is(scalar(grep {($_->{content} // '') =~ /not asked/} @msgs), 0, 'and the answer is not asked for: its check is not run');
-}
-
-# 5. no calls: nothing is watched; a state check that names no 3D job of the chat is not one
-{
-    ok(!jobs::watching([]), 'no calls: nothing is watched');
-    ok(!jobs::watching([{k => 'generate_3d_status', args => ['3d_00000000000000000000000000000000']}]),
-        'a state check of a 3D job that no chat job has: not watched');
-    ok(!jobs::watching([{k => 'generate_3d_status', args => []}]), 'a state check with no id: not watched');
+    ok(!(grep { ($_->{content} // '') =~ /not asked/ } @msgs), 'and the answer does not run its check');
 }
 
 done_testing();

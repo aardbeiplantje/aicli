@@ -3,7 +3,8 @@
 # loop and its connection is closed, so the service sees the end of it (before, the answer was only dropped when it came, and the
 # service went on with the request). The job is cancelled, its result is nobody's, and it is not delivered to the chat. A revert
 # (jobs::drop) of a running HTTP job stops it the same way. The service here is a listening socket that takes the connection and
-# never answers, with the real event loop and curl.
+# never answers, with the real event loop and curl. A stop of the chat's turn ends the transfers that are not kept, and not one with
+# keep_on_abort (the 3D watch's requests).
 use strict; use warnings;
 
 use Test::More;
@@ -86,6 +87,23 @@ sub closed_by_peer {
     loop::run(sub { $over or time - $t0 > 10 });
     ok($over, 'a request to a closed port ends by itself');
     is(loop::http_abort($req, 'cancelled'), 0, 'a request that is over is left alone');
+}
+
+# 4. a stop of the chat's turn ($::ABORT) ends the transfers that are not kept, and not one with keep_on_abort (a 3D model's
+#    watch asks its service that way: the job goes on through the stop)
+{
+    my ($kept, $dropped);
+    my $k = loop::http(url => $url, proxy => '', timeout => 30, keep_on_abort => 1, on_done => sub { $kept = $_[0] });
+    my $d = loop::http(url => $url, proxy => '', timeout => 30, on_done => sub { $dropped = $_[0] });
+    loop::step(0.02) for 1 .. 10; # both are sent to the service
+    $::ABORT = 1;
+    loop::step(0.02) for 1 .. 3;
+    $::ABORT = 0;
+    ok($dropped && ($dropped->{error} // '') =~ /interrupted/, 'a stop ends the transfer that is not kept');
+    ok(!$kept, 'and not the one with keep_on_abort');
+    is(loop::transfers(), 1, 'the kept one is still in the loop');
+    loop::http_abort($k, 'cancelled');
+    is(loop::transfers(), 0, 'and it can be stopped after all');
 }
 
 done_testing();

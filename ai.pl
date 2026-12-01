@@ -563,21 +563,15 @@ picture's name with C<.glb> or C<.stl>; a file of that name already there is kep
 goes to the first free name, C<name-2.glb>, ...), the resolution (512 or 1024, the default), the
 seed (0), the faces of the mesh (700000), the texture size (4096), the format, the size, the walls and the drain. A model takes minutes: the call starts the job and answers its id at once, and the chat goes on
 meanwhile. The job's state is asked every B<AI_3D_POLL> seconds on a timer of the event loop, and the
-model is written to the workspace when the job is done. A stop (ctrl-C) during the start cancels the
-job; a job that runs goes on in the service. Only with B<AI_3D_URL> set, and by B<AI_3D>.
-
-=item B<generate_3d_status>
-
-The state of a job of B<generate_3d>, by its id (C<3d_> and 32 hex digits, as the call gave it):
-its progress while it runs (and its model is written when it is done), its failure, or an interrupted job, which the
-service resumes from its finished stages. C<output> names the file (default: the job's id with C<.glb> or C<.stl>);
-a job's model is written once, and asking again gives the same answer. Only with B<AI_3D_URL> set, and by B<AI_3D>.
+model is written to the workspace when the job is done; the job's stage and step are in its state (the C<job> tool). A stop
+(ctrl-C) during the start cancels the job; a stop after it does not stop the job, and the end of the chat cancels a running
+one in the service. Only with B<AI_3D_URL> set, and by B<AI_3D>.
 
 =item B<job>
 
 The jobs of this chat: with no argument the list; with an id (C<J1>, C<J2>, ...) that job's state and its result;
-with C<cancel> the job is stopped. A cancelled HTTP job's answer is dropped when it comes, its transfer is not cut
-short; a 3D model's job is cancelled in the service. A sub-agent does not have it.
+with C<cancel> the job is stopped. A cancelled HTTP job's transfer is stopped; a 3D model's job is cancelled in the
+service. A 3D model's state has its progress (the stage and step). A sub-agent does not have it.
 
 =item B<transcribe>
 
@@ -1090,7 +1084,7 @@ example C<http://host:8000>, the same host as B<AI_IMAGE_URL>). The tool is only
 
 =item B<AI_3D_TIMEOUT>
 
-Seconds a model may take before the tool stops asking (default 3600; the job goes on in the service).
+Seconds a model may take before its job is given up (default 3600; the job is cancelled in the service).
 
 =item B<AI_3D_POLL>
 
