@@ -2348,6 +2348,8 @@ sub retry_delay {
 # model asked for, send the results back, until the model has nothing left to
 # run. Every step is appended to the chat file, each request is built from it.
 # Returns true when the turn ended with an answer, false on an error.
+our $ANSWER_ONLY = 0; # set for the one request that asks for an answer in text (provider::req: tool_choice none)
+
 sub chat_completion {
     my ($input) = @_;
     log::info("User input: $input");
@@ -2395,6 +2397,7 @@ sub run_turn {
     my $turn = 0;
     my %stuck; # loop control: the same errors turn after turn, see stuck_check()
     my $compacted = 0; # after a "context too long" error, once per input
+    my $answer_only = 0; # the calls of the last answer only checked running jobs: one more answer in text, then the turn ends
     while(1){
         last if utils::aborted();
         jobs::deliver(); # the results of the jobs that ended since the last request
@@ -2413,7 +2416,7 @@ sub run_turn {
         my $attempt = 0;
         while(1){
             @msgs = load_messages();
-            ($resp, $err, $info) = request_completion(\@msgs, attempt => $attempt);
+            ($resp, $err, $info) = do {local $ANSWER_ONLY = $answer_only; request_completion(\@msgs, attempt => $attempt)};
             last unless defined $err;
             last if utils::aborted();
             last if length(strip_thinking($resp) =~ s/\A\s+//r); # part of an answer: keep it
@@ -2441,6 +2444,7 @@ sub run_turn {
         my $answer = strip_thinking($resp);
         $answer =~ s/\A\s+//;
         my $native = $info->{tool_calls} // []; # the calls the server made
+        @$native = () if $answer_only; # no calls after a check of a job: the answer is text (see below)
         my %assistant = (role => 'assistant', content => $answer);
         $assistant{tool_calls} = [map {+{id => $_->{id}, type => 'function',
             function => {name => $_->{name}, arguments => $_->{arguments}}}} @$native]
@@ -2473,12 +2477,14 @@ sub run_turn {
         }
         last unless length($answer) or @$native or jobs::undelivered();
 
+        last if $answer_only; # the one answer after a check: the turn ends
+
         # handle tools
         my ($newturns, undef, $r) = handle_llm_response(\$answer, undef, $native);
         append_messages(@{$r // []});
         # the calls only checked jobs still running: the turn ends, and the model is not asked again (see jobs::watching),
         # unless a result came in meanwhile (then the next request brings it in)
-        last if jobs::watching($native) and !jobs::undelivered();
+        if (jobs::watching($native) and !jobs::undelivered()) { $answer_only = 1; next }
         last unless $newturns or jobs::undelivered();
         if(stuck_check($ai::TURN_ERRORS, \%stuck)){
             my ($first) = split m/\n/, $stuck{text};
@@ -4810,6 +4816,8 @@ sub req {
     # the tools, natively: the server turns the model's calls into tool_calls
     $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : []))
         if ai::native_calls();
+    # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
+    $req->{tool_choice} = 'none' if $ai::ANSWER_ONLY and $req->{tools};
     # the reasoning of the model, when it is set (/thinking, AI_THINKING)
     if(defined(my $th = ai::thinking_setting())){
         $req->{chat_template_kwargs} = {enable_thinking => $th eq 'off' ? $Types::Serialiser::false : $Types::Serialiser::true};

@@ -70,6 +70,7 @@ sub fresh {
     TestAI::setup(AI_TOOL_CALLS => 'native', AI_IMAGE => 1, AI_IMAGE_URL => 'http://img.test:8000/rocm/', AI_RETRIES => 0);
     TestAI::mock_http(@script);
     @WAITING = ();
+    %jobs::JOB = (); @jobs::DELIVER = (); $jobs::SEQ = 0; # each block has its own jobs: J1 is its picture
     $ai::WORKSPACE = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
     chdir($ai::WORKSPACE);
 }
@@ -86,21 +87,34 @@ my $picture = [['generate_image', {prompt => 'a red cube', output => 'cube1.png'
 my $ask     = ['job', {id => 'J1', action => ''}];
 my $cancel  = ['job', {id => 'J1', action => 'cancel'}];
 
-# 1. the model asks the state of a running job: the turn ends there, with that state as the last thing in the chat
+# 1. the model asks the state of a running job: one more answer, in text and without calls, and the turn ends there
 {
-    fresh(calls_reply(@$picture), calls_reply($ask), text_reply('not asked again'));
+    fresh(calls_reply(@$picture), calls_reply($ask), text_reply('the picture is being made'), text_reply('it is done: the cube is there'));
     quiet { ai::chat_completion('draw a cube') };
-    is(scalar(@TestAI::REQUESTS), 2, 'a state check of a running job: the model is not asked again');
+    is(scalar(@TestAI::REQUESTS), 3, 'a state check of a running job: one answer more, then the turn ends');
+    like($TestAI::REQUESTS[2]{data}, qr/"tool_choice":"none"/, 'that answer is asked without calls (tool_choice none)');
+    unlike($TestAI::REQUESTS[1]{data}, qr/"tool_choice"/, 'the state check itself is asked with the tools as before');
     my @msgs = ai::load_messages();
-    is(($msgs[-1]{role} // ''), 'tool', 'the chat ends with the state of the job');
-    like($msgs[-1]{content} // '', qr/job J1 \(generate_image\): running/, 'the state says the job runs');
+    is(($msgs[-1]{role} // ''), 'assistant', 'the chat ends with the model\'s answer');
+    is($msgs[-1]{content}, 'the picture is being made', 'and it says the picture is being made');
+    ok(!$msgs[-1]{tool_calls}, 'the answer has no calls');
     ok(!ai::failed_turn(), 'no request failed');
 
     # the picture comes: the next message of the user brings its result in, and the model answers that
     quiet { answer_picture() };
     quiet { ai::chat_completion('and now?') };
-    is(scalar(@TestAI::REQUESTS), 3, 'the next message of the user asks the model again');
-    like($TestAI::REQUESTS[2]{data}, qr/\[job J1 \(generate_image\): done\]/, 'and the result of the job is in that request');
+    is(scalar(@TestAI::REQUESTS), 4, 'the next message of the user asks the model again');
+    like($TestAI::REQUESTS[3]{data}, qr/\[job J1 \(generate_image\): done\]/, 'and the result of the job is in that request');
+    unlike($TestAI::REQUESTS[3]{data}, qr/"tool_choice"/, 'with the tools, as a normal request');
+}
+
+# 1b. the model calls a tool in that answer anyway: the call is not run, and not kept in the chat
+{
+    fresh(calls_reply(@$picture), calls_reply($ask), calls_reply($ask), text_reply('not asked'));
+    quiet { ai::chat_completion('draw a cube') };
+    is(scalar(@TestAI::REQUESTS), 3, 'a call in the one answer after a check: the turn still ends there');
+    my @with_calls = grep { $_->{tool_calls} } ai::load_messages();
+    is(scalar(@with_calls), 2, 'only the picture\'s and the check\'s calls are in the chat (none from the answer)');
 }
 
 # 2. the model asks about a job that is done: its state is the answer, and the model is asked again for it
