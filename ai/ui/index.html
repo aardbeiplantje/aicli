@@ -86,6 +86,10 @@
   #joblist .jstate { color: var(--muted); }
   #joblist .jstate.failed { color: var(--fg); font-weight: 600; }
   #joblist .jsec { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #joblist li.jclick { cursor: pointer; }
+  #joblist li.jclick:hover, #joblist li.jclick:focus { outline: 1px dashed var(--line); outline-offset: 2px; }
+  #joblist .jtext { flex-basis: 100%; margin: 2px 0 0; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere;
+                    font-family: ui-monospace, monospace; font-size: 12px; color: var(--fg); background: var(--user-bg); border-radius: 4px; }
   #joblist button { font: inherit; font-size: 13px; padding: 1px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
   @media (min-width: 900px) {
     #page { display: grid; grid-template-columns: minmax(0, 1fr) 260px; align-items: start; }
@@ -976,7 +980,10 @@
     var end = j.ended != null ? j.ended : (Date.now() / 1000 + jobsOffset);
     return Math.max(0, Math.round(end - j.started));
   }
+  var jobsOpen = {}; // the ids of the jobs whose text is open: a click on a finished job's row opens or closes it
+  var lastJobs = null; // the last list of jobs, drawn again when a row is opened
   function renderJobs(d) {
+    if (d) { lastJobs = d; }
     var list = d && d.list ? d.list : [];
     if (d && d.now) { jobsOffset = d.now - Date.now() / 1000; }
     jobsEl.hidden = list.length === 0;
@@ -992,10 +999,26 @@
       if (j.state === "running") {
         var b = el("button"); b.type = "button"; b.textContent = "cancel";
         b.setAttribute("aria-label", "cancel job " + j.id);
-        b.addEventListener("click", function () { cancelJob(j.id); });
+        b.addEventListener("click", function (ev) { ev.stopPropagation(); cancelJob(j.id); });
         li.appendChild(b);
       }
       if (j.note) { li.title = j.note; }
+      if (j.state !== "running") {
+        // a job that ended: a click on its row shows what it said (a failure's reason, a result's name)
+        var toggle = function () { jobsOpen[j.id] = !jobsOpen[j.id]; renderJobs(lastJobs); };
+        li.className = "jclick";
+        li.tabIndex = 0;
+        li.setAttribute("aria-expanded", jobsOpen[j.id] ? "true" : "false");
+        li.addEventListener("click", toggle);
+        li.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+        });
+        if (jobsOpen[j.id]) {
+          var body = el("pre"); body.className = "jtext";
+          body.textContent = j.text || j.note || "(no text)";
+          li.appendChild(body);
+        }
+      }
       joblist.appendChild(li);
     });
   }

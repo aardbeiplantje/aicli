@@ -5093,8 +5093,10 @@ sub view {
     return [map {
         my $r = $JOB{$_};
         my ($note) = split /\n/, ($r->{text} // ''), 2;
+        # the whole text of a job that ended (a failure's reason, a result's name): the page shows it when a job is clicked
         {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
-         note => substr($note // '', 0, 200)};
+         note => substr($note // '', 0, 200),
+         text => $r->{state} eq 'running' ? '' : substr($r->{text} // '', 0, 4000)};
     } @ids];
 }
 

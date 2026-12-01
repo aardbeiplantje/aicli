@@ -16,6 +16,18 @@ FAILNEXT = [False]
 DEMO_V1 = "my $total = 0;\n# add the numbers\nfor my $n (1 .. 3) { $total += $n }\nprint \"total: $total\\n\";\n"
 DEMO_V2 = DEMO_V1.replace("1 .. 3", "1 .. 10")
 
+def png_noise(w, h):
+    # a PNG of random pixels: zlib cannot make it small (about 3.6 MB at 1100 x 1100)
+    import os
+    rows = b''.join(b'\x00' + os.urandom(w * 3) for _ in range(h))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(rows, 1)) + chunk(b'IEND', b''))
+
+
 def png(w, h, blue=160):
     rows = []
     for y in range(h):
@@ -127,7 +139,7 @@ class Llm(BaseHTTPRequestHandler):
                 outputs = ['live.png']
             calls = []
             for k, output in enumerate(outputs):
-                args = {'prompt': 'big cube' if 'bigpicture' in last else 'a cube', 'output': output, 'size': '256x256', 'steps': '2'}
+                args = {'prompt': 'huge cube' if 'huge' in last else 'big cube' if 'bigpicture' in last else 'a cube', 'output': output, 'size': '256x256', 'steps': '2'}
                 calls.append({'index': 0, 'id': 'call_%d_%d' % (n, k), 'type': 'function',
                               'function': {'name': 'generate_image', 'arguments': json.dumps(args)}})
             for c in calls:
@@ -160,7 +172,13 @@ class Image(BaseHTTPRequestHandler):
         if b'big cube' in request:
             time.sleep(25)  # a picture that takes a while (a stop during the tool call)
         Image.count += 1
-        reply = {'data': [{'b64_json': base64.b64encode(png(256, 256, 40 + (Image.count * 50) % 200)).decode()}]}
+        if b'huge' in request:
+            # "huge": a picture of about 4 MB (noise, not compressible), as a real model's 1024 x 1024 one is, made in 25 s
+            time.sleep(25)
+            picture = png_noise(1100, 1100)
+        else:
+            picture = png(256, 256, 40 + (Image.count * 50) % 200)
+        reply = {'data': [{'b64_json': base64.b64encode(picture).decode()}]}
         send(self, 200, 'application/json', json.dumps(reply).encode())
 
     def log_message(self, *a):
