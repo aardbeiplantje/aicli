@@ -722,9 +722,13 @@ sub tool_response {
     return "[$tool RESULT_d170\n".($result // '')."\nRESULT_d170]";
 }
 
+# the calls the last handle_llm_response ran, native or in the text: jobs::watching reads them
+our @CALLS_RUN = ();
+
 sub handle_llm_response {
     my ($resp, $printer_sub, $native) = @_;
     $native //= []; # the calls the server made (native), else the ones in the text
+    @CALLS_RUN = ();
     @tools::IMAGES = (); # pictures left over from an interrupted turn
     $ai::TURN_ERRORS = []; # the errors of this turn's results, for stuck_check()
     return (0, 0, []) unless defined $resp and ref($resp) eq 'SCALAR' and (length($$resp // "") or @$native);
@@ -806,6 +810,7 @@ sub handle_llm_response {
     foreach my $c (@$native ? map {native_call($_)} @$native : parse_tool_calls($msg)){
         my $i = scalar(@rt);
         push @rt, undef;
+        push @CALLS_RUN, $c;
         &{$announce}($c);
         if(utils::aborted()){
             &{$answer}($i, $c, "", "[ERROR] not executed, interrupted by user");
@@ -2484,7 +2489,7 @@ sub run_turn {
         append_messages(@{$r // []});
         # the calls only checked jobs still running: the turn ends, and the model is not asked again (see jobs::watching),
         # unless a result came in meanwhile (then the next request brings it in)
-        if (jobs::watching($native) and !jobs::undelivered()) { $answer_only = 1; next }
+        if (jobs::watching(\@CALLS_RUN) and !jobs::undelivered()) { $answer_only = 1; next }
         last unless $newturns or jobs::undelivered();
         if(stuck_check($ai::TURN_ERRORS, \%stuck)){
             my ($first) = split m/\n/, $stuck{text};
@@ -5172,14 +5177,14 @@ sub undelivered { return scalar @DELIVER }
 # The calls of a turn that are all checks of jobs still running (the job tool, asked for one job, not a cancel) need nothing
 # from the model: the result comes into the chat by itself when the job is done (see _finish). The turn ends there, and the
 # model is not asked again: it asked again and again, each time a request to the local model, while the picture was made.
-# Call it after the calls ran. An empty list, a call that is not a check, a job that is not running: false.
+# The calls are the records the turn ran (@ai::CALLS_RUN: native or in the text). Call it after the calls ran. An empty
+# list, a call that is not a check, a job that is not running: false.
 sub watching {
     my ($calls) = @_;
     return 0 unless @{$calls // []};
     for my $c (@$calls) {
-        my $n = eval {ai::native_call({id => $c->{id}, name => $c->{name}, arguments => $c->{arguments}})} // {};
-        return 0 unless ($n->{k} // '') eq 'job' and ref($n->{args}) eq 'ARRAY';
-        my ($id, $action) = map {$_ // ''} @{$n->{args}}[0, 1];
+        return 0 unless ($c->{k} // '') eq 'job' and ref($c->{args}) eq 'ARRAY';
+        my ($id, $action) = map {$_ // ''} @{$c->{args}}[0, 1];
         return 0 if $action eq 'cancel' or !length($id);
         return 0 unless $JOB{$id} and $JOB{$id}{state} eq 'running';
     }

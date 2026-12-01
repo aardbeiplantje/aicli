@@ -146,6 +146,56 @@ my $cancel  = ['job', {id => 'J1', action => 'cancel'}];
     is(scalar(@TestAI::REQUESTS), 3, 'a status check with another call in the same answer: the model is asked again');
 }
 
+# 6. the same in the text (AI_TOOL_CALLS=text, as Anthropic and a model that writes its calls do): the calls in the answer
+#    are checked the same way, and the one answer after the check does not run its own calls
+sub text_call {
+    my ($k, %v) = @_;
+    my $t = $tools::TOOLS->{$k} or die "no tool $k\n";
+    my ($header) = $t->{syntax} =~ m{\A(///\S+)};
+    my ($tag) = $header =~ m{\A///([^+]+)};
+    my @sent = split /\+/, substr($header, 3);
+    shift @sent; # the tag
+    my %seen;
+    my @names = grep {!$seen{$_}++} ($t->{syntax} =~ m/\{\{(\w+)\}\}/g);
+    my $out = "$header\n";
+    for my $i (0 .. $#names) {
+        my $val = $v{$names[$i]} // '';
+        $out .= $val . "\n" . $sent[$i] . "[" . length($val) . "]\n";
+    }
+    return "$out$tag";
+}
+sub fresh_text {
+    my (@script) = @_;
+    TestAI::setup(AI_TOOL_CALLS => 'text', AI_IMAGE => 1, AI_IMAGE_URL => 'http://img.test:8000/rocm/', AI_RETRIES => 0);
+    TestAI::mock_http(@script);
+    @WAITING = ();
+    %jobs::JOB = (); @jobs::DELIVER = (); $jobs::SEQ = 0;
+    $ai::WORKSPACE = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    chdir($ai::WORKSPACE);
+}
+{
+    fresh_text(text_reply(text_call('generate_image', prompt => 'a red cube', output => 'cube1.png')),
+               text_reply(text_call('job', id => 'J1', action => '')),
+               text_reply('the picture is being made'),
+               text_reply('not asked'));
+    quiet { ai::chat_completion('draw a cube') };
+    is(scalar(@TestAI::REQUESTS), 3, 'text calls: a state check of a running job gets one answer, then the turn ends');
+    my @msgs = ai::load_messages();
+    is($msgs[-1]{content}, 'the picture is being made', 'and that answer is the last thing in the chat');
+}
+# 6b. in the text the model writes the check again in its one answer: that call is not run, and the turn ends (before, the
+#     model was asked for each one: a request each time, and the check ran each time)
+{
+    fresh_text(text_reply(text_call('generate_image', prompt => 'a red cube', output => 'cube1.png')),
+               text_reply(text_call('job', id => 'J1', action => '')),
+               text_reply(text_call('job', id => 'J1', action => '')),
+               text_reply('not asked'));
+    quiet { ai::chat_completion('draw a cube') };
+    is(scalar(@TestAI::REQUESTS), 3, 'text calls: a check in the one answer is not run, and the turn ends there');
+    my @msgs = ai::load_messages();
+    is(scalar(grep {($_->{content} // '') =~ /JOB_6b1d RESULT/} @msgs), 1, 'the check ran once');
+}
+
 # 5. nothing to check: no calls, no turn ends for them
 {
     ok(!jobs::watching([]), 'no calls: nothing is watched');
