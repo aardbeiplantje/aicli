@@ -134,11 +134,15 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   thinking block, the TLS trust prompt. Uploads: the "+" of the page (`POST /upload`)
   keeps any file in the active session's project under `uploads/` (`_upload_name`,
   `tools::free_name` for a taken name; a link named `uploads` is refused; the page names
-  the files in the next message, `Uploaded: uploads/...`. A picture among them goes to the model with the message when the
-  current model sees pictures (`ai::upload_pictures`, `ai::current_vision`: its entry in the server's list has the capability
-  `vision`, or `AI_VISION` says so), as the image tool's pictures go (`images` on the message, `wire_message`); a model without
-  vision gets the text alone, and a picture sent to one would be refused by the server (HTTP 400, no vision tower). `t/170`
-  checks this; `t/151_upload.t`,
+  the files in the next message, `Uploaded: uploads/...`. A picture among them is answered by a model that sees pictures. `ai::picture_turn` decides per message: the chat's model when
+  it sees them (`ai::current_vision`: its entry in the server's list has the capability `vision`, or `AI_VISION` says so), else a
+  vision model the list has for the chat's provider (`ai::vision_label`; `AI_VISION_MODEL` names one, else the first listed).
+  The message keeps its pictures (`images`, as the image tool's pictures do); the answer to it runs under that model for the turn
+  only (`local $SESSION_MODEL`): the chat keeps its own model, and the next message goes to it. A model that sees no pictures gets
+  their names in place of them (`picture_text`, in `wire_message` and the Anthropic content): a picture sent to a model without a
+  vision tower is refused by the server (HTTP 400). The page is told in a `notice` event (a note line): which model looks at the
+  picture, or that no model does. `t/170` checks it.
+    checks this; `t/151_upload.t`,
   `tools/ui-check/upload.js`). Not built yet: slash commands over `POST /command` (refused with 400 for now). The files a tool
   writes are on the page: a picture inline, a sound, a model (`.glb`, `.stl`) with a button for its 3D view, and a download, live and after a reload
   (`GET /file`, the `file` event, the history's `files`; `tools/ui-check/files.js`). The 3D view
@@ -756,7 +760,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/154_ocr.t` | the `ocr` tool (tesseract): the text of a picture with its language and page mode (English and mode 3 by default; `eng+nld` joined; the arguments in order), no text is said, a failure of the program is an error with its output, the temp file removed in each case, refusals (a language that is not a name, a page mode above 13 or not a number, a file that is not a picture, no such file, a path out of the workspace, no picture named), not offered without tesseract on the PATH; a stand-in program, the real tesseract not tested here (no picture with text is made in the tests) |
 | `t/153_qr.t` | the QR tools: `qr_encode` (qrencode: the text after `--`, the size and level, the defaults, a taken name goes to the next free one, the refusals, the file offered in a turn), `qr_decode` (zbarimg: the text, no code as the answer "no code", a failure with its output, a non-picture refused, a path out of the workspace refused); stand-in programs, the real qrencode round trip, the real zbarimg round trip when installed; no program on the PATH: the tool is not offered |
 | `t/152_binary_display.t` | a tool result that is not text (NUL bytes, or not UTF-8) is shown as its size in both displays (`ai::binary_note`, `ai::is_binary`), the model still gets all of it; a text read shows its lines; a change to a binary file (`_changing`: old or new binary) is "a binary file" in the diff, a text change keeps its diff |
-| `t/170_upload_pictures.t` | a picture the page uploaded goes to the model with its message when the current model has the capability vision (or AI_VISION=1): kept in the message as the image tool's pictures are, sent as an image part; not for a model without vision, a list with none, a file that is not a picture, a file out of uploads/ (or with `..`), a file that is not there; two pictures in one message; AI_VISION=0 turns it off |
+| `t/170_upload_pictures.t` | a picture the page uploaded goes to a model that sees pictures: the chat's own when its list entry has vision, else a listed vision model for that turn only (AI_VISION_MODEL names one); the chat keeps its model; the next message's model gets the picture's name, not the picture; a notice when no model sees it; not for a file that is not a picture, out of uploads/ (or with ..), not there; two pictures; AI_VISION=0 turns it off |
 | `t/151_upload.t` | the "+" upload (`POST /upload`): a file kept in the active session's project under `uploads/` (any kind, the bytes as they were), a name taken gets the next free one, a name is only its last part (no folders, no hidden names, nothing with no name left), another account's session refused (403), `uploads` as a link refused, no session refused, a body over `$MAX_UPLOAD` refused by the reader (413) |
 | `t/150_request_stamp.t` | the request stamp (UTC time, the user: the project's account or `local`, the checksum: SHA-256 of the body, the same body the same checksum); in web mode the retries are in the log stamped and not events for the page; the page's error for a failed request names the request by its stamp |
 | `t/149_model_timeout.t` | the start with a model server that takes the connection and never answers: the model list and the context time out (`ai::LIST_TIMEOUT`), the error says so, the start goes on with no models |
@@ -826,6 +830,7 @@ The checks are in `tools/ui-check/`:
   and the project menu (create, rename, delete). It changes the state dir.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
 - `jobhistory.js`: the job history on the page: an archived job has its ok icon; a click opens its detail (input, output, stats, the file's link); a revert takes it out; after a restart of the server it is still there; a new session has no jobs and the first one's history is back after the switch. It restarts the server itself, with the same settings and state dir.
+- `vision.js`: an uploaded picture with a message: the chat's model sees none, the list's vision model (fake-vision) answers the picture for that turn, the page says so in a note, the next message goes back to the chat's model with the picture's name only. The fake model's list has fake-model (text) and fake-vision (vision); "describe" in the message makes it say how many pictures it got and which model.
 - `jobs.js`: the jobs status: a running job is shown with a cancel, a reload keeps it, a cancel writes no picture, the cancelled job is archived as stopped, a revert
   takes out the exchange of a running job with its job, and on a phone the status is above the chat. It needs the fake
   services and a server with `AI_IMAGE=1` (the image tool is offered by the flag when the model list has no capability).

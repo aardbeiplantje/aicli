@@ -1772,6 +1772,10 @@ sub wire_message {
     return $m unless ref($m->{images}) eq 'ARRAY' and @{$m->{images}};
     my %w = %$m;
     delete $w{images};
+    if (!current_vision()) { # a model that sees no pictures gets their names
+        $w{content} = picture_text($m);
+        return \%w;
+    }
     $w{content} = [{type => 'text', text => $m->{content} // ''},
         map {+{type => 'image_url', image_url => {url => "data:$_->{mime};base64,$_->{data}"}}} @{$m->{images}}];
     return \%w;
@@ -2365,8 +2369,21 @@ sub chat_completion {
     apply_pending_model(); # a switch the model asked for in the last turn: this turn uses it
     return 0 if over_budget();
     jobs::deliver();
-    my @pictures = upload_pictures($input);
-    append_messages({role => 'user', content => to_text($input), (@pictures ? (images => \@pictures) : ())});
+    my $pic = picture_turn($input);
+    append_messages({role => 'user', content => to_text($input), (@{$pic->{pictures}} ? (images => $pic->{pictures}) : ())});
+    my $chat = current_label();
+    if ($pic->{found}) {
+        my $name = length $chat ? $chat : 'the chat model';
+        if (!defined $pic->{by}) {
+            emit(notice => {text => "$name sees no pictures, and the server lists no vision model: the picture is not shown, only its name"});
+        } elsif ($pic->{by} ne $chat) {
+            emit(notice => {text => "$pic->{by} looks at the picture for this answer; the chat stays on $name"});
+        }
+    }
+    return run_turn() unless defined $pic->{by} and $pic->{by} ne $chat;
+    # this answer is the vision model's, and the chat keeps its own model for the next message
+    (my $id = $pic->{by}) =~ s{\A\Q$AI_PROVIDER\E/}{};
+    local $SESSION_MODEL = $id;
     return run_turn();
 }
 
@@ -2380,14 +2397,38 @@ sub current_vision {
     return scalar grep {$_ eq 'vision'} @{$MODEL_CAPS{$label} // []};
 }
 
-# The pictures the page uploaded for a message: its text starts with "Uploaded: uploads/a.png, uploads/b.jpg" (the page's line). A
-# model that sees pictures gets them with the message, as the pictures of the image tool go (wire_message). Only the files of the
-# workspace's uploads/, confined as the file tools confine theirs, and only pictures; a model that does not see them gets the text
-# alone, and so does a message whose files are not there.
+# The model that sees the pictures of a turn: the chat's own when it sees them, else a vision model the server lists for the chat's
+# provider (AI_VISION_MODEL names one, a label or an id; else the first listed). undef when there is none, or AI_VISION says no.
+sub vision_label {
+    my $flag = $::ORIG_ENV{AI_VISION} // '';
+    return undef if length($flag) and !$flag;
+    return current_label() if current_vision();
+    my $prefix = "$AI_PROVIDER/";
+    my @seen = grep {index($_, $prefix) == 0 and grep {$_ eq 'vision'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+    my $want = $::ORIG_ENV{AI_VISION_MODEL} // '';
+    if (length $want) {
+        my ($named) = grep {$_ eq $want or $_ eq "$prefix$want"} @seen;
+        return $named if defined $named;
+    }
+    return $seen[0];
+}
+
+# The pictures of a message and the model that sees them for this turn: {found, by, pictures}. found is how many pictures the message
+# names; by is undef when no model sees them; the pictures are kept on the message only when a model sees them.
+sub picture_turn {
+    my ($input) = @_;
+    my @pictures = upload_pictures($input);
+    return {found => 0, by => undef, pictures => []} unless @pictures;
+    my $by = vision_label();
+    return {found => scalar(@pictures), by => $by, pictures => ($by ? \@pictures : [])};
+}
+
+# The pictures the page uploaded for a message: its text starts with "Uploaded: uploads/a.png, uploads/b.jpg" (the page's line). Only the
+# files of the workspace's uploads/, confined as the file tools confine theirs, and only pictures; a file that is not there is not
+# one. Each: {path, mime, data}.
 sub upload_pictures {
     my ($input) = @_;
     return () unless defined $input and $input =~ m/\AUploaded: /;
-    return () unless current_vision();
     my ($list) = $input =~ m/\AUploaded: ([^\n]*)/;
     my @pictures;
     for my $rel (map {utils::trim($_)} split /,/, $list) {
@@ -2401,6 +2442,13 @@ sub upload_pictures {
         push @pictures, {path => $rel, mime => $type, data => MIME::Base64::encode_base64($bytes, '')};
     }
     return @pictures;
+}
+
+# the text of a message whose pictures the model does not see: its text, and each picture's name in place of it
+sub picture_text {
+    my ($m) = @_;
+    return join("\n", grep {length} ($m->{content} // ''),
+        map {"[picture $_->{path}: not shown, the model sees no pictures]"} @{$m->{images} // []});
 }
 
 # A turn failed when a request of it failed (the server did not answer, or the answer was cut
@@ -4995,6 +5043,7 @@ sub headers {
 sub message_content {
     my ($m) = @_;
     return $m->{content} unless ref($m->{images}) eq 'ARRAY' and @{$m->{images}};
+    return ai::picture_text($m) unless ai::current_vision();
     return [{type => 'text', text => $m->{content}},
         map {+{type => 'image', source => {type => 'base64', media_type => $_->{mime}, data => $_->{data}}}} @{$m->{images}}];
 }

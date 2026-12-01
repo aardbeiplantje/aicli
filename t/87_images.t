@@ -163,7 +163,9 @@ sub write_file {
 # messages are joined, the picture block keeps its place
 {
     # the key picks the provider: AI_LOCAL_SERVER (set by TestAI) would skip that
-    TestAI::setup(AI_API_KEY => 'sk-ant-api03-xyz', AI_LOCAL_SERVER => undef, AI_MODEL => 'claude-test', AI_TOOL_CALLS => 'text');
+    # the pictures go to a model that sees them (AI_VISION here; without it the model gets the picture's name, see t/170)
+    TestAI::setup(AI_API_KEY => 'sk-ant-api03-xyz', AI_LOCAL_SERVER => undef, AI_MODEL => 'claude-test', AI_TOOL_CALLS => 'text',
+        AI_VISION => 1);
     is($ai::AI_PROVIDER, 'anthropic', "anthropic: the key picks the provider");
     my $req = $::JSON->decode(ai::build_request([
         {role => 'system', content => 'be brief'},

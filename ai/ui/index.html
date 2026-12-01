@@ -142,6 +142,7 @@
   .diff-body .hunk { color: var(--muted); padding: 0 10px; white-space: pre; }
   .answer a { color: var(--accent); }
   .error { color: var(--err); }
+  .note { color: var(--muted); font-style: italic; }
   /* thinking: a spinner and the count while it thinks, a click shows the text */
   .thinking { margin-bottom: 10px; }
   html[data-look] .think-head { background: none; border: none; padding: 0; margin: 0; color: var(--muted);
@@ -1142,6 +1143,8 @@
   es.onerror = function () { status.textContent = "disconnected, retrying…"; };
   es.addEventListener("state", function (e) { setState(JSON.parse(e.data)); });
   es.addEventListener("jobs", function (e) { renderJobs(JSON.parse(e.data)); });
+  // a note of the chat (say, which model looks at an uploaded picture): a line in the chat, not part of the answer
+  es.addEventListener("notice", function (e) { add("note", JSON.parse(e.data).text); });
   es.addEventListener("jobdetail", function (e) {
     var d = JSON.parse(e.data);
     if (!jobsOpen[d.id]) { return; } // a detail nobody asks for now (the row was closed, or the session changed)

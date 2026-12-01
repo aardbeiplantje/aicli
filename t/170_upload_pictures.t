@@ -109,4 +109,56 @@ sub user_message { my ($text) = @_; my @m = grep {$_->{role} eq 'user' && ($_->{
     ok(!@{user_message('what is uploads')->{images} // []}, 'a message that only names the file: no picture');
 }
 
+# 7. the chat's model sees no pictures, and another model of the list does: that model answers the picture, for this turn; the chat
+#    keeps its own model, and the page is told which model looks at the picture
+{
+    my $label = fresh();
+    my $prov = $ai::AI_PROVIDER;
+    %ai::MODEL_CAPS = ($label => [qw(completion)], "$prov/vision-two" => [qw(completion vision)]);
+    my @EV;
+    local $ai::EVENT_SINK = sub { push @EV, [@_] };
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nlook at it") };
+    like($TestAI::REQUESTS[0]{data}, qr/"model":"vision-two"/, 'the picture is answered by the vision model');
+    like($TestAI::REQUESTS[0]{data}, qr{"type":"image_url"}, '  and the picture goes with the message');
+    is(ai::current_label(), $label, 'the chat stays on its own model');
+    my ($note) = grep {$_->[0] eq 'notice'} @EV;
+    like($note->[1]{text} // '', qr/vision-two looks at the picture/, 'the page is told which model looks at it');
+}
+
+# 8. the next message goes to the chat's model: no picture is sent to it, its name is; the message keeps its picture
+{
+    my $label = fresh();
+    my $prov = $ai::AI_PROVIDER;
+    %ai::MODEL_CAPS = ($label => [qw(completion)], "$prov/vision-two" => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nlook") };
+    quiet { ai::chat_completion("and now?") };
+    my $req = $TestAI::REQUESTS[-1]{data};
+    unlike($req, qr{image_url}, 'the next message, to the chat model: no picture is sent');
+    like($req, qr{\[picture uploads/cat\.png: not shown}, '  its name is in the request');
+    my ($u) = grep {($_->{content} // '') =~ /look/} ai::load_messages();
+    is(scalar(@{$u->{images} // []}), 1, 'and the message keeps its picture in the chat');
+}
+
+# 9. AI_VISION_MODEL names the model that looks at the pictures, among the vision models
+{
+    my $label = fresh(AI_VISION_MODEL => 'vision-three');
+    my $prov = $ai::AI_PROVIDER;
+    %ai::MODEL_CAPS = ($label => [qw(completion)], "$prov/vision-two" => [qw(completion vision)],
+        "$prov/vision-three" => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nnamed") };
+    like($TestAI::REQUESTS[0]{data}, qr/"model":"vision-three"/, 'AI_VISION_MODEL picks the vision model it names');
+}
+
+# 10. no model of the list sees pictures: the page is told, and no picture is sent
+{
+    my $label = fresh();
+    %ai::MODEL_CAPS = ($label => [qw(completion)]);
+    my @EV;
+    local $ai::EVENT_SINK = sub { push @EV, [@_] };
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nnone") };
+    my ($note) = grep {$_->[0] eq 'notice'} @EV;
+    like($note->[1]{text} // '', qr/sees no pictures, and the server lists no vision model/, 'the page is told no model sees the picture');
+    unlike($TestAI::REQUESTS[0]{data}, qr{image_url}, '  and no picture is sent');
+}
+
 done_testing();

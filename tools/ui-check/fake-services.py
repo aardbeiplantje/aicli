@@ -61,14 +61,27 @@ def send(handler, code, ctype, body):
 
 
 class Llm(BaseHTTPRequestHandler):
-    def do_GET(self):  # the model list
-        send(self, 200, 'application/json', b'{"data":[{"id":"fake-model"}]}')
+    def do_GET(self):  # the model list: a text model, and a vision model (its capabilities say so)
+        send(self, 200, 'application/json', json.dumps({'data': [
+            {'id': 'fake-model', 'capabilities': ['completion', 'tools']},
+            {'id': 'fake-vision', 'capabilities': ['completion', 'vision']}]}).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
         messages = body.get('messages', [])
         events = []
+        # a message with a picture has its text as a part of a list
         last_user = next((m.get('content') or '' for m in reversed(messages) if m.get('role') == 'user'), '')
+        if isinstance(last_user, list):
+            last_user = ' '.join(part.get('text', '') for part in last_user if isinstance(part, dict))
+        if 'describe' in last_user:
+            # "describe": the answer says how many pictures the request carries, and which model got it
+            n = sum(1 for m in messages if isinstance(m.get('content'), list)
+                    for part in m['content'] if part.get('type') == 'image_url')
+            text = 'I see %d picture(s), answered by %s.' % (n, body.get('model'))
+            send(self, 200, 'text/event-stream', ('data: %s\n\ndata: [DONE]\n\n' % json.dumps(
+                {'choices': [{'delta': {'content': text}, 'finish_reason': 'stop'}]})).encode())
+            return
         if 'failnext' in last_user and not FAILNEXT[0]:
             # "failnext": the first request for such a message fails (a server error); the next one, the restart, answers
             FAILNEXT[0] = True
