@@ -1,0 +1,140 @@
+#!/usr/bin/perl
+# a job the model only asks about: a turn whose calls are all status checks of running jobs (the job tool, for one job, not a
+# cancel) ends there, the model is not asked again (each request is the local model's time, taken from the picture being made).
+# The result comes into the chat by itself when the job is done (jobs::watching). A status of a job that is done, a cancel, or a
+# turn with another call in it goes on with the model as before.
+use strict; use warnings;
+
+use Test::More;
+use FindBin;
+use File::Temp ();
+use MIME::Base64 ();
+use JSON::XS ();
+use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
+no warnings 'once';
+
+$::DEBUG = 0;
+use ai;
+use TestAI;
+
+my $J = JSON::XS->new->canonical(1)->utf8;
+my $PNG = MIME::Base64::decode_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+
+# the image service does not answer by itself: each request waits in @WAITING until the test answers it
+my @WAITING;
+{
+    no warnings 'redefine';
+    *loop::http = sub {
+        my (%r) = @_;
+        push @WAITING, \%r;
+        return;
+    };
+}
+sub answer_picture {
+    my $r = shift @WAITING or die "no picture waits\n";
+    $r->{on_done}->({code => 200, error => undef, headers => {},
+        body => $J->encode({data => [{b64_json => MIME::Base64::encode_base64($PNG, '')}]})});
+    return;
+}
+
+sub sse { join('', map {"data: ".$::JSON->encode($_)."\n\n"} @_) . "data: [DONE]\n\n" }
+# an answer that makes the calls: [name, arguments] each, one tool call per entry, the indexes in order
+sub calls_reply {
+    my (@calls) = @_;
+    my $n = 0;
+    my @events = map {
+        my ($name, $args) = @$_;
+        +{choices => [{delta => {tool_calls => [{index => $n, id => 'call_'.(++$n), type => 'function',
+            function => {name => $name, arguments => $J->encode($args)}}]}}]};
+    } @calls;
+    push @events, {choices => [{delta => {}, finish_reason => 'tool_calls'}]};
+    return [sse(@events)];
+}
+sub text_reply {
+    my ($text) = @_;
+    return [sse({choices => [{delta => {content => $text}}]}, {choices => [{delta => {}, finish_reason => 'stop'}]})];
+}
+# a step of the mock LLM that does something first (the picture comes), then streams the reply
+sub after {
+    my ($do, $reply) = @_;
+    return sub {
+        my ($cb) = @_;
+        $do->();
+        $cb->(undef, $_) for @$reply;
+        return "";
+    };
+}
+
+sub fresh {
+    my (@script) = @_;
+    TestAI::setup(AI_TOOL_CALLS => 'native', AI_IMAGE => 1, AI_IMAGE_URL => 'http://img.test:8000/rocm/', AI_RETRIES => 0);
+    TestAI::mock_http(@script);
+    @WAITING = ();
+    $ai::WORKSPACE = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    chdir($ai::WORKSPACE);
+}
+
+# the calls and what they answer are not what the test is about: the chat's output is kept out of the test's output
+sub quiet(&) {
+    my ($code) = @_;
+    my $ret;
+    TestAI::capture { $ret = $code->() };
+    return $ret;
+}
+
+my $picture = [['generate_image', {prompt => 'a red cube', output => 'cube1.png'}]];
+my $ask     = ['job', {id => 'J1', action => ''}];
+my $cancel  = ['job', {id => 'J1', action => 'cancel'}];
+
+# 1. the model asks the state of a running job: the turn ends there, with that state as the last thing in the chat
+{
+    fresh(calls_reply(@$picture), calls_reply($ask), text_reply('not asked again'));
+    quiet { ai::chat_completion('draw a cube') };
+    is(scalar(@TestAI::REQUESTS), 2, 'a state check of a running job: the model is not asked again');
+    my @msgs = ai::load_messages();
+    is(($msgs[-1]{role} // ''), 'tool', 'the chat ends with the state of the job');
+    like($msgs[-1]{content} // '', qr/job J1 \(generate_image\): running/, 'the state says the job runs');
+    ok(!ai::failed_turn(), 'no request failed');
+
+    # the picture comes: the next message of the user brings its result in, and the model answers that
+    quiet { answer_picture() };
+    quiet { ai::chat_completion('and now?') };
+    is(scalar(@TestAI::REQUESTS), 3, 'the next message of the user asks the model again');
+    like($TestAI::REQUESTS[2]{data}, qr/\[job J1 \(generate_image\): done\]/, 'and the result of the job is in that request');
+}
+
+# 2. the model asks about a job that is done: its state is the answer, and the model is asked again for it
+{
+    fresh(calls_reply(@$picture),
+          after(sub { answer_picture() }, calls_reply($ask)),
+          text_reply('the picture is there'));
+    quiet { ai::chat_completion('draw a cube') };
+    is(scalar(@TestAI::REQUESTS), 3, 'a state check of a job that is done: the model answers it');
+    my @msgs = ai::load_messages();
+    is($msgs[-1]{content}, 'the picture is there', 'the chat ends with the model\'s answer');
+}
+
+# 3. a cancel is not a check: the model is asked again for it, as before
+{
+    fresh(calls_reply(@$picture), calls_reply($cancel), text_reply('cancelled, as asked'));
+    quiet { ai::chat_completion('draw a cube') };
+    is(scalar(@TestAI::REQUESTS), 3, 'a cancel: the model is asked again');
+    my @msgs = ai::load_messages();
+    is($msgs[-1]{content}, 'cancelled, as asked', 'and it answers');
+}
+
+# 4. a turn with another call in it (a second picture, here) goes on with the model
+{
+    fresh(calls_reply(@$picture),
+          calls_reply($ask, ['generate_image', {prompt => 'a blue cube', output => 'cube2.png'}]),
+          text_reply('two pictures are being made'));
+    quiet { ai::chat_completion('draw two cubes') };
+    is(scalar(@TestAI::REQUESTS), 3, 'a status check with another call in the same answer: the model is asked again');
+}
+
+# 5. nothing to check: no calls, no turn ends for them
+{
+    ok(!jobs::watching([]), 'no calls: nothing is watched');
+}
+
+done_testing();

@@ -2476,6 +2476,9 @@ sub run_turn {
         # handle tools
         my ($newturns, undef, $r) = handle_llm_response(\$answer, undef, $native);
         append_messages(@{$r // []});
+        # the calls only checked jobs still running: the turn ends, and the model is not asked again (see jobs::watching),
+        # unless a result came in meanwhile (then the next request brings it in)
+        last if jobs::watching($native) and !jobs::undelivered();
         last unless $newturns or jobs::undelivered();
         if(stuck_check($ai::TURN_ERRORS, \%stuck)){
             my ($first) = split m/\n/, $stuck{text};
@@ -5157,6 +5160,23 @@ sub deliver {
 }
 
 sub undelivered { return scalar @DELIVER }
+
+# The calls of a turn that are all checks of jobs still running (the job tool, asked for one job, not a cancel) need nothing
+# from the model: the result comes into the chat by itself when the job is done (see _finish). The turn ends there, and the
+# model is not asked again: it asked again and again, each time a request to the local model, while the picture was made.
+# Call it after the calls ran. An empty list, a call that is not a check, a job that is not running: false.
+sub watching {
+    my ($calls) = @_;
+    return 0 unless @{$calls // []};
+    for my $c (@$calls) {
+        my $n = eval {ai::native_call({id => $c->{id}, name => $c->{name}, arguments => $c->{arguments}})} // {};
+        return 0 unless ($n->{k} // '') eq 'job' and ref($n->{args}) eq 'ARRAY';
+        my ($id, $action) = map {$_ // ''} @{$n->{args}}[0, 1];
+        return 0 if $action eq 'cancel' or !length($id);
+        return 0 unless $JOB{$id} and $JOB{$id}{state} eq 'running';
+    }
+    return 1;
+}
 
 sub cancel {
     my ($id) = @_;
