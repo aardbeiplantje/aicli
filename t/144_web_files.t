@@ -234,4 +234,29 @@ my %theirs = ('x-aicli-gate' => 'gate-files', 'x-aicli-account' => $B);
     is_deeply(\@pub, [['stats', {tools => 4, seconds => 2.0}]], "a stats event goes to the page of the active session");
 }
 
+# the history: a slow tool's call answers its job's id; the call has the job's file (the job's record, in the session's jobs file)
+{
+    my $name = 'mine';
+    my $root = ui::_project_dir($name);
+    mkdir "$root/jobs-out";
+    put("$root/jobs-out/job.png", "PNG-of-a-job");
+    put("$ai::SESSIONS_DIR/$name/jobs", join '', map {$J->encode($_)."\n"} (
+        {id => 'J1', tool => 'generate_image', state => 'done', started => 1, ended => 2, text => 'wrote jobs-out/job.png',
+         file => 'jobs-out/job.png'},
+        {id => 'J2', tool => 'generate_image', state => 'cancelled', started => 1, ended => 2, text => 'stopped'},
+    ));
+    put("$ai::SESSIONS_DIR/$name/chat", join '', map {$J->encode($_)."\n"} (
+        {role => 'user', content => 'draw two'},
+        {role => 'assistant', content => '', tool_calls => [{id => 'j1', type => 'function',
+            function => {name => 'generate_image', arguments => $J->encode({prompt => 'a job', output => 'jobs-out/job.png'})}}]},
+        {role => 'tool', tool_call_id => 'j1', content => "job J1 started (generate_image): its result comes into the chat when it is done\n"},
+        {role => 'assistant', content => '', tool_calls => [{id => 'j2', type => 'function',
+            function => {name => 'generate_image', arguments => $J->encode({prompt => 'b', output => 'other.png'})}}]},
+        {role => 'tool', tool_call_id => 'j2', content => "job J2 started (generate_image): its result comes into the chat when it is done\n"},
+    ));
+    my @tools = grep {$_->{role} eq 'tool'} @{ui::_history_data($name)->{messages}};
+    is_deeply([map {$_->{path}} @{$tools[0]{files}}], ['jobs-out/job.png'], "the start call of a job that wrote a picture has the picture");
+    ok(!$tools[1]{files}, "a job that was stopped has no file");
+}
+
 done_testing();

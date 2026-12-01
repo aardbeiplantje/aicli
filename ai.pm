@@ -5158,6 +5158,20 @@ sub save {
     return;
 }
 
+# the files of the jobs in a session's history, by job id, read from its file (the page's history needs them, and the page's
+# process does not run the jobs): {id => file} for the jobs that wrote one
+sub files_in {
+    my ($dir) = @_;
+    my %file;
+    open(my $fh, '<', "$dir/jobs") or return \%file;
+    while (defined(my $line = <$fh>)) {
+        my $r = eval {$::JSON->decode($line)};
+        $file{$r->{id}} = $r->{file} if ref $r eq 'HASH' and defined $r->{id} and defined $r->{file};
+    }
+    close $fh;
+    return \%file;
+}
+
 # the fields of a record that the history keeps (not the process's: the callbacks, the child, the pid)
 sub _record {
     my ($r) = @_;

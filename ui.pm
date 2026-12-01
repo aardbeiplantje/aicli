@@ -402,6 +402,7 @@ sub _history_data {
     my $root = defined $name ? _project_dir($name) : undef; # the workspace of the session: its files
     # the results of the server's tool calls, by the call's id: the tool messages that follow the answer
     # that made the calls. An id may come again in a later answer, so the results are kept per answer.
+    my %job_file = defined $name ? %{jobs::files_in($dir)} : (); # the files of the session's jobs: a job's start call has its picture
     my %result_of;   # the index of an answer => {id => content}
     my $scope;
     for my $i (0 .. $#all) {
@@ -429,7 +430,7 @@ sub _history_data {
             push @items, $out;
         }
         for my $tc (@{$m->{tool_calls} // []}) {
-            push @items, _tool_item($tc, ($result_of{$i} // {})->{$tc->{id} // ''}, $root);
+            push @items, _tool_item($tc, ($result_of{$i} // {})->{$tc->{id} // ''}, $root, \%job_file);
         }
     }
     # the newest exchanges that fit in HISTORY_BYTES (the stream closes a client that is sent more than
@@ -453,9 +454,10 @@ sub _history_data {
 
 # a tool call of the chat as the page shows it: its line (the name and the first line of its
 # arguments, as the live line), and its result (clipped as the live one is), when there is one.
-# A call that wrote a file (not an error) has the file in its `files`, as the live page shows it.
+# A call that wrote a file (not an error) has the file in its `files`, as the live page shows it. A slow tool's call answers its
+# job's id, and the file comes with the job: the call that started the job has the job's file (job_file: id => file, see jobs::files_in).
 sub _tool_item {
-    my ($tc, $result, $root) = @_;
+    my ($tc, $result, $root, $job_file) = @_;
     my $fn = $tc->{function} // {};
     my $c = eval { ai::native_call({id => $tc->{id}, name => $fn->{name} // '', arguments => $fn->{arguments}}) } // {};
     my $line = ai::web_text("\x{e2}\x{97}\x{8f} ".($c->{k} // $fn->{name} // '?')." ".(eval { ai::tool_summary($c) } // ''));
@@ -471,6 +473,9 @@ sub _tool_item {
                 my $f = eval { tools::offered_file($k, $c->{args}, $root, $result) };
                 defined $f ? ($f) : ();
             };
+            if (!@files and $result =~ m/\Ajob (J\d+) started \(/ and defined $job_file->{$1}) {
+                @files = ($job_file->{$1}); # the job's file (the job may have ended since: the file is there or it is not)
+            }
             my @there = grep {-f "$root/$_"} @files;
             $item->{files} = [map {+{path => $_, v => tools::file_version($root, $_)}} @there] if @there;
         }

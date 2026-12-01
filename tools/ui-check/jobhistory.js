@@ -38,6 +38,14 @@ async function restartServer() {
   check(icon === OK, 'a job that ended is archived with the ok icon (' + icon + ')');
   check(await p.$eval('#joblist', ul => ul.children.length) === 0, 'and the running list is empty');
 
+  // 1b. a reload: the picture the job wrote is still in the chat, inline, with its download (the history has it on the start call)
+  await p.reload();
+  await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('session'), null, { timeout: 15000 });
+  await p.waitForFunction(() => document.querySelectorAll('#log .msg.file img').length >= 1, null, { timeout: 15000 });
+  const picSrc = await p.$eval('#log .msg.file img', i => i.getAttribute('src'));
+  check(/path=live\.png/.test(picSrc || ''), 'after a reload the picture is still in the chat (' + picSrc + ')');
+  check(/path=live\.png/.test(await p.$eval('#log .msg.file a', a => a.getAttribute('href'))), '  and it has its link (download)');
+
   // 2. a click on the row opens its detail: the input by name, the output, the status, the file
   await p.click('#jobarchive .jtool'); // the row's head: the detail is inside the row, so its middle is not the head
   await p.waitForFunction(() => !!document.querySelector('#jobarchive .jdetail pre') &&
