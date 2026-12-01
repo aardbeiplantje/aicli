@@ -294,7 +294,7 @@ WRITE_edf5
 In text mode the result goes back as the next message, `[WRITE_edf5 RESULT_d170 ... RESULT_d170]`
 or `[WRITE_edf5 ERROR_9a78 ... ERROR_9a78]`. In native mode it is a tool message.
 
-The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). A job ends with the chat's process; a running 3D model is cancelled in its service then, since nothing would collect its model.
+The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `generate_3d`) are jobs: the call answers the job's id at once, and the result comes into the chat when the job is done. Several run at once (`AI_MAX_JOBS`, 8 by default). `job` lists them and cancels one (an HTTP job's transfer is stopped, a running 3D model is cancelled in its service). The page's jobs panel has the running jobs, and the archived ones (ok, exited badly, or stopped); a click opens a job's detail: its input, its output, its stats and its file. A session keeps its jobs in its directory, so they are there after aicli restarts; a revert takes the jobs of the reverted exchange out. A job still running when aicli ends is stopped; a running 3D model is cancelled in its service then, since nothing would collect its model.
 
 | Tool | What it does | How it runs |
 |------|--------------|-------------|
@@ -716,6 +716,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_VOICE_SECONDS` | length of a timed `/voice` recording, in seconds (no terminal, or `/voice <seconds>`) | 5 |
 | `AI_VOICE_PAUSE` | silence after speech that ends a push-to-talk recording, in seconds | 1.2 |
 | `AI_JOB_TURNS` | results that wake an idle web chat in a row without a message of the user (a job's result starts a turn); the rest wait for the user's next message; 0: never wake it | 3 |
+| `AI_JOB_HISTORY` | archived jobs kept per session (the newest; the file `jobs` of the session) | 200 |
 | `AI_VOICE_MAX` | longest push-to-talk recording, in seconds | 60 |
 | `AI_AUTO_COMPACT` | compact right after an answer when the conversation is over the threshold; 0: only before a request | 1 |
 | `AI_THINKING` | the reasoning of the model: `on`, `off` or a token budget; `/thinking` sets it per session | a local server: a budget of 2048 tokens; others: their default |

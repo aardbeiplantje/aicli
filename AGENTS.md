@@ -457,7 +457,7 @@ which takes the request out of the loop, so libcurl closes the connection and th
 stops its own work then is the service's business). A 3D job is cancelled in the service (DELETE). A cancel while its start
 waits for the service's id (the POST is not stopped: its answer is the id) is kept, and the DELETE is sent when the id comes.
 The start is given a second callback (`jobs::start`): the record's `service` is the 3D model's id, for watching (below).
-The records are in memory only. `jobs::end_local()` ends the chat's running jobs when the process ends (`cleanup_chat`, and the
+The records are kept per session (the history, above). `jobs::end_local()` ends the chat's running jobs when the process ends (`cleanup_chat`, and the
 web worker's end): a local one is killed or its transfer stopped, and a remote one (a 3D model) is cancelled in its service too
 (DELETE), since nothing would collect its model; it waits for the cancels at most 10 seconds (`loop::transfers`). A stop of the
 chat's turn (ctrl-C, the page's stop) ends the local jobs as before (`loop::step` ends the transfers and children that are not
@@ -474,12 +474,25 @@ and not kept, and the turn ends there. Without the answer the model asked again 
 local model on the GPU that makes the picture. The result comes in with the job's end (`_finish`), or with the user's next
 message. A status of a job that is done goes on with the model as before, and so does a turn with any other call in it.
 
-The web page shows the chat's jobs in a status beside the chat (on a phone above it): each job's tool, state and
-seconds, and a cancel for a running one (`POST /job/cancel`, the worker stops it at once, also during a turn). A click on the row of a job that ended opens its text (`text` in the jobs view, cut at 4000 characters):
-a failure's reason, or a result's name. The
-list comes with the state and with each `jobs` event (`jobs::view()`). A revert (`rewind_chat`) takes the jobs of the
-exchange out too (`jobs::drop`: a running one is cancelled, its record goes), and a job's result is not an exchange's
-question (`is_user_input`).
+The web page shows the chat's jobs beside the chat (on a phone above it), in two lists: the running ones (`#joblist`, with a
+cancel: `POST /job/cancel`, the worker stops it at once, also during a turn), and the archived ones (`#jobarchive`: done shows
+as ok, failed as exited badly, cancelled as stopped; `jobs::view()`: the newest 100 of the archived ones, `$SHOWN`).
+Each row has its state's icon (`index.html`, `JOB_ICON`), its tool, its id and its seconds; a running one has its progress (a 3D
+model's stage and step). A click on a row opens the job: the page asks for its detail (`POST /job/detail` → the worker's input
+`job_detail` → the event `jobdetail`, `jobs::detail()`): its input by the tool's argument names (`jobs::_input`,
+`tools::arg_names`), its status, its times and seconds, its file (a link to `/file`) and the file's size, and its whole text
+(64 KB at most). An open running job is asked again on each `jobs` event. The list has no texts. A revert (`rewind_chat`) takes
+the jobs of the exchange out too (`jobs::drop`: a running one is cancelled, its record goes), and a job's result is not an
+exchange's question (`is_user_input`).
+
+The history (`package jobs`, `load`/`save`): each session keeps its jobs in its directory, the file `jobs` (one JSON record per
+line, written with `spew` at each change: `_changed()` saves and emits). `use_session` loads it (`jobs::load`), so a new aicli
+process (or a worker of the web interface, one per session) has the session's list; a job that was running when its process
+ended is cancelled by load (its text says so, and a 3D model may still be in its service). A result that ended and was not in
+the chat yet is queued for the next message (`delivered` marks the ones that were). The ids go on from the history's last
+number. `AI_JOB_HISTORY` archived jobs are kept at most (200 by default): the oldest go first, running ones never. A switch of
+the session in a process (the terminal) ends its running jobs first (`end_local`). `jobs::announce()` sends the list when a
+worker starts (after its state event).
 
 A result wakes an idle web chat at most `AI_JOB_TURNS` (3) times in a row without a message of the user (`jobs::wake_limit`,
 `jobs::user_wrote` in `chat_completion`): a model that answers each result with another job would otherwise go on without end.
@@ -748,7 +761,8 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/156_generate_3d.t` | the generate_3d tool (the call answers at once, the watch writes the model when the loop runs, the job tool's progress, the states: done, failed, interrupted and resumed, a timeout (AI_3D_TIMEOUT) cancelled in the service, the stop during the start (DELETE when the id comes), the stop after it (the job goes on), the end of the chat (DELETE)) (a textured GLB, the mesh alone, an STL with its size, a hollow STL with its walls and drain): the job's requests (the start's body: the picture in base64 and the options as the service names them; the state asked until it is done; the download), the GLB written whole and journaled, the default name (the picture's name), a name taken goes to the next free one, the refusals (no request made), the service's refusals and failures (busy, too large (413), a reason, no job id, a failed job, a lost job, a download that is not a model), a sub-agent's call (a job of the loop), the file offered |
 | `t/161_restart.t` | a restart of a failed request: the request sent again is the one that failed, byte for byte, and the tool runs before it are not run again; a cut answer is taken out (kept in `chat.archive`) and the request is the one before it; a restart with no failure does nothing; the failure marker (set by a failed request, cleared by a restart or a revert, the `restart` events); the `/restart` command; the page's restart as the input item `{restart => 1}` |
 | `t/165_thinking_only.t` | a reply with only its thinking (a `<think>` block, nothing else) and no call: asked once more, plainly, for that request only; a second one is an error for the page and marks the failure; after a tool result; a call in the answer to the ask runs |
-| `t/164_job_detail.t` | the jobs view: a job that ended carries its whole text (a failure's reason), cut at 4000 characters; a running job carries none; the note stays the first line |
+| `t/164_job_detail.t` | the jobs of the page: the list has the running jobs first, then the archived ones (the newest first), with a first line of text and no text; the detail (`jobs::detail`): the whole text of a job that ended (cut at 64 KB), its input by the tool's argument names, its seconds, its file and the file's size, a running job's progress |
+| `t/169_job_history.t` | the job history of a session (the file `jobs`): written as the jobs change, read again after a restart (a running job is cancelled, the results not in the chat yet are delivered with the next message, the ids go on), a revert takes its jobs out of the file, `AI_JOB_HISTORY` keeps the newest archived jobs, each session has its own history (a switch ends the running jobs of the process) |
 | `t/163_job_watch.t` | a job the model only asks about, in native calls and in the text: a turn whose calls are all checks of running jobs gets one answer in text (asked with `tool_choice none`; a call in it is not run) and ends; a check of a job that is done, a cancel and a turn with another call go on with the model; `jobs::watching` with no calls |
 | `t/162_jobs.t` | jobs (package jobs): a call answers its job's id at once, parallel jobs, the cap (AI_MAX_JOBS), a result delivered once (a user message with the id and state), a failed job, a cancel (the job tool; a late answer is nobody's), the job tool's list, status and refusals, the wake of an idle chat and no wake of a busy one, a start that dies takes no slot, a local job ends with the process, and a remote one is cancelled in its service too, the web master's idle check keeps a worker with jobs |
 | `t/160_highlight.t` | syntax highlighting: the languages (tags, extensions), the tokens of each language (lossless, the classes), the lines, the terminal colours; diffs as rows (`ai::diff_rows`: the old or new text per line, the gaps, the maximum) and as the terminal draws them; the page's `diff` event (show_changes with an event sink, a binary file by its name); with node: the page's highlighter gives the same tokens as highlight.pm |
@@ -805,7 +819,8 @@ The checks are in `tools/ui-check/`:
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
-- `jobs.js`: the jobs status: a running job is shown with a cancel, a reload keeps it, a cancel writes no picture, a revert
+- `jobhistory.js`: the job history on the page: an archived job has its ok icon; a click opens its detail (input, output, stats, the file's link); a revert takes it out; after a restart of the server it is still there; a new session has no jobs and the first one's history is back after the switch. It restarts the server itself, with the same settings and state dir.
+- `jobs.js`: the jobs status: a running job is shown with a cancel, a reload keeps it, a cancel writes no picture, the cancelled job is archived as stopped, a revert
   takes out the exchange of a running job with its job, and on a phone the status is above the chat. It needs the fake
   services and a server with `AI_IMAGE=1` (the image tool is offered by the flag when the model list has no capability).
 - `fake-services.py`: a fake chat (it asks for `generate_image` for each new message of the user, and answers in text after a tool result; "sound" in the message asks for `generate_audio`, "copy" for a bash call that copies a picture), a fake image service (a 256 pixel PNG) and a fake audio service (a WAV clip), so a turn runs without a model.

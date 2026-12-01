@@ -611,6 +611,11 @@ sub _worker_event {
         publish(jobs => $w->{joblist}) if $is_active;
         return;
     }
+    if ($type eq 'jobdetail') {
+        # a job of the page's session, whole (the page asked for it: its detail)
+        publish(jobdetail => $data) if $is_active;
+        return;
+    }
     if ($type eq 'create') {
         # the model's new session in its project: made now (the name is the worker's)
         _create_session($name, $data->{name} // '');
@@ -1799,6 +1804,17 @@ sub _dispatch {
         return _json($cn, 503, {error => "no session"}) unless defined $active;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
         _send_to($active, {job_cancel => $id});
+        return _json($cn, 202, {ok => \1});
+    }
+    # the whole of a job of the active session (the page's detail of a job; the answer comes as the event jobdetail)
+    if($p eq '/job/detail' and $m eq 'POST'){
+        my $d = eval { $::JSON->decode($body // '') };
+        my $id = ref $d eq 'HASH' ? $d->{id} : undef;
+        return _json($cn, 400, {error => "id: the job's id, as the list shows it (J1, J2, ...)"})
+            unless defined $id and !ref $id and $id =~ m/\AJ\d+\z/;
+        return _json($cn, 503, {error => "no session"}) unless defined $active;
+        return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
+        _send_to($active, {job_detail => $id});
         return _json($cn, 202, {ok => \1});
     }
     # make the request that failed of the active session's turn again (a restart in the page)

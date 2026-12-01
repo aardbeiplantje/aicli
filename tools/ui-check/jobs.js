@@ -17,10 +17,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 (async () => {
   const { b, p, errors } = await open();
-  const rows = () => p.$$eval('#joblist li', lis => lis.map(li => ({
+  // the running jobs (#joblist) and the archived ones (#jobarchive: ok, exited badly, or stopped)
+  const rowsOf = sel => p.$$eval(sel + ' li', lis => lis.map(li => ({
     text: li.textContent,
     state: li.querySelector('.jstate') ? li.querySelector('.jstate').textContent : '',
     cancel: !!li.querySelector('button') })));
+  const rows = () => rowsOf('#joblist');
+  const archived = () => rowsOf('#jobarchive');
   const panelShown = () => p.evaluate(() => !document.getElementById('jobs').hidden);
   const chat = () => fs.readFileSync(state + '/ai/sessions/s1/chat', 'utf8');
 
@@ -53,10 +56,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // 3. cancel: at once, and the picture that comes later is not written
   await p.click('#joblist button');
   await p.waitForFunction(() => {
-    const s = document.querySelector('#joblist .jstate');
-    return s && s.textContent === 'cancelled';
+    const s = document.querySelector('#jobarchive .jstate');
+    return s && s.textContent === 'stopped';
   }, null, { timeout: 15000 });
-  check(!(await rows())[0].cancel, 'a cancelled job has no cancel any more');
+  check((await rows()).length === 0, 'a cancelled job leaves the running list');
+  check((await archived())[0] && (await archived())[0].state === 'stopped' && !(await archived())[0].cancel,
+    'and is archived as stopped, with no cancel');
   await sleep(27000); // the picture would have come after 25 seconds
   check(!fs.existsSync(state + '/root/live.png'), 'the cancelled job writes no picture');
 
@@ -66,7 +71,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await p.waitForFunction(() => {
     const lis = document.querySelectorAll('#joblist li');
     const last = lis[lis.length - 1];
-    return lis.length >= 2 && last && last.querySelector('.jstate') && last.querySelector('.jstate').textContent === 'running';
+    return lis.length >= 1 && last && last.querySelector('.jstate') && last.querySelector('.jstate').textContent === 'running';
   }, null, { timeout: 30000 });
   const before = (chat().match(/draw a cube bigpicture/g) || []).length;
   // the revert of the new exchange comes with its answer, after the turn: until then the last revert in the
@@ -76,10 +81,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const revert = p.locator('#log .tag button.revert').last();
   await revert.click();
   await revert.click();
-  await p.waitForFunction(() => document.querySelectorAll('#joblist li').length === 1, null, { timeout: 15000 });
+  await p.waitForFunction(() => document.querySelectorAll('#joblist li').length === 0, null, { timeout: 15000 });
   const after = (chat().match(/draw a cube bigpicture/g) || []).length;
   check(before === 2 && after === 1, 'the revert takes out the exchange (questions: ' + before + ' then ' + after + ')');
-  check((await rows())[0].state === 'cancelled', 'the status keeps only the cancelled job of the other exchange');
+  check((await archived()).length === 1 && (await archived())[0].state === 'stopped',
+    'the revert takes the reverted job out of the history: only the stopped job of the other exchange is left');
   await sleep(27000);
   check(!fs.existsSync(state + '/root/live.png'), 'the reverted job writes no picture');
 

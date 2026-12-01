@@ -60,6 +60,7 @@ sub serve {
     loop::watch($sock, \&_readable);
     _relay(state => ui::_state());
     _relay(restart => {on => ai::failed_turn()});
+    jobs::announce(); # the session's jobs, with its history, are the page's from the start
     ai::chat_loop();
     ai::cleanup_chat();
     loop::unwatch($sock);
@@ -121,6 +122,14 @@ sub _message {
             return;
         }
         push @ui::queue, {restart => 1};
+    } elsif (exists $m->{job_detail}) {
+        # a job of the chat, whole, for the page's detail (at once, also while a turn runs)
+        my $id = $m->{job_detail} // '';
+        if ($id =~ m/\AJ\d+\z/ and $jobs::JOB{$id}) {
+            ui::publish(jobdetail => jobs::detail($id));
+        } else {
+            ui::publish(failed => {text => "no job $id in this chat"});
+        }
     } elsif (exists $m->{job_cancel}) {
         # a job of the chat the page's status stops: at once, also while a turn runs (the job's result is then not delivered)
         my $id = $m->{job_cancel} // '';

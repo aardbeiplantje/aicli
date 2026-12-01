@@ -333,9 +333,12 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
 - **A cancelled HTTP job's service may go on.** `job ... cancel` on `generate_image`, `speech` or
   `generate_audio` now closes the connection (`loop::http_abort`). Whether the image service stops its own
   work when the connection closes is not checked here; if it does not, a cancel saves only the transfer.
-- **The records are in memory.** A restart forgets the chat's jobs. A running 3D model is cancelled in its service
-  when the chat ends (`jobs::end_local`); a kill (SIGKILL, a crash) runs no cleanup, so the service goes on with that
-  job until it is done, and its model is not collected.
+- **The job history is not an audit.** It is kept per session (the file `jobs`), and a revert removes the jobs of the
+  exchange. A real audit trail (who started what, and what was removed) is later. `/clear` keeps the jobs (only a
+  revert takes them out), and a job still running then delivers its result into the new conversation. Open: should
+  `/clear` stop the running jobs, as a revert does?
+- **A kill runs no cleanup.** A running 3D model is cancelled in its service when the chat ends (`jobs::end_local`);
+  after a kill (SIGKILL, a crash) the service goes on with that job until it is done, and its model is not collected.
 - **The web master's keep-alive is tested on its decision, not on a worker running a job.** An idle worker
   with pending jobs is kept (`_idle_check`); a job that never ends keeps its worker until the job's own
   timeout ends it (`AI_3D_TIMEOUT`; `AI_IMAGE_TIMEOUT`, `AI_SPEECH_TIMEOUT`, `AI_AUDIO_TIMEOUT`: an hour each).

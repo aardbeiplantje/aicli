@@ -275,6 +275,9 @@ sub use_session {
     }
     $PROMPT_FILE    = "$AI_SESSION_DIR/prompt";
     $STATUS_FILE    = "$AI_SESSION_DIR/chat";
+    # the job history of the session (its file "jobs"); a job still running in this process (a switch in the terminal) ends first
+    jobs::end_local() if jobs::running();
+    jobs::load($AI_SESSION_DIR);
     $SESSION_MODEL  = read_session_model() || $::ORIG_ENV{AI_MODEL};
     # the provider of the session (its model file names it); a session without one has the main provider
     my $sp = read_session_provider() // $MAIN_PROVIDER;
@@ -5072,11 +5075,14 @@ sub _kv_print {
 # ends (end_local); a stop of the turn does not end it.
 package jobs;
 
-our %JOB;     # id => {id, tool, state (running, done, failed, cancelled), text, finish, cancel, child, wake, remote, started, ended}
+our %JOB;     # id => {id, tool, input (the arguments by name), state (running, done, failed, cancelled), text, started, ended,
+              #        progress, file, delivered; and in a process: finish, cancel, child, wake, remote, args, pid}
 our @DELIVER; # the ids of the jobs that ended and whose result is not in the chat yet
 our $SEQ = 0;
 our $WAKE;    # set by the web interface's worker: queues a turn for an idle chat
 our $WAKES = 0; # the wakes of an idle chat since the user last wrote (see wake_limit)
+our $FILE;    # the session's job history: the file "jobs" in its directory (see load)
+our $SHOWN = 100; # the archived jobs the page's list shows (the newest first)
 
 # A result wakes an idle chat at most AI_JOB_TURNS times in a row without a message of the user: a model that answers each
 # result with another job would otherwise go on without end. The result still goes into the chat (the user's next message
@@ -5091,26 +5097,134 @@ sub user_wrote { $WAKES = 0; return }
 
 sub running { return scalar grep {$JOB{$_}{state} eq 'running'} keys %JOB }
 
+# The job history of a session is kept in its directory, the file "jobs" (one JSON record per line), so that it is there after aicli
+# restarts. A job is archived when it has ended (done, failed, or cancelled); a job that was running when its process ended is
+# cancelled by load. A revert takes its exchange's jobs out (drop), and the file goes with them. AI_JOB_HISTORY archived jobs are
+# kept at most (200 by default): the oldest go.
+sub history_size {
+    my $n = $::ORIG_ENV{AI_JOB_HISTORY};
+    return defined $n && $n =~ m/\A\d+\z/ ? 0 + $n : 200;
+}
+
+# the session's history replaces the jobs of this process (ai::use_session): its records, and the results that ended and are not
+# in the chat yet (they come into it with the next message, as they would have)
+sub load {
+    my ($dir) = @_;
+    %JOB = (); @DELIVER = (); $SEQ = 0;
+    $FILE = defined $dir ? "$dir/jobs" : undef;
+    return unless defined $FILE and -f $FILE;
+    my $stamp = (stat $FILE)[9] // time;
+    my $changed = 0;
+    open(my $fh, '<', $FILE) or return;
+    while (defined(my $line = <$fh>)) {
+        my $r = eval {$::JSON->decode($line)};
+        next unless ref $r eq 'HASH' and ($r->{id} // '') =~ m/\AJ\d+\z/ and ($r->{state} // '') =~ m/\A(?:running|done|failed|cancelled)\z/;
+        if ($r->{state} eq 'running') {
+            # the process that ran it is gone: the job is stopped (a 3D model may still be in its service, see end_local)
+            $r->{state} = 'cancelled';
+            $r->{ended} //= $stamp;
+            $r->{text} = "the chat ended while the job ran (aicli stopped or restarted): it is not run again"
+                .(($r->{tool} // '') eq 'generate_3d' ? ", and a 3D model may still be in its service" : "");
+            delete $r->{progress};
+            $changed = 1;
+        }
+        $JOB{$r->{id}} = $r;
+        $SEQ = _seq($r->{id}) if _seq($r->{id}) > $SEQ;
+    }
+    close $fh;
+    push @DELIVER, grep {!$JOB{$_}{delivered} and $JOB{$_}{state} =~ m/\A(?:done|failed)\z/}
+        sort {_seq($a) <=> _seq($b)} keys %JOB;
+    save() if $changed;
+    return;
+}
+
+# the history written: after each change (a file that can not be written is said, and the chat goes on). The archived jobs
+# beyond AI_JOB_HISTORY go first. A directory that is not there (a session not made yet) keeps none.
+sub save {
+    return unless defined $FILE;
+    (my $dir = $FILE) =~ s{/[^/]+\z}{};
+    return unless -d $dir;
+    my @ids = sort {_seq($a) <=> _seq($b)} keys %JOB;
+    my @old = grep {$JOB{$_}{state} ne 'running'} @ids;
+    my $keep = history_size();
+    if (@old > $keep) {
+        my %gone = map {($_ => 1)} splice(@old, 0, @old - $keep);
+        delete @JOB{keys %gone};
+        @DELIVER = grep {!$gone{$_}} @DELIVER;
+        @ids = grep {!$gone{$_}} @ids;
+    }
+    my $text = join('', map {$::JSON->encode(_record($JOB{$_}))."\n"} @ids);
+    eval {ai::spew($FILE, $text); 1} or log::error("the job history is not saved: ".(($@ // '') =~ s/\s+\z//r));
+    return;
+}
+
+# the fields of a record that the history keeps (not the process's: the callbacks, the child, the pid)
+sub _record {
+    my ($r) = @_;
+    my %rec = map {($_ => $r->{$_})} grep {defined $r->{$_}} qw(id tool input state started ended text progress file delivered);
+    $rec{text} = ai::to_text(substr($rec{text}, 0, 65536)) if defined $rec{text};
+    $rec{progress} = ai::to_text($rec{progress}) if defined $rec{progress};
+    return \%rec;
+}
+
+# the arguments of a call by the names the tool has (what the detail shows as the input); a long value is cut
+sub _input {
+    my ($tool, $args) = @_;
+    my %in;
+    my @names = tools::arg_names($tools::TOOLS->{$tool} // {});
+    for my $i (0 .. $#names) {
+        my $v = $args->[$i];
+        next unless defined $v and length $v;
+        $in{$names[$i]} = ai::to_text(length($v) > 4000 ? substr($v, 0, 4000)."..." : $v);
+    }
+    return \%in;
+}
+
 # the jobs in progress, and the results not yet delivered: the web master keeps an idle worker that has any. The list is
-# what the page's status shows (see view), with the time it was made: the page counts the seconds of a running job itself
+# what the page's status shows (see view), with the time it was made: the page counts the seconds of a running job itself.
+# The history is written here too: every change of a job goes through this.
 sub _changed {
+    save();
     ai::emit(jobs => {pending => running() + scalar(@DELIVER), list => view(), now => Time::HiRes::time()});
     return;
 }
 
-# the jobs as the page shows them, the oldest first, the last 30 at most: its id, tool, state, when it started and ended,
-# and the first line of its text (a failure's reason, or a result's name)
+# the page's copy of the jobs is sent when a process starts with its session (its history is there from the start)
+sub announce { _changed(); return }
+
+# the jobs as the page lists them: the running ones (the oldest first), then the archived ones (the newest first, $SHOWN at most).
+# Each: its id, tool, state, when it started and ended, its progress while it runs, its file, and the first line of its text
+# (a failure's reason, or a result's name). The whole record comes with detail, when the page opens the job.
 sub view {
-    my @ids = sort {_seq($a) <=> _seq($b)} keys %JOB;
-    splice(@ids, 0, @ids - 30) if @ids > 30;
-    return [map {
-        my $r = $JOB{$_};
-        my ($note) = split /\n/, ($r->{text} // ''), 2;
-        # the whole text of a job that ended (a failure's reason, a result's name): the page shows it when a job is clicked
-        {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
-         note => substr($note // '', 0, 200),
-         text => $r->{state} eq 'running' ? '' : substr($r->{text} // '', 0, 4000)};
-    } @ids];
+    my @run = sort {_seq($a) <=> _seq($b)} grep {$JOB{$_}{state} eq 'running'} keys %JOB;
+    my @old = sort {_seq($b) <=> _seq($a)} grep {$JOB{$_}{state} ne 'running'} keys %JOB;
+    splice(@old, $SHOWN) if @old > $SHOWN;
+    return [map {_summary($_)} @run, @old];
+}
+
+sub _summary {
+    my ($id) = @_;
+    my $r = $JOB{$id};
+    my ($note) = split /\n/, ($r->{text} // ''), 2;
+    return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
+        note => substr($note // '', 0, 200),
+        ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
+        (defined $r->{file} ? (file => $r->{file}) : ())};
+}
+
+# a job whole, for the page's detail: its input (the arguments by name), its text (the result, or the failure's reason: 64 KB at
+# most), its times and its seconds, its file and the file's size
+sub detail {
+    my ($id) = @_;
+    my $r = $JOB{$id} or die "no job $id\n";
+    my $end = $r->{ended} // Time::HiRes::time();
+    my $file = $r->{file};
+    my $size = (defined $file and defined $WORKSPACE and -f "$WORKSPACE/$file") ? -s "$WORKSPACE/$file" : undef;
+    return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
+        seconds => 0 + sprintf('%.1f', $end - $r->{started}), input => $r->{input} // {},
+        text => substr($r->{text} // '', 0, 65536),
+        ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
+        (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ())};
 }
 
 # A job the tool started (its tools::job, see tools::_http and tools::_run): its record, at once
@@ -5119,16 +5233,16 @@ sub start {
     my $max = $::ORIG_ENV{AI_MAX_JOBS} // 8;
     die "too many jobs running ($max at most, AI_MAX_JOBS): wait for one, or cancel one (the job tool)\n" if running() >= $max;
     my $id = 'J'.(++$SEQ);
-    my $rec = $JOB{$id} = {id => $id, tool => $tool, state => 'running', started => Time::HiRes::time(), pid => $$,
-        finish => $job->{finish}, cancel => $job->{cancel}, wake => $o{wake} // 1, remote => $job->{remote} // 0,
-        args => $o{args} // []};
+    my $rec = $JOB{$id} = {id => $id, tool => $tool, input => _input($tool, $o{args} // []), state => 'running',
+        started => Time::HiRes::time(), pid => $$, finish => $job->{finish}, cancel => $job->{cancel}, wake => $o{wake} // 1,
+        remote => $job->{remote} // 0, args => $o{args} // []};
     my $go = $job->{start} // sub {
         my ($done) = @_;
         $rec->{child} = loop::spawn($job->{worker}, timeout => $job->{timeout}, on_done => $done);
     };
     # a start that dies (no program, no connection) fails the job: it takes no slot of the parallel jobs any more. The start gets a
     # note callback (key, value) for the record: a 3D model's service id and its progress
-    my $ok = eval {$go->(sub {_finish($id, @_)}, sub { my ($k, $v) = @_; $JOB{$id}{$k} = $v if $JOB{$id} }); 1};
+    my $ok = eval {$go->(sub {_finish($id, @_)}, sub { my ($k, $v) = @_; return unless $JOB{$id}; $JOB{$id}{$k} = $v; _changed() }); 1};
     my $err = $@;
     if (!$ok and $rec->{state} eq 'running') {
         $rec->{state} = 'failed';
@@ -5161,7 +5275,10 @@ sub _finish {
     # a file the job wrote is offered on the page, as a tool's call would offer it
     if ($rec->{state} eq 'done') {
         my $file = eval {tools::offered_file($rec->{tool}, $rec->{args}, $WORKSPACE, $rec->{text})};
-        ai::emit(file => {path => $file, v => tools::file_version($WORKSPACE, $file)}) if defined $file;
+        if (defined $file) {
+            $rec->{file} = $file;
+            ai::emit(file => {path => $file, v => tools::file_version($WORKSPACE, $file)});
+        }
     }
     push @DELIVER, $id;
     _changed();
@@ -5180,6 +5297,7 @@ sub deliver {
     return 0 unless @DELIVER;
     my @msgs = map {
         my $r = $JOB{$_};
+        $r->{delivered} = 1;
         +{role => 'user', content => ai::to_text("[job $r->{id} ($r->{tool}): $r->{state}]\n".($r->{text} // ''))}
     } @DELIVER;
     @DELIVER = ();
@@ -5249,25 +5367,37 @@ sub end_local {
 
 sub _seq { my ($id) = @_; my ($n) = $id =~ m/(\d+)/; return $n // 0 }
 
+# the jobs of the chat for the job tool: the running ones, and the last 20 archived (their state lines, without their texts)
 sub listing {
-    my @ids = sort {_seq($a) <=> _seq($b)} keys %JOB;
+    my @run = sort {_seq($a) <=> _seq($b)} grep {$JOB{$_}{state} eq 'running'} keys %JOB;
+    my @old = sort {_seq($b) <=> _seq($a)} grep {$JOB{$_}{state} ne 'running'} keys %JOB;
+    splice(@old, 20) if @old > 20;
+    my @ids = sort {_seq($a) <=> _seq($b)} (@run, @old);
     return "no jobs in this chat" unless @ids;
-    return join("\n", map {status($_)} @ids);
+    return join("\n", map {_line($_)} @ids);
+}
+
+# a job's state line: its tool, state, seconds, and a 3D model's progress while it runs
+sub _line {
+    my ($id) = @_;
+    my $rec = $JOB{$id};
+    my $secs = ($rec->{ended} // Time::HiRes::time()) - $rec->{started};
+    my $line = sprintf("job %s (%s): %s, %.0f s", $id, $rec->{tool}, $rec->{state}, $secs);
+    $line .= ", $rec->{progress}" if $rec->{state} eq 'running' and length($rec->{progress} // ''); # a 3D model: its stage and step
+    return $line;
 }
 
 sub status {
     my ($id) = @_;
     my $rec = $JOB{$id} or die "no job $id\n";
-    my $secs = ($rec->{ended} // Time::HiRes::time()) - $rec->{started};
-    my $line = sprintf("job %s (%s): %s, %.0f s", $id, $rec->{tool}, $rec->{state}, $secs);
-    $line .= ", $rec->{progress}" if $rec->{state} eq 'running' and length($rec->{progress} // ''); # a 3D model: its stage and step
+    my $line = _line($id);
     return "$line\nits result comes into the chat by itself when it is done: end your answer, do not ask again"
         if $rec->{state} eq 'running';
     return $line unless length($rec->{text} // '');
     # the model reads the text here: it is not delivered into the chat a second time
     my $n = @DELIVER;
     @DELIVER = grep {$_ ne $id} @DELIVER;
-    _changed() if @DELIVER != $n;
+    if (@DELIVER != $n) { $rec->{delivered} = 1; _changed() }
     return "$line\n$rec->{text}";
 }
 

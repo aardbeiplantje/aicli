@@ -76,23 +76,33 @@
   @media (min-width: 700px) { #menu { left: auto; width: 680px; max-width: calc(100vw - 16px); border-left: 1px solid var(--line); } }
 
   main { max-width: 960px; margin: 0; padding: 16px; } /* left: the text starts at the left edge */
-  /* the jobs of the chat: a status, each job's tool, state and seconds, a cancel for a running one. On a phone it sits above the chat */
+  /* the jobs of the chat: the running ones, then the archived (ok, exited badly, stopped). A row has its icon, tool, id and seconds,
+     and a cancel for a running one; a click opens the job's detail (its input, its output, its stats and its file). On a phone the
+     panel sits above the chat */
   #jobs { padding: 12px 16px 0; }
   #jobs[hidden] { display: none; }
   #jobs h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
-  #joblist { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
-  #joblist li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
-  #joblist .jtool { font-family: ui-monospace, monospace; font-size: 13px; }
-  #joblist .jstate { color: var(--muted); }
-  #joblist .jstate.failed { color: var(--fg); font-weight: 600; }
-  #joblist .jsec { color: var(--muted); font-variant-numeric: tabular-nums; }
-  #joblist li.jclick { cursor: pointer; }
-  #joblist li.jclick:hover, #joblist li.jclick:focus { outline: 1px dashed var(--line); outline-offset: 2px; }
-  #joblist .jtext { flex-basis: 100%; margin: 2px 0 0; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere;
-                    font-family: ui-monospace, monospace; font-size: 12px; color: var(--fg); background: var(--user-bg); border-radius: 4px; }
-  #joblist button { font: inherit; font-size: 13px; padding: 1px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  #jobs h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  #jobs .jempty { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+  #joblist, #jobarchive { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+  #jobs li.jrow { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; padding: 2px 4px; border-radius: 4px; }
+  #jobs li.jclick { cursor: pointer; }
+  #jobs li.jclick:hover, #jobs li.jclick:focus { outline: 1px dashed var(--line); outline-offset: 2px; }
+  #jobs .jicon { width: 1.3em; text-align: center; }
+  #jobs .jtool { font-family: ui-monospace, monospace; font-size: 13px; }
+  #jobs .jid, #jobs .jstate, #jobs .jprog { color: var(--muted); font-size: 12px; }
+  #jobs .jsec { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #jobs .jprog { flex-basis: 100%; padding-left: 1.3em; }
+  #jobs li.jrow button { font: inherit; font-size: 13px; padding: 1px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  #jobs .jdetail { flex-basis: 100%; margin: 4px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; cursor: auto; }
+  #jobs .jdetail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
+  #jobs .jdetail dt { color: var(--muted); }
+  #jobs .jdetail dd { margin: 0; overflow-wrap: anywhere; }
+  #jobs .jdetail h4 { margin: 8px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  #jobs .jdetail pre { margin: 0; padding: 6px 8px; max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+                       font-family: ui-monospace, monospace; font-size: 12px; color: var(--fg); background: var(--user-bg); border-radius: 4px; }
   @media (min-width: 900px) {
-    #page { display: grid; grid-template-columns: minmax(0, 1fr) 260px; align-items: start; }
+    #page { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
     #page > main { grid-column: 1; grid-row: 1; }
     #jobs { grid-column: 2; grid-row: 1; position: sticky; top: 52px; border-left: 1px solid var(--line); padding: 16px; max-height: calc(100vh - 60px); overflow: auto; }
   }
@@ -288,7 +298,12 @@
 <div id="page">
 <aside id="jobs" hidden aria-label="jobs of this chat">
   <h2>jobs</h2>
+  <h3>running</h3>
   <ul id="joblist"></ul>
+  <p id="jobnone" class="jempty">no job is running</p>
+  <h3>archived</h3>
+  <ul id="jobarchive"></ul>
+  <p id="jobnoarch" class="jempty" hidden>no job has ended yet</p>
 </aside>
 <main>
   <div id="log"></div>
@@ -972,54 +987,124 @@
     }
     status.textContent = headerBase + stats;
   }
-  // the jobs of the chat: each one's tool, state and seconds, and a cancel for a running one. The server's clock comes with
-  // each list, so the seconds of a running job count here between the lists
-  var jobsEl = document.getElementById("jobs"), joblist = document.getElementById("joblist");
+  // the jobs of the chat, in two lists: the running ones, and the archived ones (ended: ok, exited badly, or stopped; the newest
+  // first). A row shows its state's icon, its tool, its id and its seconds; a running one has a cancel, and the progress the service
+  // reports. A click opens the job: the page asks the server for its detail (its input, its output, its stats, its file), and asks
+  // again while the job runs. The server's clock comes with each list, so the seconds count here between the lists.
+  var jobsEl = document.getElementById("jobs"), joblist = document.getElementById("joblist"), jobarchive = document.getElementById("jobarchive");
+  var jobnone = document.getElementById("jobnone"), jobnoarch = document.getElementById("jobnoarch");
   var jobsOffset = 0; // the server's clock minus this page's, in seconds
+  var JOB_ICON = {running: "\u23F3", done: "\u2705", failed: "\u274C", cancelled: "\u23F9\uFE0F"}; // hourglass, check, cross, stop
+  var JOB_WORD = {running: "running", done: "ok", failed: "exited badly", cancelled: "stopped"};
+  var currentSession = null; // the session the page shows: its open jobs are its own (another session's ids may be the same)
+  var jobsOpen = {};   // the ids of the jobs whose detail is open
+  var jobDetails = {}; // the detail of each open job, as the server last sent it
+  var lastJobs = null; // the last list of jobs, drawn again when a row opens or a detail comes
   function jobSeconds(j) {
     var end = j.ended != null ? j.ended : (Date.now() / 1000 + jobsOffset);
     return Math.max(0, Math.round(end - j.started));
   }
-  var jobsOpen = {}; // the ids of the jobs whose text is open: a click on a finished job's row opens or closes it
-  var lastJobs = null; // the last list of jobs, drawn again when a row is opened
+  function clockOf(t) { return new Date(t * 1000).toLocaleTimeString(); }
+  function askDetail(id) {
+    fetch("/job/detail", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: id }) }).then(function (r) {
+        if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "no detail"); }); }
+      }).catch(function () { add("error", "the chat does not answer"); });
+  }
+  function addKv(dl, k, v) {
+    var dt = el("dt"); dt.textContent = k; dl.appendChild(dt);
+    var dd = el("dd"); dd.textContent = v; dl.appendChild(dd);
+  }
+  function jobDetail(j) {
+    var box = el("div"); box.className = "jdetail";
+    box.addEventListener("click", function (ev) { ev.stopPropagation(); }); // a click in the detail is not a click on the row
+    var d = jobDetails[j.id];
+    var stats = el("dl");
+    addKv(stats, "status", (JOB_ICON[j.state] || "") + " " + (JOB_WORD[j.state] || j.state));
+    addKv(stats, "started", clockOf(j.started));
+    if (j.ended != null) { addKv(stats, "ended", clockOf(j.ended)); }
+    addKv(stats, "seconds", (d && d.seconds != null ? d.seconds : jobSeconds(j)) + " s");
+    if (j.progress) { addKv(stats, "progress", j.progress); }
+    if (d && d.file_size != null) { addKv(stats, "file size", d.file_size + " bytes"); }
+    if (d && d.file) {
+      var ft = el("dt"); ft.textContent = "file"; stats.appendChild(ft);
+      var fd = el("dd"), link = el("a");
+      link.textContent = d.file;
+      link.href = "/file?session=" + encodeURIComponent(currentSession || "") + "&path=" + encodeURIComponent(d.file);
+      link.target = "_blank";
+      fd.appendChild(link); stats.appendChild(fd);
+    }
+    box.appendChild(stats);
+    if (!d) {
+      var wait = el("p"); wait.className = "jempty"; wait.textContent = "the job's detail is coming";
+      box.appendChild(wait);
+      return box;
+    }
+    var hi = el("h4"); hi.textContent = "input"; box.appendChild(hi);
+    var inp = el("dl"), keys = Object.keys(d.input || {});
+    keys.forEach(function (k) { addKv(inp, k, d.input[k]); });
+    if (keys.length === 0) { var none = el("dd"); none.textContent = "no input"; inp.appendChild(none); }
+    box.appendChild(inp);
+    var ho = el("h4"); ho.textContent = "output"; box.appendChild(ho);
+    var pre = el("pre");
+    pre.textContent = d.text || (j.state === "running" ? "(nothing yet)" : "(no text)");
+    box.appendChild(pre);
+    return box;
+  }
+  function jobRow(j) {
+    var li = el("li"); li.className = "jrow jclick";
+    var ic = el("span"); ic.className = "jicon " + j.state; ic.textContent = JOB_ICON[j.state] || "?";
+    ic.title = JOB_WORD[j.state] || j.state; li.appendChild(ic);
+    var tool = el("span"); tool.className = "jtool"; tool.textContent = j.tool; li.appendChild(tool);
+    var id = el("span"); id.className = "jid"; id.textContent = j.id; li.appendChild(id);
+    var st = el("span"); st.className = "jstate"; st.textContent = JOB_WORD[j.state] || j.state; li.appendChild(st);
+    var sec = el("span"); sec.className = "jsec"; sec.dataset.started = j.started;
+    if (j.ended != null) { sec.dataset.ended = j.ended; }
+    sec.textContent = jobSeconds(j) + " s"; li.appendChild(sec);
+    if (j.state === "running") {
+      var b = el("button"); b.type = "button"; b.textContent = "cancel";
+      b.setAttribute("aria-label", "cancel job " + j.id);
+      b.addEventListener("click", function (ev) { ev.stopPropagation(); cancelJob(j.id); });
+      li.appendChild(b);
+      if (j.progress) { var pr = el("span"); pr.className = "jprog"; pr.textContent = j.progress; li.appendChild(pr); }
+    }
+    li.tabIndex = 0;
+    li.setAttribute("role", "button");
+    li.setAttribute("aria-expanded", jobsOpen[j.id] ? "true" : "false");
+    var toggle = function () {
+      jobsOpen[j.id] = !jobsOpen[j.id];
+      if (jobsOpen[j.id]) { askDetail(j.id); }
+      drawJobs();
+    };
+    li.addEventListener("click", toggle);
+    li.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+    });
+    if (jobsOpen[j.id]) { li.appendChild(jobDetail(j)); }
+    return li;
+  }
+  // the lists as the last server list has them (and the open details it has); no request is made here
+  function drawJobs() {
+    var list = lastJobs && lastJobs.list ? lastJobs.list : [];
+    jobsEl.hidden = list.length === 0;
+    joblist.textContent = ""; jobarchive.textContent = "";
+    var running = 0, archived = 0;
+    list.forEach(function (j) {
+      if (j.state === "running") { running++; joblist.appendChild(jobRow(j)); }
+      else { archived++; jobarchive.appendChild(jobRow(j)); }
+    });
+    jobnone.hidden = running > 0;
+    jobnoarch.hidden = archived > 0;
+  }
+  // a list from the server: drawn; an open job that runs is asked again (its progress, its seconds), and an open one without its
+  // detail is asked for it
   function renderJobs(d) {
     if (d) { lastJobs = d; }
-    var list = d && d.list ? d.list : [];
     if (d && d.now) { jobsOffset = d.now - Date.now() / 1000; }
-    jobsEl.hidden = list.length === 0;
-    joblist.textContent = "";
+    drawJobs();
+    var list = lastJobs && lastJobs.list ? lastJobs.list : [];
     list.forEach(function (j) {
-      var li = el("li");
-      var tool = el("span"); tool.className = "jtool"; tool.textContent = j.tool; li.appendChild(tool);
-      var id = el("span"); id.textContent = j.id; li.appendChild(id);
-      var st = el("span"); st.className = "jstate " + j.state; st.textContent = j.state; li.appendChild(st);
-      var sec = el("span"); sec.className = "jsec"; sec.dataset.started = j.started;
-      if (j.ended != null) { sec.dataset.ended = j.ended; }
-      sec.textContent = jobSeconds(j) + " s"; li.appendChild(sec);
-      if (j.state === "running") {
-        var b = el("button"); b.type = "button"; b.textContent = "cancel";
-        b.setAttribute("aria-label", "cancel job " + j.id);
-        b.addEventListener("click", function (ev) { ev.stopPropagation(); cancelJob(j.id); });
-        li.appendChild(b);
-      }
-      if (j.note) { li.title = j.note; }
-      if (j.state !== "running") {
-        // a job that ended: a click on its row shows what it said (a failure's reason, a result's name)
-        var toggle = function () { jobsOpen[j.id] = !jobsOpen[j.id]; renderJobs(lastJobs); };
-        li.className = "jclick";
-        li.tabIndex = 0;
-        li.setAttribute("aria-expanded", jobsOpen[j.id] ? "true" : "false");
-        li.addEventListener("click", toggle);
-        li.addEventListener("keydown", function (ev) {
-          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
-        });
-        if (jobsOpen[j.id]) {
-          var body = el("pre"); body.className = "jtext";
-          body.textContent = j.text || j.note || "(no text)";
-          li.appendChild(body);
-        }
-      }
-      joblist.appendChild(li);
+      if (jobsOpen[j.id] && (j.state === "running" || !jobDetails[j.id])) { askDetail(j.id); }
     });
   }
   function cancelJob(id) {
@@ -1029,7 +1114,7 @@
       }).catch(function () { add("error", "the chat does not answer"); });
   }
   setInterval(function () {
-    var secs = joblist.querySelectorAll(".jsec[data-started]");
+    var secs = jobsEl.querySelectorAll(".jsec[data-started]");
     for (var i = 0; i < secs.length; i++) {
       if (secs[i].dataset.ended) { continue; }
       secs[i].textContent = Math.max(0, Math.round(Date.now() / 1000 + jobsOffset - parseFloat(secs[i].dataset.started))) + " s";
@@ -1038,6 +1123,7 @@
 
   function setState(s) {
     setCurrent(s.model);
+    if (s.session !== currentSession) { currentSession = s.session; jobsOpen = {}; jobDetails = {}; }
     renderJobs(s.jobs);
     toolStats = s.tools || null;
     // the session, with its project in front: account/project/session (the root has no account)
@@ -1056,6 +1142,12 @@
   es.onerror = function () { status.textContent = "disconnected, retrying…"; };
   es.addEventListener("state", function (e) { setState(JSON.parse(e.data)); });
   es.addEventListener("jobs", function (e) { renderJobs(JSON.parse(e.data)); });
+  es.addEventListener("jobdetail", function (e) {
+    var d = JSON.parse(e.data);
+    if (!jobsOpen[d.id]) { return; } // a detail nobody asks for now (the row was closed, or the session changed)
+    jobDetails[d.id] = d;
+    drawJobs();
+  });
   // a request of the turn failed (on), or the next turn or a revert took it away (off): the restart button
   es.addEventListener("restart", function (e) {
     restartable = !!JSON.parse(e.data).on;
