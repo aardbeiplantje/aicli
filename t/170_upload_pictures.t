@@ -1,0 +1,112 @@
+#!/usr/bin/perl
+# A picture the page uploaded ("Uploaded: uploads/cat.png" at the start of the message) goes to the model with the message when the
+# current model sees pictures: its entry in the server's list has the capability vision, or AI_VISION says so. The picture is kept in
+# the message as the image tool's pictures are (so the chat's requests stay the same bytes), and sent as an image part. A model that
+# does not see pictures gets the text alone, and so does a file that is not a picture, a file out of uploads/, or a file that is not
+# there.
+use strict; use warnings;
+
+use Test::More;
+use FindBin;
+use File::Temp ();
+use MIME::Base64 ();
+use JSON::XS ();
+use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
+no warnings 'once';
+
+$::DEBUG = 0;
+use ai;
+use TestAI;
+
+my $J = JSON::XS->new->canonical(1)->utf8;
+my $PNG = MIME::Base64::decode_base64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+
+sub sse { join('', map {"data: ".$::JSON->encode($_)."\n\n"} @_) . "data: [DONE]\n\n" }
+sub text_reply { my ($t) = @_; return [sse({choices => [{delta => {content => $t}}]}, {choices => [{delta => {}, finish_reason => 'stop'}]})] }
+sub quiet(&) { my ($code) = @_; my $ret; TestAI::capture { $ret = $code->() }; return $ret }
+sub spew_file { my ($f, $d) = @_; open(my $h, '>:raw', $f) or die "$f: $!"; print {$h} $d; close $h; return }
+
+# a session with a model of the list's, a workspace with uploads/cat.png, uploads/notes.txt and a picture out of uploads/
+sub fresh {
+    my (%env) = @_;
+    TestAI::setup(AI_TOOL_CALLS => 'native', %env);
+    TestAI::mock_http(map {text_reply('a cat')} 1 .. 10); # a few turns in one session
+    $ai::WORKSPACE = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    chdir($ai::WORKSPACE);
+    mkdir "$ai::WORKSPACE/uploads";
+    spew_file("$ai::WORKSPACE/uploads/cat.png", $PNG);
+    spew_file("$ai::WORKSPACE/uploads/notes.txt", "some text\n");
+    spew_file("$ai::WORKSPACE/top.png", $PNG);
+    $ai::SESSION_MODEL = 'vision-model';
+    %ai::MODEL_CAPS = ();
+    return ai::current_label();
+}
+sub user_message { my ($text) = @_; my @m = grep {$_->{role} eq 'user' && ($_->{content} // '') =~ /\Q$text\E/} ai::load_messages(); return $m[-1] }
+
+# 1. a model that sees pictures: the picture goes with the message, in the chat and in the request
+{
+    my $label = fresh();
+    %ai::MODEL_CAPS = ($label => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nwhat is in it?") };
+    my $u = user_message('what is in it?');
+    is(scalar(@{$u->{images} // []}), 1, 'the message keeps its picture');
+    is($u->{images}[0]{path}, 'uploads/cat.png', '  under its name in the workspace');
+    is($u->{images}[0]{mime}, 'image/png', '  as a PNG');
+    like($TestAI::REQUESTS[0]{data}, qr{"type":"image_url"}, 'the request sends it as an image part');
+    like($TestAI::REQUESTS[0]{data}, qr{data:image/png;base64,}, '  as a data URL');
+    like($TestAI::REQUESTS[0]{data}, qr{what is in it\?}, 'and the text is there too');
+}
+
+# 2. a model that does not see pictures: the text alone, as before
+{
+    my $label = fresh();
+    %ai::MODEL_CAPS = ($label => [qw(completion)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nwhat is in it?") };
+    ok(!@{user_message('what is in it?')->{images} // []}, 'a model without vision: no picture is kept');
+    unlike($TestAI::REQUESTS[0]{data}, qr{image_url}, '  and none is sent');
+}
+
+# 3. the list says nothing about the model (no list at all): no picture
+{
+    fresh();
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nno list") };
+    ok(!@{user_message('no list')->{images} // []}, 'no list: no picture');
+}
+
+# 4. what is not a picture, is out of uploads/, or is not there is not sent
+{
+    my $label = fresh();
+    %ai::MODEL_CAPS = ($label => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/notes.txt\n\nread it") };
+    ok(!@{user_message('read it')->{images} // []}, 'a file that is not a picture: none');
+    quiet { ai::chat_completion("Uploaded: top.png\n\nout of uploads") };
+    ok(!@{user_message('out of uploads')->{images} // []}, 'a picture out of uploads/: none');
+    quiet { ai::chat_completion("Uploaded: uploads/../top.png\n\nescape") };
+    ok(!@{user_message('escape')->{images} // []}, 'a way out of uploads/ (..): none');
+    quiet { ai::chat_completion("Uploaded: uploads/gone.png\n\nmissing") };
+    ok(!@{user_message('missing')->{images} // []}, 'a file that is not there: none');
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png, uploads/cat.png\n\ntwo") };
+    is(scalar(@{user_message('two')->{images} // []}), 2, 'two pictures in one message: both are kept');
+}
+
+# 5. AI_VISION overrides the list: 0 turns pictures off, 1 turns them on for a model the list does not mark
+{
+    my $label = fresh(AI_VISION => 0);
+    %ai::MODEL_CAPS = ($label => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\noff") };
+    ok(!@{user_message('off')->{images} // []}, 'AI_VISION=0: no picture, though the list has vision');
+    $label = fresh(AI_VISION => 1);
+    %ai::MODEL_CAPS = ();
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\non") };
+    is(scalar(@{user_message('on')->{images} // []}), 1, 'AI_VISION=1: a picture, though the list says nothing');
+}
+
+# 6. a message without the upload line has no picture, even for a vision model
+{
+    my $label = fresh();
+    %ai::MODEL_CAPS = ($label => [qw(completion vision)]);
+    quiet { ai::chat_completion("what is uploads/cat.png?") };
+    ok(!@{user_message('what is uploads')->{images} // []}, 'a message that only names the file: no picture');
+}
+
+done_testing();

@@ -2365,8 +2365,42 @@ sub chat_completion {
     apply_pending_model(); # a switch the model asked for in the last turn: this turn uses it
     return 0 if over_budget();
     jobs::deliver();
-    append_messages({role => 'user', content => to_text($input)});
+    my @pictures = upload_pictures($input);
+    append_messages({role => 'user', content => to_text($input), (@pictures ? (images => \@pictures) : ())});
     return run_turn();
+}
+
+# Whether the current model sees pictures: its entry in the server's list has the capability vision. AI_VISION overrides that (1: it
+# sees them, 0: it does not), as for the image tool (see flag_allows).
+sub current_vision {
+    my $flag = $::ORIG_ENV{AI_VISION} // '';
+    return ($flag ? 1 : 0) if length $flag;
+    my $label = current_label();
+    return 0 unless length $label;
+    return scalar grep {$_ eq 'vision'} @{$MODEL_CAPS{$label} // []};
+}
+
+# The pictures the page uploaded for a message: its text starts with "Uploaded: uploads/a.png, uploads/b.jpg" (the page's line). A
+# model that sees pictures gets them with the message, as the pictures of the image tool go (wire_message). Only the files of the
+# workspace's uploads/, confined as the file tools confine theirs, and only pictures; a model that does not see them gets the text
+# alone, and so does a message whose files are not there.
+sub upload_pictures {
+    my ($input) = @_;
+    return () unless defined $input and $input =~ m/\AUploaded: /;
+    return () unless current_vision();
+    my ($list) = $input =~ m/\AUploaded: ([^\n]*)/;
+    my @pictures;
+    for my $rel (map {utils::trim($_)} split /,/, $list) {
+        next unless $rel =~ m{\Auploads/[^/\\]+\z} and $rel !~ m{/\.\.?\z};
+        my $path = eval {tools::_path($rel)} // next;
+        next unless -f $path;
+        my $max = $::ORIG_ENV{AI_IMAGE_MAX} // 20_000_000;
+        next if $max and -s $path > $max;
+        my $bytes = tools::_read_bytes($path);
+        my $type = tools::_image_type($bytes) or next;
+        push @pictures, {path => $rel, mime => $type, data => MIME::Base64::encode_base64($bytes, '')};
+    }
+    return @pictures;
 }
 
 # A turn failed when a request of it failed (the server did not answer, or the answer was cut
