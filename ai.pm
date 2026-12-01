@@ -2403,6 +2403,7 @@ sub run_turn {
     my %stuck; # loop control: the same errors turn after turn, see stuck_check()
     my $compacted = 0; # after a "context too long" error, once per input
     my $answer_only = 0; # the calls of the last answer only checked running jobs: one more answer in text, then the turn ends
+    my $nudged = 0;      # the last reply had no text and no call: the model is asked once more, plainly (see below)
     while(1){
         last if utils::aborted();
         jobs::deliver(); # the results of the jobs that ended since the last request
@@ -2421,6 +2422,8 @@ sub run_turn {
         my $attempt = 0;
         while(1){
             @msgs = load_messages();
+            # asked once more after a reply with no text: this one request has the plain request, the chat does not keep it
+            push @msgs, {role => 'user', content => 'Reply now with your final answer as plain text, without a tool call.'} if $nudged;
             ($resp, $err, $info) = do {local $ANSWER_ONLY = $answer_only; request_completion(\@msgs, attempt => $attempt)};
             last unless defined $err;
             last if utils::aborted();
@@ -2480,6 +2483,15 @@ sub run_turn {
             }
             last;
         }
+        if (!length($answer) and !@$native and !jobs::undelivered() and !$answer_only) {
+            # no text outside the thinking, and no call: a model that thinks and then writes nothing, or only its thinking
+            if (!$nudged++) { next }
+            log::error("${colors::red_color}the model gave no answer outside its thinking (asked again once, the same): the restart asks it again${colors::reset_color}");
+            _failed(1);
+            $ok = 0;
+            last;
+        }
+        $nudged = 0;
         last unless length($answer) or @$native or jobs::undelivered();
 
         last if $answer_only; # the one answer after a check: the turn ends

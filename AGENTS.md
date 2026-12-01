@@ -375,7 +375,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
    backoff or what the rate limit headers ask), to compact (context too long)
    or to give up,
 6. the answer without thinking is appended as assistant message,
-   `record_usage()` counts the tokens,
+   `record_usage()` counts the tokens. A reply with no text outside its thinking and no call is asked
+   once more, plainly, for that request only (not kept in the chat); a second such reply is an error for
+   the page, and the turn fails (`_failed`, the restart asks again),
 7. `handle_llm_response()`: the calls the server made (`tool_calls`, see
 `native_call()`), or else `parse_tool_calls()`, then `execute_tool()` for
    each, `agent` calls are started together and waited for at the end; the
@@ -736,6 +738,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/147_bash_pictures.t` | a bash call on the web page: the pictures and sounds it made or changed are offered (a file event with a version, the model's result lists them, the history has them), a change to anything else and a failed call offer nothing |
 | `t/156_generate_3d.t` | the generate_3d tool and generate_3d_status (the call answers at once, the watch writes the model when the loop runs, the status states, a resume, the stops during the start and after it) (a textured GLB, the mesh alone, an STL with its size, a hollow STL with its walls and drain): the job's requests (the start's body: the picture in base64 and the options as the service names them; the state asked until it is done; the download), the GLB written whole and journaled, the default name (the picture's name), a name taken goes to the next free one, the refusals (no request made), the service's refusals and failures (busy, too large (413), a reason, no job id, a failed job, a lost job, a download that is not a model), a job over `AI_3D_TIMEOUT`, a sub-agent's call (a job of the loop), a stop, the file offered |
 | `t/161_restart.t` | a restart of a failed request: the request sent again is the one that failed, byte for byte, and the tool runs before it are not run again; a cut answer is taken out (kept in `chat.archive`) and the request is the one before it; a restart with no failure does nothing; the failure marker (set by a failed request, cleared by a restart or a revert, the `restart` events); the `/restart` command; the page's restart as the input item `{restart => 1}` |
+| `t/165_thinking_only.t` | a reply with only its thinking (a `<think>` block, nothing else) and no call: asked once more, plainly, for that request only; a second one is an error for the page and marks the failure; after a tool result; a call in the answer to the ask runs |
 | `t/164_job_detail.t` | the jobs view: a job that ended carries its whole text (a failure's reason), cut at 4000 characters; a running job carries none; the note stays the first line |
 | `t/163_job_watch.t` | a job the model only asks about, in native calls and in the text: a turn whose calls are all checks of running jobs gets one answer in text (asked with `tool_choice none`; a call in it is not run) and ends; a check of a job that is done, a cancel and a turn with another call go on with the model; `jobs::watching` with no calls |
 | `t/162_jobs.t` | jobs (package jobs): a call answers its job's id at once, parallel jobs, the cap (AI_MAX_JOBS), a result delivered once (a user message with the id and state), a failed job, a cancel (the job tool; a late answer is nobody's), the job tool's list, status and refusals, the wake of an idle chat and no wake of a busy one, a start that dies takes no slot, a local job ends with the process and a remote one goes on, the web master's idle check keeps a worker with jobs |
