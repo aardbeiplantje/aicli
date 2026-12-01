@@ -182,6 +182,9 @@ http {
             add_header Set-Cookie $aicli_cookie always;
             include /etc/nginx/security-headers.conf;
             error_page 401 = @login;
+            # the uploads (POST /upload: a photo, a file of the project) go up to the agent's cap for them (ui.pm, MAX_UPLOAD, 64 MB);
+            # the agent keeps its own, smaller caps for the other routes, so only this location is raised
+            client_max_body_size 64m;
             # the agent by its name on the network aicli (resolved when a request comes, so nginx
             # starts whether or not the agent is up)
             set $agent http://agent:${AGENT_PORT};

@@ -317,6 +317,10 @@
       <button id="attach" class="icon" type="button" title="attach a file" aria-label="attach a file">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
       </button>
+      <input id="camera" type="file" accept="image/*" capture="environment" hidden>
+      <button id="snap" class="icon" type="button" title="take a photo" aria-label="take a photo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M9 4 7 6H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3l-2-2H9zm3 5a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/></svg>
+      </button>
       <button id="mic" class="icon" type="button" aria-pressed="false" title="speak (click to start, click to stop)" aria-label="speak">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
       </button>
@@ -1547,6 +1551,34 @@
     Array.prototype.forEach.call(fileIn.files, uploadFile);
     fileIn.value = "";
   });
+  // a photo from the camera: its listener redraws it first (see photoFile), then it is uploaded like any file
+  var camIn = document.getElementById("camera");
+  document.getElementById("snap").addEventListener("click", function () { camIn.click(); });
+  camIn.addEventListener("change", function () {
+    var files = Array.prototype.slice.call(camIn.files);
+    camIn.value = "";
+    files.forEach(function (f) { photoFile(f).then(uploadFile); });
+  });
+  // A photo is drawn again in the browser, which turns it upright (the photo's rotation is applied when it is drawn), makes it at
+  // most 3072 pixels on its longer side, and writes it as a JPEG: the picture a model or OCR reads, the size a phone sends it at,
+  // and no location (the canvas keeps none of the photo's data). A photo the browser can not draw is sent as it is.
+  function photoFile(f) {
+    return new Promise(function (resolve) {
+      if (typeof createImageBitmap !== "function") { resolve(f); return; }
+      createImageBitmap(f, { imageOrientation: "from-image" }).then(function (bmp) {
+        var k = Math.min(1, 3072 / Math.max(bmp.width, bmp.height));
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(bmp.width * k));
+        c.height = Math.max(1, Math.round(bmp.height * k));
+        c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+        if (bmp.close) { bmp.close(); }
+        c.toBlob(function (blob) {
+          if (!blob) { resolve(f); return; }
+          resolve(new File([blob], f.name.replace(/\.[^.]*$/, "") + ".jpg", { type: "image/jpeg" }));
+        }, "image/jpeg", 0.9);
+      }).catch(function () { resolve(f); });
+    });
+  }
   function renderChips() {
     chips.textContent = "";
     pending.forEach(function (p) {

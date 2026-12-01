@@ -1302,7 +1302,7 @@ sub _close {
 # a recording comes to POST /voice, with a bigger limit than the JSON bodies
 my $p_is_voice = sub { my ($m, $path) = @_; return $m eq 'POST' && $path =~ m{^/voice(?:\?|$)} };
 # a file for the project's uploads/ comes to POST /upload, with its own limit: any kind of file
-our $MAX_UPLOAD = 50_000_000; # bytes of an uploaded file
+our $MAX_UPLOAD = 64_000_000; # bytes of an uploaded file (nginx's client_max_body_size for the agent's location is the same)
 my $p_is_upload = sub { my ($m, $path) = @_; return $m eq 'POST' && $path =~ m{^/upload(?:\?|$)} };
 
 sub _feed {
