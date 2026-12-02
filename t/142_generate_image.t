@@ -355,6 +355,10 @@ my $edit_ws = workspace();
     is((tools::arg_names($t))[-1], 'fast', "and the fast argument last");
     is((tools::arg_names($t))[-2], 'expand', "after the expand argument");
     ok(exists $t->{properties}{image}, "with its description");
+    like($t->{properties}{prompt}{description}, qr/copied as written, articles included/,
+        "the prompt is the user's own words with expand false, articles included");
+    like($t->{properties}{fast}{description}, qr/Leave empty unless the user asks for the exact path/,
+        "fast is left empty unless the user asks for the exact path");
 }
 
 # ---------------------------------------------------------------------------
