@@ -302,6 +302,26 @@ my $edit_ws = workspace();
     like($err // '', qr/expand: the prompt expansion is for minimax-h3-image/, "expand is refused for another model than minimax-h3-image");
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', 'maybe']);
     like($err // '', qr/expand: 'true' or 'false'/, "expand takes true or false");
+    # minimax-h3-image: the user's prompt strictly (expand false, no size: the server sizes it), and a 2048 x 2048 picture
+    {
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a strict prompt', '', '', '', '', 'minimax-h3-image', '', 'false']);
+        is(scalar(@REQ), $before + 1, "a minimax request with expand false goes to the service");
+        my $b = $J->decode($REQ[-1]{data});
+        is($b->{prompt}, 'a strict prompt', "the prompt goes as written");
+        ok(exists $b->{expand} && !$b->{expand}, "expand false is sent as false");
+        ok(!exists $b->{size}, "without a size the server sizes it (the expansion's ratio)");
+    }
+    {
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '2048x2048', '', '', 'minimax-h3-image', '', 'true']);
+        is(scalar(@REQ), $before + 1, "a 2048 x 2048 minimax request goes to the service");
+        my $b = $J->decode($REQ[-1]{data});
+        is($b->{size}, '2048x2048', "the size as asked");
+        ok($b->{expand}, "expand true is sent as true");
+    }
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '4096x4096', '', '', 'minimax-h3-image', '', '']);
+    like($err // '', qr/at most 2048 x 2048 pixels/, "a minimax size above 2048 x 2048 is refused");
 }
 {
     my $t = $tools::TOOLS->{generate_image};

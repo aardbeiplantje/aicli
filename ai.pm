@@ -5705,17 +5705,17 @@ EOb
     },
     generate_image => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
-        description => "generate an image from a text prompt with a local image model: z-image-turbo (the default: fast, about 30 seconds for 1024 x 1024) or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), or flux2-klein-4b (FLUX.2 klein 4B: four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), or minimax-h3-image (MiniMax-H3-Image: about four minutes for 1024 x 1024). With a picture of the workspace (image) it edits that picture by the prompt instead (qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape). The PNG is written to the output name in the workspace. For minimax-h3-image the server can expand the prompt first (expand: a chat model writes a detailed caption and picks the aspect ratio, which the result names). The same model, prompt, size, steps and seed give the same image",
+        description => "generate an image from a text prompt with a local image model: z-image-turbo (the default: fast, about 30 seconds for 1024 x 1024) or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), or flux2-klein-4b (FLUX.2 klein 4B: four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), or minimax-h3-image (MiniMax-H3-Image: about four minutes for 1024 x 1024). With a picture of the workspace (image) it edits that picture by the prompt instead (qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape). The PNG is written to the output name in the workspace. For minimax-h3-image the server expands a short prompt first when its expander is on (expand: a chat model writes a detailed caption and picks the aspect ratio, which the result names). Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added. The same model, prompt, size, steps and seed give the same image",
         syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\nGENERATE_IMAGE_3a7c",
         properties  => {
             "prompt" => {type => "string", description => "What the image shows"},
             "output" => {type => "string", description => "The PNG file to write in the workspace; empty for image_<seed>.png. A file of that name already there is kept: the picture goes to the first free name (name-2.png, ...), and the result names it"},
-            "size"   => {type => "string", description => "WIDTHxHEIGHT: for z-image-turbo and flux2-klein-4b multiples of 16 from 64 to 1024, for qwen-image-2.1 multiples of 32 from 256 to 2048; empty for 1024x1024"},
+            "size"   => {type => "string", description => "WIDTHxHEIGHT: for z-image-turbo and flux2-klein-4b multiples of 16 from 64 to 1024, for qwen-image-2.1 multiples of 32 from 256 to 2048, for minimax-h3-image multiples of 32 from 256 to 2048 each side, at most 2048 x 2048 pixels; empty for 1024x1024 (minimax-h3-image: empty lets its expansion pick the aspect ratio, about one megapixel)"},
             "steps"  => {type => "string", description => "Sampler steps, 1 to 50 for z-image-turbo and flux2-klein-4b, 1 to 100 for qwen-image-2.1; empty for the model's own (9, 4 and 40)"},
             "seed"   => {type => "string", description => "A whole number; empty for 42"},
             "model"  => {type => "string", description => "The image model: z-image-turbo, qwen-image-2.1, flux2-klein-4b or minimax-h3-image (or another the image service lists); empty for z-image-turbo. An edit (image) takes qwen-image-2.1"},
             "image"  => {type => "string", description => "A picture of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
-            "expand" => {type => "string", description => "minimax-h3-image only. 'true': the server first writes a detailed caption from a short prompt (a complete, photographic description: it adds visible details, the ratio sizes the picture when no size is given). 'false': the prompt is sent exactly as written, nothing added (use it for a complete description that must not change). Empty: the server's default, which expands when the server runs an expander"},
+            "expand" => {type => "string", description => "minimax-h3-image only. 'false' when the user asks for their own prompt to be used strictly, exactly or as written: it is sent unchanged, nothing added. 'true' writes a detailed caption from a short prompt first (it adds visible details; its aspect ratio sizes the picture when no size is given). Empty: the server's default, which expands when the server runs an expander"},
         },
         required => ["prompt"],
         # only with the image service to ask (AI_IMAGE_URL: its base address)
@@ -6333,6 +6333,11 @@ sub generate_image_3a7c {
     die "expand: 'true' or 'false', or empty for the server's default\n" if length $expand and $expand !~ m/\A(?:true|false)\z/i;
     die "expand: the prompt expansion is for minimax-h3-image (the model is '$eff_model')\n"
         if length $expand and $eff_model ne 'minimax-h3-image';
+    if (length $size and $eff_model eq 'minimax-h3-image') {  # the pipeline's sizes: refused here, before anything is asked
+        my ($sw, $sh) = $size =~ m/\A(\d+)x(\d+)\z/ or die "size: WIDTHxHEIGHT, not '$size'\n";
+        die "size: minimax-h3-image takes multiples of 32 from 256 to 2048 each side, at most 2048 x 2048 pixels, not $size\n"
+            unless $sw % 32 == 0 && $sh % 32 == 0 && $sw >= 256 && $sh >= 256 && $sw <= 2048 && $sh <= 2048;
+    }
     # an edit: the picture is read here, so that a bad name or file is refused before anything is asked
     my $picture;
     if (length $image) {
@@ -6350,7 +6355,8 @@ sub generate_image_3a7c {
     $body{size}  = $size if length $size;    # the server checks the size
     $body{steps} = $steps + 0 if length $steps;
     $body{seed}  = (length $seed ? $seed : 42) + 0;
-    $body{size} //= '1024x1024';
+    # minimax-h3-image without a size: the server sizes the picture by the expansion's aspect ratio (about 1 megapixel)
+    $body{size} //= '1024x1024' unless $eff_model eq 'minimax-h3-image';
     # expand: the server's prompt expansion of minimax-h3-image ('true' expands, 'false' keeps the prompt as written, empty: the
     # server's default); it is not for an edit
     die "expand: not for an edit (a picture of the workspace)\n" if length $expand and defined $picture;
@@ -6389,7 +6395,8 @@ sub generate_image_3a7c {
         # the caption the server expanded the prompt to (minimax-h3-image with its expander), when it did
         my $revised = ref($reply) eq 'HASH' && ref($reply->{data}) eq 'ARRAY' && ref($reply->{data}[0]) eq 'HASH'
             ? $reply->{data}[0]{revised_prompt} : undef;
-        return ai::to_bytes("wrote $to: $body{size}, seed $body{seed}, ".length($png)." bytes$what\n"
+        my $shown = $body{size} // (ref($reply) eq 'HASH' ? $reply->{size} : undef) // '?';  # (the server's size, when it chose it)
+        return ai::to_bytes("wrote $to: $shown, seed $body{seed}, ".length($png)." bytes$what\n"
             .(defined $revised && length $revised ? "expanded prompt: $revised\n" : ''));
     }, url => $url, method => 'post', data => $data, proxy => $proxy,
        timeout => $::ORIG_ENV{AI_IMAGE_TIMEOUT} // 3600, max_size => 64_000_000, follow => 0,
