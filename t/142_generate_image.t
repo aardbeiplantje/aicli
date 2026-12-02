@@ -298,11 +298,16 @@ my $edit_ws = workspace();
     spew("$edit_ws/notes.txt", "not a picture\n");
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', 'notes.txt']);
     like($err // '', qr/notes\.txt is not a picture/, "a text file is refused as a picture");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', 'true']);
+    like($err // '', qr/expand: the prompt expansion is for minimax-h3-image/, "expand is refused for another model than minimax-h3-image");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', 'maybe']);
+    like($err // '', qr/expand: 'true' or 'false'/, "expand takes true or false");
 }
 {
     my $t = $tools::TOOLS->{generate_image};
-    ok((grep {$_ eq 'image'} tools::arg_names($t)), "the tool takes the picture as its last argument");
-    is((tools::arg_names($t))[-1], 'image', "as the image argument (after the model)");
+    ok((grep {$_ eq 'image'} tools::arg_names($t)), "the tool takes the picture as an argument");
+    is((tools::arg_names($t))[6], 'image', "as the image argument (after the model)");
+    is((tools::arg_names($t))[-1], 'expand', "and the expand argument last");
     ok(exists $t->{properties}{image}, "with its description");
 }
 
