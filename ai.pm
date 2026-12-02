@@ -5705,8 +5705,8 @@ EOb
     },
     generate_image => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
-        description => "generate an image from a text prompt with a local image model: z-image-turbo (the default: fast, about 30 seconds for 1024 x 1024) or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), or flux2-klein-4b (FLUX.2 klein 4B: four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), or minimax-h3-image (MiniMax-H3-Image: about four minutes for 1024 x 1024). With a picture of the workspace (image) it edits that picture by the prompt instead (qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape). The PNG is written to the output name in the workspace. For minimax-h3-image the server expands a short prompt first when its expander is on (expand: a chat model writes a detailed caption and picks the aspect ratio, which the result names). Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added. The same model, prompt, size, steps and seed give the same image",
-        syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\nGENERATE_IMAGE_3a7c",
+        description => "generate an image from a text prompt with a local image model: z-image-turbo (the default: fast, about 30 seconds for 1024 x 1024) or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), or flux2-klein-4b (FLUX.2 klein 4B: four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), or minimax-h3-image (MiniMax-H3-Image: about two and a half minutes for 1024 x 1024). With a picture of the workspace (image) it edits that picture by the prompt instead (qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape). The PNG is written to the output name in the workspace. For minimax-h3-image the server expands a short prompt first when its expander is on (expand: a chat model writes a detailed caption and picks the aspect ratio, which the result names). Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added. For minimax-h3-image, fast chooses the linears: true (the default, about twice as fast in the sampler) or false for the exact path, whose picture is a little different. The same model, prompt, size, steps and seed give the same image",
+        syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9+EO_6b3f\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\n{{fast}}\nEO_6b3f[LENGTH({{fast}})]\nGENERATE_IMAGE_3a7c",
         properties  => {
             "prompt" => {type => "string", description => "What the image shows"},
             "output" => {type => "string", description => "The PNG file to write in the workspace; empty for image_<seed>.png. A file of that name already there is kept: the picture goes to the first free name (name-2.png, ...), and the result names it"},
@@ -5716,6 +5716,7 @@ EOb
             "model"  => {type => "string", description => "The image model: z-image-turbo, qwen-image-2.1, flux2-klein-4b or minimax-h3-image (or another the image service lists); empty for z-image-turbo. An edit (image) takes qwen-image-2.1"},
             "image"  => {type => "string", description => "A picture of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
             "expand" => {type => "string", description => "minimax-h3-image only. 'false' when the user asks for their own prompt to be used strictly, exactly or as written: it is sent unchanged, nothing added. 'true' writes a detailed caption from a short prompt first (it adds visible details; its aspect ratio sizes the picture when no size is given). Empty: the server's default, which expands when the server runs an expander"},
+            "fast" => {type => "string", description => "minimax-h3-image only. 'true' for the fast linears (hipBLASLt: about twice as fast in the sampler); 'false' for the exact path (the picture follows the reference exactly). Empty: the server's default, which is true"},
         },
         required => ["prompt"],
         # only with the image service to ask (AI_IMAGE_URL: its base address)
@@ -6034,6 +6035,8 @@ sub native_args {
     my @args;
     foreach my $a (arg_names($t)){
         my $v = $in->{$a};
+        # a JSON boolean where the schema asks for a string (a model writes false, not "false"): the words the schema names
+        $v = $v ? 'true' : 'false' if ref($v) =~ m/Boolean\z/;
         if(!defined $v or ref($v)){
             return if $required{$a};
             $v = '';
@@ -6318,7 +6321,7 @@ sub _write_whole {
 # seconds (2.5 minutes with qwen-image-2.1).
 sub generate_image_3a7c {
     my ($t_args) = @_;
-    my ($prompt, $out, $size, $steps, $seed, $model, $image, $expand) = map {utils::trim($t_args->[$_] // '')} 0 .. 7;
+    my ($prompt, $out, $size, $steps, $seed, $model, $image, $expand, $fast) = map {utils::trim($t_args->[$_] // '')} 0 .. 8;
     die "no prompt\n" unless length $prompt;
     my $base = $::ORIG_ENV{AI_IMAGE_URL} // '';
     die "no image service is set up (AI_IMAGE_URL)\n" unless length $base;
@@ -6333,6 +6336,9 @@ sub generate_image_3a7c {
     die "expand: 'true' or 'false', or empty for the server's default\n" if length $expand and $expand !~ m/\A(?:true|false)\z/i;
     die "expand: the prompt expansion is for minimax-h3-image (the model is '$eff_model')\n"
         if length $expand and $eff_model ne 'minimax-h3-image';
+    die "fast: 'true' or 'false', or empty for the server's default\n" if length $fast and $fast !~ m/\A(?:true|false)\z/i;
+    die "fast: the linears' choice is for minimax-h3-image (the model is '$eff_model')\n"
+        if length $fast and $eff_model ne 'minimax-h3-image';
     if (length $size and $eff_model eq 'minimax-h3-image') {  # the pipeline's sizes: refused here, before anything is asked
         my ($sw, $sh) = $size =~ m/\A(\d+)x(\d+)\z/ or die "size: WIDTHxHEIGHT, not '$size'\n";
         die "size: minimax-h3-image takes multiples of 32 from 256 to 2048 each side, at most 2048 x 2048 pixels, not $size\n"
@@ -6361,6 +6367,7 @@ sub generate_image_3a7c {
     # server's default); it is not for an edit
     die "expand: not for an edit (a picture of the workspace)\n" if length $expand and defined $picture;
     $body{expand} = lc($expand) eq 'true' ? \1 : \0 if length $expand;
+    $body{fast} = lc($fast) eq 'true' ? \1 : \0 if length $fast;   # the server's linears: its default when absent
     my $name = image_output($out, $seed);
     die "the output must be a .png file\n" unless $name =~ m/\.png\z/i;
     _path($name); # refused here, before anything is asked, when it is outside the workspace

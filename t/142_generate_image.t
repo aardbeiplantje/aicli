@@ -322,12 +322,38 @@ my $edit_ws = workspace();
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '4096x4096', '', '', 'minimax-h3-image', '', '']);
     like($err // '', qr/at most 2048 x 2048 pixels/, "a minimax size above 2048 x 2048 is refused");
+    # fast: the linears' choice, for minimax-h3-image only; sent as a JSON boolean, and left out when empty (the server's default)
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', 'false']);
+    like($err // '', qr/fast: the linears' choice is for minimax-h3-image/, "fast is refused for another model than minimax-h3-image");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', '', 'maybe']);
+    like($err // '', qr/fast: 'true' or 'false'/, "fast takes true or false");
+    {
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'minimax-h3-image', '', '', 'false']);
+        is(scalar(@REQ), $before + 1, "a minimax request with fast false goes to the service");
+        my $b = $J->decode($REQ[-1]{data});
+        ok(exists $b->{fast} && !$b->{fast}, "fast false is sent as false");
+    }
+    {
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'minimax-h3-image', '', '', 'true']);
+        is(scalar(@REQ), $before + 1, "a minimax request with fast true goes to the service");
+        my $b = $J->decode($REQ[-1]{data});
+        ok($b->{fast}, "fast true is sent as true");
+    }
+    {
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'minimax-h3-image', '', '', '']);
+        is(scalar(@REQ), $before + 1, "a minimax request without fast goes to the service");
+        ok(!exists $J->decode($REQ[-1]{data})->{fast}, "an empty fast is left out: the server's default");
+    }
 }
 {
     my $t = $tools::TOOLS->{generate_image};
     ok((grep {$_ eq 'image'} tools::arg_names($t)), "the tool takes the picture as an argument");
     is((tools::arg_names($t))[6], 'image', "as the image argument (after the model)");
-    is((tools::arg_names($t))[-1], 'expand', "and the expand argument last");
+    is((tools::arg_names($t))[-1], 'fast', "and the fast argument last");
+    is((tools::arg_names($t))[-2], 'expand', "after the expand argument");
     ok(exists $t->{properties}{image}, "with its description");
 }
 

@@ -542,8 +542,9 @@ picture goes to the first free name (C<name-2.png>, ...). Arguments: the prompt,
 (default C<image_<seed>.png>), the size (WIDTHxHEIGHT, default 1024x1024), the steps (1 to 100;
 default the model's own), the seed (default 42) and the model (C<z-image-turbo>, the default:
 fast; C<qwen-image-2.1>: finer, RGBA, up to 2048x2048, 40 steps; C<flux2-klein-4b>: FLUX.2 klein 4B, four steps, 1024 x 1024; or another the service lists;
-the service checks each model's sizes and steps). The same model, prompt, size, steps and seed
-give the same image. An edit: the image argument names a picture of the workspace (PNG, JPEG,
+the service checks each model's sizes and steps). For C<minimax-h3-image>, C<expand> (C<true>, C<false>
+or empty for the server's default) sets its prompt expansion, and C<fast> (C<true>, the default, or C<false>)
+its linears: C<false> is the exact path. The same model, prompt, size, steps and seed give the same image. An edit: the image argument names a picture of the workspace (PNG, JPEG,
 GIF or WebP) that the prompt changes, by C<qwen-image-2.1> (the model that edits; the output
 keeps the picture's shape, the size is its pixel budget). The picture is written whole:
 the file it replaces goes to the undo journal first, and a failed request leaves
