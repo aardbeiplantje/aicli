@@ -6386,7 +6386,11 @@ sub generate_image_3a7c {
         die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
         _write_whole($path, $png, 'generate_image', $to);
         my $what = defined $picture ? " (an edit of $image)" : length $model ? " ($model)" : '';
-        return ai::to_bytes("wrote $to: $body{size}, seed $body{seed}, ".length($png)." bytes$what\n");
+        # the caption the server expanded the prompt to (minimax-h3-image with its expander), when it did
+        my $revised = ref($reply) eq 'HASH' && ref($reply->{data}) eq 'ARRAY' && ref($reply->{data}[0]) eq 'HASH'
+            ? $reply->{data}[0]{revised_prompt} : undef;
+        return ai::to_bytes("wrote $to: $body{size}, seed $body{seed}, ".length($png)." bytes$what\n"
+            .(defined $revised && length $revised ? "expanded prompt: $revised\n" : ''));
     }, url => $url, method => 'post', data => $data, proxy => $proxy,
        timeout => $::ORIG_ENV{AI_IMAGE_TIMEOUT} // 3600, max_size => 64_000_000, follow => 0,
        headers => ["Content-Type: application/json", "Accept: application/json", "User-Agent: aicli"]);
