@@ -157,8 +157,12 @@ sub user_message { my ($text) = @_; my @m = grep {$_->{role} eq 'user' && ($_->{
     local $ai::EVENT_SINK = sub { push @EV, [@_] };
     quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nnone") };
     my ($note) = grep {$_->[0] eq 'notice'} @EV;
-    like($note->[1]{text} // '', qr/sees no pictures, and the server lists no vision model/, 'the page is told no model sees the picture');
+    like($note->[1]{text} // '', qr/can not look at pictures, and the server lists no vision model: the picture is shown to you/,
+        'the page is told that no model looks at the picture, and that it is shown to the user');
     unlike($TestAI::REQUESTS[0]{data}, qr{image_url}, '  and no picture is sent');
+    my @files = grep {$_->[0] eq 'file'} @EV;
+    is(scalar(@files), 1, 'the picture is shown in the chat (a file event), though no model looks at it');
+    is($files[0][1]{path} // '', 'uploads/cat.png', '  under its name');
 }
 
 done_testing();

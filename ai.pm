@@ -2372,10 +2372,12 @@ sub chat_completion {
     my $pic = picture_turn($input);
     append_messages({role => 'user', content => to_text($input), (@{$pic->{pictures}} ? (images => $pic->{pictures}) : ())});
     my $chat = current_label();
-    if ($pic->{found}) {
+    # the pictures are shown to the user in the chat, whether or not a model looks at them
+    emit(file => {path => $_->{path}, v => tools::file_version($WORKSPACE, $_->{path})}) for @{$pic->{found}};
+    if (@{$pic->{found}}) {
         my $name = length $chat ? $chat : 'the chat model';
         if (!defined $pic->{by}) {
-            emit(notice => {text => "$name sees no pictures, and the server lists no vision model: the picture is not shown, only its name"});
+            emit(notice => {text => "$name can not look at pictures, and the server lists no vision model: the picture is shown to you, the model gets its name only"});
         } elsif ($pic->{by} ne $chat) {
             emit(notice => {text => "$pic->{by} looks at the picture for this answer; the chat stays on $name"});
         }
@@ -2413,14 +2415,37 @@ sub vision_label {
     return $seen[0];
 }
 
-# The pictures of a message and the model that sees them for this turn: {found, by, pictures}. found is how many pictures the message
-# names; by is undef when no model sees them; the pictures are kept on the message only when a model sees them.
+# The pictures of a message and the model that sees them for this turn: {found, by, pictures}. found: the pictures the message names
+# that are in the workspace ({path}); by is undef when no model sees them; pictures (with their bytes) are kept on the message only
+# when a model sees them.
 sub picture_turn {
     my ($input) = @_;
-    my @pictures = upload_pictures($input);
-    return {found => 0, by => undef, pictures => []} unless @pictures;
+    my @found = uploaded_pictures($input);
+    return {found => [], by => undef, pictures => []} unless @found;
     my $by = vision_label();
-    return {found => scalar(@pictures), by => $by, pictures => ($by ? \@pictures : [])};
+    return {found => [@found], by => $by, pictures => ($by ? [upload_pictures($input)] : [])};
+}
+
+# The names of the files a message's upload line names: "Uploaded: uploads/a.png, uploads/b.jpg" (the page's line), only uploads/
+# names, never a way out of it. Nothing is read.
+sub uploaded_names {
+    my ($input) = @_;
+    return () unless defined $input and $input =~ m/\AUploaded: /;
+    my ($list) = $input =~ m/\AUploaded: ([^\n]*)/;
+    return grep {m{\Auploads/[^/\\]+\z} and !m{/\.\.?\z}} map {utils::trim($_)} split /,/, $list;
+}
+
+# the pictures of a message that are in the workspace: {path, mime} (the first bytes are read, for the type)
+sub uploaded_pictures {
+    my ($input) = @_;
+    my @found;
+    for my $rel (uploaded_names($input)) {
+        my $path = eval {tools::_path($rel)} // next;
+        next unless -f $path;
+        my $type = tools::_image_type(tools::_read_bytes($path, 16)) or next;
+        push @found, {path => $rel, mime => $type};
+    }
+    return @found;
 }
 
 # The pictures the page uploaded for a message: its text starts with "Uploaded: uploads/a.png, uploads/b.jpg" (the page's line). Only the
@@ -2428,11 +2453,8 @@ sub picture_turn {
 # one. Each: {path, mime, data}.
 sub upload_pictures {
     my ($input) = @_;
-    return () unless defined $input and $input =~ m/\AUploaded: /;
-    my ($list) = $input =~ m/\AUploaded: ([^\n]*)/;
     my @pictures;
-    for my $rel (map {utils::trim($_)} split /,/, $list) {
-        next unless $rel =~ m{\Auploads/[^/\\]+\z} and $rel !~ m{/\.\.?\z};
+    for my $rel (uploaded_names($input)) {
         my $path = eval {tools::_path($rel)} // next;
         next unless -f $path;
         my $max = $::ORIG_ENV{AI_IMAGE_MAX} // 20_000_000;

@@ -417,7 +417,18 @@ sub _history_data {
     for my $i (0 .. $#all) {
         my $m = $all[$i];
         if (ai::is_user_input($m)) {
-            push @items, {role => 'user', text => $m->{content}};
+            my $item = {role => 'user', text => $m->{content}};
+            # the pictures the message names (its upload line) are shown with it, as they were when they came: the files that are there
+            if (defined $root) {
+                my @pics;
+                for my $rel (ai::uploaded_names($m->{content})) {
+                    my $file = "$root/$rel";
+                    next unless -f $file and !-l $file and tools::_image_type(tools::_read_bytes($file, 16));
+                    push @pics, {path => $rel, v => tools::file_version($root, $rel)};
+                }
+                $item->{files} = \@pics if @pics;
+            }
+            push @items, $item;
             next;
         }
         next unless ($m->{role} // '') eq 'assistant';

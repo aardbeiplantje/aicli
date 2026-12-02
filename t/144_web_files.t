@@ -259,4 +259,21 @@ my %theirs = ('x-aicli-gate' => 'gate-files', 'x-aicli-account' => $B);
     ok(!$tools[1]{files}, "a job that was stopped has no file");
 }
 
+# the history: a message that names a picture of the project's uploads/ has the picture, whatever model answers it (the file that is
+# there; a name that is not there, or one that is not a picture, has none)
+{
+    my $name = 'mine';
+    my $root = ui::_project_dir($name);
+    mkdir "$root/uploads";
+    put("$root/uploads/snap.png", "\x89PNG\r\n\x1a\n" . ("\0" x 20));
+    put("$root/uploads/notes.txt", "text\n");
+    put("$ai::SESSIONS_DIR/$name/chat", join '', map {$J->encode($_)."\n"} (
+        {role => 'user', content => "Uploaded: uploads/snap.png, uploads/gone.png, uploads/notes.txt\n\nwhat is it?"},
+        {role => 'assistant', content => 'a text-only answer'},
+    ));
+    my ($u) = grep {$_->{role} eq 'user'} @{ui::_history_data($name)->{messages}};
+    is_deeply([map {$_->{path}} @{$u->{files}}], ['uploads/snap.png'], "a message that names a picture has it in the history");
+    like($u->{files}[0]{v}, qr/\d/, "  with its version, for the link");
+}
+
 done_testing();

@@ -6,7 +6,7 @@
 #   python3 tools/ui-check/fake-services.py LLM_PORT IMAGE_PORT [AUDIO_PORT]
 # and an audio service (AI_AUDIO_URL, the generate_audio tool) that answers with a short WAV clip. Point the
 # server at them with start-server.sh (AICLI_CHECK_LLM, AICLI_CHECK_IMAGE, AICLI_CHECK_AUDIO).
-import base64, json, math, struct, sys, threading, time, zlib
+import base64, json, math, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -62,9 +62,10 @@ def send(handler, code, ctype, body):
 
 class Llm(BaseHTTPRequestHandler):
     def do_GET(self):  # the model list: a text model, and a vision model (its capabilities say so)
-        send(self, 200, 'application/json', json.dumps({'data': [
-            {'id': 'fake-model', 'capabilities': ['completion', 'tools']},
-            {'id': 'fake-vision', 'capabilities': ['completion', 'vision']}]}).encode())
+        models = [{'id': 'fake-model', 'capabilities': ['completion', 'tools']}]
+        if not os.environ.get('FAKE_NO_VISION'):  # FAKE_NO_VISION=1: a server with no vision model, as the rocm server has now
+            models.append({'id': 'fake-vision', 'capabilities': ['completion', 'vision']})
+        send(self, 200, 'application/json', json.dumps({'data': models}).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')

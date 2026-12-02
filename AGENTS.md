@@ -141,7 +141,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   only (`local $SESSION_MODEL`): the chat keeps its own model, and the next message goes to it. A model that sees no pictures gets
   their names in place of them (`picture_text`, in `wire_message` and the Anthropic content): a picture sent to a model without a
   vision tower is refused by the server (HTTP 400). The page is told in a `notice` event (a note line): which model looks at the
-  picture, or that no model does. `t/170` checks it.
+  picture, or that no model does. The picture is shown in the chat in any case: a `file` event per picture the message names
+  (`picture_turn`'s `found`, from `uploaded_names`/`uploaded_pictures`), and in the history on the user's message (`ui::_history_data`
+  attaches `files` to the user item when the file is there; the page draws it with the message). `t/170` checks it.
     checks this; `t/151_upload.t`,
   `tools/ui-check/upload.js`). Not built yet: slash commands over `POST /command` (refused with 400 for now). The files a tool
   writes are on the page: a picture inline, a sound, a model (`.glb`, `.stl`) with a button for its 3D view, and a download, live and after a reload

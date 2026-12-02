@@ -1192,7 +1192,11 @@
       current = null;
       if (d.more) { add("usage", "earlier messages of this session are not shown"); }
       (d.messages || []).forEach(function (m) {
-        if (m.role === "user") { add("user", m.text); return; }
+        if (m.role === "user") {
+          add("user", m.text);
+          (m.files || []).forEach(function (f) { fileBlock(d.session, f.path, f.v); });
+          return;
+        }
         // a tool call of the chat: its line and its result, drawn as the live ones are
         if (m.role === "tool") {
           toolLine(m.text, m.full);
