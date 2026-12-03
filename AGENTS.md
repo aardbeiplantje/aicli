@@ -828,6 +828,9 @@ The checks are in `tools/ui-check/`:
   server's PID in the state dir, so stop it with `kill -INT $(cat <state>/server.pid)`.
 - `revert.js`: the revert button of the chat. Only the last exchange's is enabled (on its answer, or on its question when no answer follows it); the first
   click shows "sure?", the second reverts it. Prints the buttons, the chat file and the page errors.
+- `revert-wake.js`: a revert confirmed while its answer runs. "bigpicture" makes the picture a job of 25 s, so
+  its result wakes the chat with a turn of its own on the same exchange; the revert stays enabled then, and is
+  done when that turn is over (the note says so). Needs `AI_IMAGE=1`, the fake services and a fresh fixture.
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
