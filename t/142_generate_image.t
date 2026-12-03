@@ -357,8 +357,8 @@ my $edit_ws = workspace();
     ok(exists $t->{properties}{image}, "with its description");
     like($t->{properties}{prompt}{description}, qr/copied as written, articles included/,
         "the prompt is the user's own words with expand false, articles included");
-    like($t->{properties}{fast}{description}, qr/Leave empty unless the user asks for the exact path/,
-        "fast is left empty unless the user asks for the exact path");
+    like($t->{properties}{fast}{description}, qr/Leave empty unless the user asks for the fast linears/,
+        "fast is left empty unless the user asks for the fast linears");
 }
 
 # ---------------------------------------------------------------------------
