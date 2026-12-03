@@ -2256,6 +2256,8 @@ sub is_user_input {
     return 0 unless ($m->{role} // '') eq 'user' and !is_tool_result($m);
     return 0 if ($m->{content} // '') =~ m/\A\[(?:Summary of the conversation so far|The older messages of this conversation)/;
     return 0 if ($m->{content} // '') =~ m/\A\[job J\d+ \(/; # a job's result, taken in by package jobs
+    # the picture a tool looked at (the image tool's "Image: NAME" lines, with the pictures): the model's, not the user's
+    return 0 if ref $m->{images} eq 'ARRAY' and ($m->{content} // '') =~ m/\AImage: [^\n]+(?:\nImage: [^\n]+)*\z/;
     return 1;
 }
 

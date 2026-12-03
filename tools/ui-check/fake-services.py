@@ -16,6 +16,16 @@ FAILNEXT = [False]
 DEMO_V1 = "my $total = 0;\n# add the numbers\nfor my $n (1 .. 3) { $total += $n }\nprint \"total: $total\\n\";\n"
 DEMO_V2 = DEMO_V1.replace("1 .. 3", "1 .. 10")
 
+def question_of(messages):
+    # the last thing the user asked: a user message that is not a job's result (those are the server's)
+    for m in reversed(messages):
+        content = m.get('content') or ''
+        if isinstance(content, list):
+            content = ' '.join(part.get('text', '') for part in content if isinstance(part, dict))
+        if m.get('role') == 'user' and not str(content).startswith('[job '):
+            return str(content)
+    return ''
+
 def png_noise(w, h):
     # a PNG of random pixels: zlib cannot make it small (about 3.6 MB at 1100 x 1100)
     import os
@@ -140,6 +150,16 @@ class Llm(BaseHTTPRequestHandler):
             args = {'code': 'cp live.png copy.png'}
             events.append({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_copy', 'type': 'function',
                 'function': {'name': 'bash', 'arguments': json.dumps(args)}}]}}]})
+            events.append({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})
+        elif body.get('tools') and 'inspect' in question_of(messages) and any(
+                'wrote live.png' in str(m.get('content') or '') for m in messages) and not any(
+                c.get('function', {}).get('name') == 'image' for m in messages if m.get('role') == 'assistant'
+                for c in (m.get('tool_calls') or [])):
+            # "inspect" in the question: once the picture is there (its job's result says so), the image tool looks at it,
+            # as a model does to describe what was made (a picture message after the result, the way the server keeps it)
+            args = {'path': 'live.png'}
+            events.append({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_inspect', 'type': 'function',
+                'function': {'name': 'image', 'arguments': json.dumps(args)}}]}}]})
             events.append({'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]})
         elif body.get('tools') and messages and messages[-1].get('role') != 'tool' and '[job ' not in last_user:
             # (a message that tells the result of a job is not a question: the model answers it in text)

@@ -831,6 +831,9 @@ The checks are in `tools/ui-check/`:
 - `revert-wake.js`: a revert confirmed while its answer runs. "bigpicture" makes the picture a job of 25 s, so
   its result wakes the chat with a turn of its own on the same exchange; the revert stays enabled then, and is
   done when that turn is over (the note says so). Needs `AI_IMAGE=1`, the fake services and a fresh fixture.
+- `revert-picture.js`: a picture the model looked at (the image tool, after a job's result: "inspect" in the
+  question) is not a question of the user: one revert takes the whole exchange out, and a reload shows it gone.
+  Needs `AI_IMAGE=1 AI_VISION=1`, the fake services and a fresh fixture.
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
