@@ -97,6 +97,21 @@ ok(tools::available('generate_image'), "available: the image service is set");
         "the request names the model; its size and steps go to the service as they are");
 }
 
+# qwen-image-1: named in the request; with no steps the request has none, so the service's own default (20) is taken; with steps they go as given
+{
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q1.png', '1024x1024', '', '7', 'qwen-image-1']);
+    ok(!$err, "a picture of qwen-image-1") or diag($err);
+    like($res, qr/\Awrote q1\.png: 1024x1024, seed 7, \d+ bytes \(qwen-image-1\)/, "the result names the model");
+    is_deeply($J->decode($REQ[-1]{data}),
+        {model => 'qwen-image-1', prompt => 'a red cube', response_format => 'b64_json', size => '1024x1024', seed => 7},
+        "the request names the model; with no steps it has none, so the service's default is used");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q1b.png', '1024x1024', '20', '7', 'qwen-image-1']);
+    ok(!$err, "a picture of qwen-image-1 with its steps") or diag($err);
+    is_deeply($J->decode($REQ[-1]{data}),
+        {model => 'qwen-image-1', prompt => 'a red cube', response_format => 'b64_json', size => '1024x1024', steps => 20, seed => 7},
+        "the steps go to the service as given");
+}
+
 # FLUX.2 klein 4B: named in the request; its size and steps go to the service as they are (the service checks them)
 {
     my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red lego minifigure', 'klein.png', '1024x1024', '4', '7', 'flux2-klein-4b']);
