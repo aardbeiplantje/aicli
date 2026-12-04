@@ -1000,6 +1000,13 @@ C<vision>; with no such model, it is not offered. Only for a model that takes
 pictures: a text model refuses the request, and the picture then stays in the
 conversation.
 
+=item B<AI_VISION_MODEL>
+
+The vision model that looks at a picture of a message when the chat's own model does not see pictures: a model
+of the server's list with the capability C<vision>, named by its label or its id. Unset, Qwen3.5-4B is used when
+the list has it (the 27B's and 35B's towers take about five times as long), else the first such model in
+the list's order. The chat keeps its own model: the answer to that message is the vision model's only.
+
 =item B<AI_IMAGE>
 
 Set to 1 to offer the B<generate_image> tool (with B<AI_IMAGE_URL>), 0 to never offer

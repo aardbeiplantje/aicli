@@ -2402,7 +2402,8 @@ sub current_vision {
 }
 
 # The model that sees the pictures of a turn: the chat's own when it sees them, else a vision model the server lists for the chat's
-# provider (AI_VISION_MODEL names one, a label or an id; else the first listed). undef when there is none, or AI_VISION says no.
+# provider (AI_VISION_MODEL names one, a label or an id; else Qwen3.5-4B when it is listed, else the first listed). undef when there
+# is none, or AI_VISION says no.
 sub vision_label {
     my $flag = $::ORIG_ENV{AI_VISION} // '';
     return undef if length($flag) and !$flag;
@@ -2414,7 +2415,9 @@ sub vision_label {
         my ($named) = grep {$_ eq $want or $_ eq "$prefix$want"} @seen;
         return $named if defined $named;
     }
-    return $seen[0];
+    # the default (the user's decision, 2026-12-04): the small tower, Qwen3.5-4B; its 27B and 35B towers take about 5x as long
+    my ($four) = grep {m{\bQwen3\.5-4B\b}} @seen;
+    return $four // $seen[0];
 }
 
 # The pictures of a message and the model that sees them for this turn: {found, by, pictures}. found: the pictures the message names

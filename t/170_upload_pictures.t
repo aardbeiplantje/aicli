@@ -149,6 +149,22 @@ sub user_message { my ($text) = @_; my @m = grep {$_->{role} eq 'user' && ($_->{
     like($TestAI::REQUESTS[0]{data}, qr/"model":"vision-three"/, 'AI_VISION_MODEL picks the vision model it names');
 }
 
+# 9b. no AI_VISION_MODEL: Qwen3.5-4B is the vision model when the list has it, though another sorts first; else the first listed
+{
+    my $label = fresh();
+    my $prov = $ai::AI_PROVIDER;
+    %ai::MODEL_CAPS = ($label => [qw(completion)], "$prov/Qwen3.5-0.8B-UD-Q8_K_XL" => [qw(completion vision)],
+        "$prov/Qwen3.5-4B-ROCMFP4" => [qw(completion vision)], "$prov/Qwen3.8-27B-Q4_0_ROCMFP4_FAST" => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\ndefault") };
+    like($TestAI::REQUESTS[-1]{data}, qr/"model":"Qwen3\.5-4B-ROCMFP4"/, 'no AI_VISION_MODEL: Qwen3.5-4B looks at the picture');
+
+    my $label2 = fresh();
+    %ai::MODEL_CAPS = ($label2 => [qw(completion)], "$prov/b-vision" => [qw(completion vision)],
+        "$prov/a-vision" => [qw(completion vision)]);
+    quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nno4b") };
+    like($TestAI::REQUESTS[-1]{data}, qr/"model":"a-vision"/, 'no Qwen3.5-4B listed: the first vision model in sorted order looks at it');
+}
+
 # 10. no model of the list sees pictures: the page is told, and no picture is sent
 {
     my $label = fresh();
