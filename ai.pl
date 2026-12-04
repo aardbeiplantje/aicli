@@ -541,7 +541,7 @@ written to the output name in the workspace; a file of that name already there i
 picture goes to the first free name (C<name-2.png>, ...). Arguments: the prompt, the output
 (default C<image_<seed>.png>), the size (WIDTHxHEIGHT, default 1024x1024), the steps (1 to 100;
 default the model's own), the seed (default 42) and the model (C<z-image-turbo>, the default:
-fast; C<qwen-image-2.1>: finer, RGBA, up to 2048x2048, 40 steps; C<flux2-klein-4b>: FLUX.2 klein 4B, four steps, 1024 x 1024; or another the service lists;
+fast; C<qwen-image-2.1>: finer, RGBA, up to 2048x2048, 40 steps; C<flux2-klein-4b>: FLUX.2 klein 4B, four steps, 1024 x 1024; C<flux2-klein-9b-nvfp4> and C<flux2-klein-9b>: FLUX.2 klein 9B (NVFP4, 4-bit, and BF16), four steps, 1024 x 1024; or another the service lists;
 the service checks each model's sizes and steps). For C<minimax-h3-image>, C<expand> (C<true>, C<false>
 or empty for the server's default) sets its prompt expansion, and C<fast> (C<true> runs the fast linears;
 empty or C<false> is the exact path, the default). The same model, prompt, size, steps and seed give the same image. An edit: the image argument names a picture of the workspace (PNG, JPEG,
