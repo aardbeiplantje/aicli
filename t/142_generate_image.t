@@ -97,19 +97,66 @@ ok(tools::available('generate_image'), "available: the image service is set");
         "the request names the model; its size and steps go to the service as they are");
 }
 
-# qwen-image-1: named in the request; with no steps the request has none, so the service's own default (20) is taken; with steps they go as given
+# qwen-image-1: a job of the service (POST /v1/images/jobs, the PNG asked for when it is done), its state asked until it is completed, then
+# its content. With no steps the job has none, so the service's default (20) is taken; with steps they go as given
 {
-    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q1.png', '1024x1024', '', '7', 'qwen-image-1']);
-    ok(!$err, "a picture of qwen-image-1") or diag($err);
-    like($res, qr/\Awrote q1\.png: 1024x1024, seed 7, \d+ bytes \(qwen-image-1\)/, "the result names the model");
-    is_deeply($J->decode($REQ[-1]{data}),
-        {model => 'qwen-image-1', prompt => 'a red cube', response_format => 'b64_json', size => '1024x1024', seed => 7},
-        "the request names the model; with no steps it has none, so the service's default is used");
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q1b.png', '1024x1024', '20', '7', 'qwen-image-1']);
-    ok(!$err, "a picture of qwen-image-1 with its steps") or diag($err);
-    is_deeply($J->decode($REQ[-1]{data}),
-        {model => 'qwen-image-1', prompt => 'a red cube', response_format => 'b64_json', size => '1024x1024', steps => 20, seed => 7},
-        "the steps go to the service as given");
+    my $saved = $REPLY;
+    my @states;
+    $REPLY = sub {
+        my ($r) = @_;
+        return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_1_7', status => 'queued'})}
+            if $r->{method} eq 'post';
+        return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+        my $s = @states > 1 ? shift @states : $states[0];
+        return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_1_7', %$s})};
+    };
+    {
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @states = ({status => 'queued'}, {status => 'in_progress', progress => {step => 3, steps => 20}}, {status => 'completed'});
+        @REQ = ();
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q1.png', '1024x1024', '', '7', 'qwen-image-1']);
+        ok(!$err, "a picture of qwen-image-1 (a job)") or diag($err);
+        like($res, qr/\Awrote q1\.png: 1024x1024, seed 7, \d+ bytes \(qwen-image-1\)/, "the result names the model");
+        is(slurp("$ws/q1.png"), $PNG, "the file is the job's PNG");
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is($post->{url}, 'http://img.test:8000/rocm/v1/images/jobs', "the job is started on the jobs path");
+        is_deeply($J->decode($post->{data}),
+            {model => 'qwen-image-1', prompt => 'a red cube', response_format => 'png', size => '1024x1024', seed => 7},
+            "the job names the model and asks for the PNG; with no steps it has none, so the service's default is used");
+        my @polls = grep { $_->{method} eq 'get' and $_->{url} !~ m{/content\z} } @REQ;
+        is(scalar @polls, 3, "its state is asked until it is completed");
+        is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/images/jobs/img_1_7/content', "then its content is fetched");
+    }
+    {
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @states = ({status => 'completed'});
+        @REQ = ();
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q1b.png', '1024x1024', '20', '7', 'qwen-image-1']);
+        ok(!$err, "a picture of qwen-image-1 with its steps") or diag($err);
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is_deeply($J->decode($post->{data}),
+            {model => 'qwen-image-1', prompt => 'a red cube', response_format => 'png', size => '1024x1024', steps => 20, seed => 7},
+            "the steps go to the service as given");
+    }
+    {  # refused as busy: the reason says so, and no file is written
+        $REPLY = sub { {code => 429, error => 'HTTP 429', headers => {}, body => $J->encode({error => {message => '4 image jobs are open'}})} };
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q2.png', '1024x1024', '', '7', 'qwen-image-1']);
+        like($err // '', qr/busy with other images: try again.*4 image jobs are open/, "a job refused as busy says so");
+        ok(!-e "$ws/q2.png", "no file for a job that was refused");
+    }
+    {  # a job that fails: its reason is the error, and no file is written
+        $REPLY = sub {
+            my ($r) = @_;
+            return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_1_8', status => 'queued'})}
+                if $r->{method} eq 'post';
+            return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_1_8', status => 'failed', error => 'the image failed'})};
+        };
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'q3.png', '1024x1024', '', '7', 'qwen-image-1']);
+        like($err // '', qr/failed: the image failed/, "a failed job is an error with its reason");
+        ok(!-e "$ws/q3.png", "no file for a failed job");
+    }
+    $REPLY = $saved;
 }
 
 # FLUX.2 klein 4B: named in the request; its size and steps go to the service as they are (the service checks them)

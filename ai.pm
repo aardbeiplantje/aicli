@@ -6379,6 +6379,11 @@ sub generate_image_3a7c {
     my $data = JSON::XS->new->utf8->canonical->encode(\%body);
     my $proxy = $::ORIG_ENV{AI_IMAGE_PROXY} // '';   # the service is near: no proxy, unless AI_IMAGE_PROXY says so
     $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
+    # qwen-image-1: a job of the service, followed until its PNG is there (see _qi1_job): its picture takes minutes, and a request that
+    # waits that long is cut off by the web server in front of the service
+    return _qi1_job(base => $base, data => JSON::XS->new->utf8->canonical->encode({%body, response_format => 'png'}), proxy => $proxy,
+                    name => $name, size => $body{size}, seed => $body{seed})
+        if $eff_model eq 'qwen-image-1' and !defined $picture;
     my $url = "$base/".(defined $picture ? 'v1/images/edits' : 'v1/images/generations');
     return _http(sub {
         my ($r) = @_;
@@ -6413,6 +6418,136 @@ sub generate_image_3a7c {
     }, url => $url, method => 'post', data => $data, proxy => $proxy,
        timeout => $::ORIG_ENV{AI_IMAGE_TIMEOUT} // 3600, max_size => 64_000_000, follow => 0,
        headers => ["Content-Type: application/json", "Accept: application/json", "User-Agent: aicli"]);
+}
+
+# qwen-image-1 (generate_image): a job of the image service, not a request that waits for the picture. POST /v1/images/jobs answers the
+# job's id; a timer asks its state every AI_IMAGE_POLL seconds (5 by default) until it is done, then its PNG (the content) is written to
+# the workspace. A picture takes about 17 minutes (20 steps, longer on a shared GPU). AI_IMAGE_TIMEOUT (3600 seconds by default) gives up
+# on it: the service is asked to stop it too. The job's step is the chat's job note, as a 3D model's stage is.
+sub _qi1_job {
+    my (%o) = @_;
+    my ($base, $data, $proxy, $name, $size, $seed) = @o{qw(base data proxy name size seed)};
+    my $every = $::ORIG_ENV{AI_IMAGE_POLL} // 5;
+    my $limit = $::ORIG_ENV{AI_IMAGE_TIMEOUT} // 3600;
+    my %common = (proxy => $proxy, follow => 0, connect_timeout => 10);
+    my @H = ("Accept: application/json", "User-Agent: aicli");
+    my ($jid, $stopped, $stop_watch);
+    # the start: its POST answers the id (or the error); a stop before that cancels the job the service just started
+    my $post = sub {
+        my ($done, $started) = @_;
+        loop::http(%common, url => "$base/v1/images/jobs", method => 'post', data => $data, timeout => 60, keep_on_abort => 1,
+            max_size => 1_000_000, headers => ["Content-Type: application/json", @H], on_done => sub {
+            my ($job, $err) = _qi1_reply($_[0], 'the image service refused the picture');
+            return $done->({error => $err}) if $err;
+            my $id = $job->{id} // '';
+            return $done->({error => "the image service gave no job id"}) unless $id =~ m/\A[\w.-]+\z/;
+            return $started->($id) unless utils::aborted() or $stopped;
+            loop::http(%common, url => "$base/v1/images/jobs/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
+                headers => [@H], on_done => sub {
+                my $note = ($_[0]{code} // 0) == 200 ? "the image job $id is cancelled in the service"
+                    : "the image job $id is not cancelled (HTTP ".($_[0]{code} // 0).")";
+                $done->({error => "interrupted ($note)"});
+            });
+        });
+    };
+    my $job_obj = bless({
+        start => sub {  # the start answers the id; then the watch follows the job until it is done (its outcome is the job's)
+            my ($done, $note) = @_;
+            $post->($done, sub {
+                ($jid) = @_;
+                $stop_watch = _watch_qi1(base => $base, id => $jid, common => \%common, every => $every, limit => $limit,
+                                         done => $done, note => $note);
+            });
+        },
+        finish => sub { _finish_qi1($_[0], $name, $size, $seed) },
+        remote => 1, # the service has the job: it is cancelled there when the chat ends (jobs::end_local)
+        cancel => sub { # the job is cancelled in the service: its watch ends; a start still waiting for the id cancels it when the id comes
+            $stopped = 1;
+            $stop_watch->() if $stop_watch;
+            return unless length($jid // '');
+            loop::http(%common, url => "$base/v1/images/jobs/$jid", method => 'delete', timeout => 30, keep_on_abort => 1,
+                headers => [@H], on_done => sub {});
+        },
+    }, 'tools::job');
+    return _wait_job($job_obj);
+}
+
+# the watch of a picture job (its id in the service): its state asked on a timer until it is done, then its content (the PNG) is
+# fetched. done gets the content's reply with the job's state, or the error. The job's cancel stops the watch at its next state.
+sub _watch_qi1 {
+    my (%o) = @_;
+    my ($base, $id, $common, $every, $limit, $done, $note) = @o{qw(base id common every limit done note)};
+    $note //= sub {};
+    my $t0 = Time::HiRes::time();
+    my ($poll, $wait, $stop);
+    my @H = ("Accept: application/json", "User-Agent: aicli");
+    my $end = sub {
+        undef $poll;
+        my $d = $done;
+        undef $done;
+        $d->(@_) if $d;
+    };
+    $wait = sub {
+        loop::timer($every, sub { # a stop of the turn is no reason to stop asking: the job goes on
+            return $end->({error => "cancelled"}) if $stop;
+            $poll->();
+        });
+    };
+    $poll = sub {
+        loop::http(%$common, url => "$base/v1/images/jobs/$id", method => 'get', timeout => 30, max_size => 1_000_000, keep_on_abort => 1,
+            headers => [@H], on_done => sub {
+            return $end->({error => "cancelled"}) if $stop;
+            my ($state, $err) = _qi1_reply($_[0], 'the state of the image job');
+            return $end->({error => $err}) if $err;
+            my $status = $state->{status} // '';
+            if ($status eq 'queued' or $status eq 'in_progress') {
+                if ($limit and Time::HiRes::time() - $t0 > $limit) { # the chat gives up on it: the service is asked to stop it too
+                    loop::http(%$common, url => "$base/v1/images/jobs/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
+                        headers => [@H], on_done => sub {});
+                    return $end->({error => "not done after $limit seconds (AI_IMAGE_TIMEOUT): cancelled in the service"});
+                }
+                my $p = ref($state->{progress}) eq 'HASH' ? $state->{progress} : {};
+                $note->(progress => $p->{steps} ? "step $p->{step} of $p->{steps}" : 'queued');
+                return $wait->();
+            }
+            return $end->({error => "failed: ".($state->{error} // 'no reason given')}) unless $status eq 'completed';
+            loop::http(%$common, url => "$base/v1/images/jobs/$id/content", method => 'get', timeout => 300, max_size => 64_000_000,
+                keep_on_abort => 1, headers => ["Accept: image/png", "User-Agent: aicli"], on_done => sub {
+                my ($r) = @_;
+                $end->({%$r, job => $state});
+            });
+        });
+    };
+    $wait->();
+    return sub { $stop = 1 };
+}
+
+# the PNG of a picture job, written to the workspace under the name the call gave (a taken name goes to the next free one)
+sub _finish_qi1 {
+    my ($r, $name, $size, $seed) = @_;
+    die "$r->{error}\n" if defined $r->{error};
+    my $png = $r->{body} // '';
+    die "the image service sent no PNG\n" unless (_image_type($png) // '') eq 'image/png';
+    my $to = free_name($name);
+    my $path = _path($to);
+    die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
+    _write_whole($path, $png, 'generate_image', $to);
+    return ai::to_bytes("wrote $to: $size, seed $seed, ".length($png)." bytes (qwen-image-1)\n");
+}
+
+# the reply of an image service request as JSON, or the reason it is not one (an HTTP error with its message; 429: the service's open jobs
+# are at their limit)
+sub _qi1_reply {
+    my ($r, $what) = @_;
+    my $code = $r->{code} // 0;
+    my $reply = eval {JSON::XS->new->utf8->decode($r->{body} // '')};
+    my $msg = ref($reply) eq 'HASH' && ref($reply->{error}) eq 'HASH' ? $reply->{error}{message} : undef;
+    return (undef, "the image service is busy with other images: try again when they are done".(length($msg // '') ? " ($msg)" : ''))
+        if $code == 429;
+    return (undef, "$what: ".($msg // $r->{error} // "HTTP $code"))
+        if (defined $r->{error} and !$r->{too_big}) or $code >= 400;
+    return (undef, "$what: the image service did not answer with JSON") unless ref($reply) eq 'HASH';
+    return ($reply, undef);
 }
 
 # speech: text to speech through the rocm-inference service (AI_SPEECH_URL): POST /v1/audio/speech, the WAV written to the

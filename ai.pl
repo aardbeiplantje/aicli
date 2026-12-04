@@ -1043,7 +1043,13 @@ it is set.
 =item B<AI_IMAGE_TIMEOUT>
 
 Seconds to wait for an image (default 3600: the service makes one image at a
-time).
+time). A qwen-image-1 picture is a job of the service, followed after this many
+seconds the service is asked to stop it.
+
+=item B<AI_IMAGE_POLL>
+
+Seconds between the state polls of a qwen-image-1 job (default 5); its PNG is
+written when the job is done.
 
 =item B<AI_IMAGE_PROXY>
 
