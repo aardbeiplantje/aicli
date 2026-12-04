@@ -36,7 +36,10 @@ sub reply_with_png {
     *loop::http = sub {
         my (%r) = @_;
         push @REQ, \%r;
-        $r{on_done}->($REPLY->(\%r));
+        my $res = $REPLY->(\%r);
+        # as loop::http does (utils.pm, _http_done): an answer that is not a 200 has an error too, a 202 included
+        $res->{error} //= ($res->{code} // 0) == 200 ? undef : "HTTP status $res->{code}";
+        $r{on_done}->($res);
         return;
     };
 }

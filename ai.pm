@@ -6544,8 +6544,9 @@ sub _qi1_reply {
     my $msg = ref($reply) eq 'HASH' && ref($reply->{error}) eq 'HASH' ? $reply->{error}{message} : undef;
     return (undef, "the image service is busy with other images: try again when they are done".(length($msg // '') ? " ($msg)" : ''))
         if $code == 429;
+    # loop::http sets {error} for any status but 200, a 202 (the job is accepted) too: so the code decides, a 2xx is an answer
     return (undef, "$what: ".($msg // $r->{error} // "HTTP $code"))
-        if (defined $r->{error} and !$r->{too_big}) or $code >= 400;
+        if $code < 200 or $code >= 300;
     return (undef, "$what: the image service did not answer with JSON") unless ref($reply) eq 'HASH';
     return ($reply, undef);
 }
