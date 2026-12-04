@@ -144,7 +144,8 @@ torch and the ROCm wheels). rtl-sdr and nrf are not images yet. Their run option
   "cancel"; the menu's layout at 360 and 1000 px). Not yet: a real `aicli.sh --root` run with the
   image, and the login path (nginx, auth, the account of a request) in a browser.
 - **Files on the page, what is left:** `replace` and `edit` do not offer their
-  file (only `write`, `convert`, `generate_image` and `speech` do); a sub-agent's
+  file (`write`, `convert`, `generate_image`, `generate_audio`, `speech`, `qr_encode` and
+  `generate_3d` do; `WRITES` in `ai.pm`); a sub-agent's
   files are not offered (its calls are not in the page's chat); the page shows a
   file's link and picture, not a list of the session's files.
 - **The image and speech services in a real setup:** the repo has no route for
@@ -152,9 +153,6 @@ torch and the ROCm wheels). rtl-sdr and nrf are not images yet. Their run option
   are whatever address the agent can reach. The comments that said nginx serves a
   `/rocm` prefix were wrong and are gone. Open: check a picture from the service
   on the page in the real setup.
-- **Not started:** uploads into `./uploads/` (`POST /upload`, a multipart
-  parser, `AI_UPLOAD_MAX`, names sanitized, pictures into the next message with
-  `AI_VISION=1`).
 - **Not started:** slash commands over `POST /command` (refused with 400 now).
 - **The sync/flow issue** the user saw in the page: not investigated yet.
 - **Thinking not shown in the page** for the user's model: the server emits
@@ -165,8 +163,9 @@ torch and the ROCm wheels). rtl-sdr and nrf are not images yet. Their run option
   warnings, the TLS trust prompt for a self-signed certificate, and the desktop browser cookie with
   `SameSite=Lax` (the QR code and the page on a phone work, checked). Checked in headless Firefox
   (Playwright): the history with its revert buttons (only the last answer's enabled; a click on it
-  shows "sure?" and a second click reverts it), the session and project menu, the dark theme's
-  fields, the menu's layout and the session select.
+  shows "sure?" and a second click reverts it; one confirmed while the answer runs is done when it
+  is over, `revert-wake.js`; a picture the model looked at is not a question, `revert-picture.js`),
+  the session and project menu, the dark theme's fields, the menu's layout and the session select.
 - **TLS:** tested with a generated certificate and `openssl s_client`. Not
   yet: a certificate from a real CA, the key read after the privilege drop.
 
