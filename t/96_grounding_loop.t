@@ -46,7 +46,7 @@ sub text_reply {
 
     ($r, $e) = ai::execute_tool('devel', 'DEVEL_9c3e', ['perl', '^Carp$']);
     ok(!$e, "devel perl: runs") or diag($e);
-    like($r, qr/matching '\^Carp\$': 1 lines/, "devel perl: the filter is for the names, and it is said");
+    like($r, qr/matching '\^Carp\$': 1 module \(perl v/, "devel perl: the filter is for the names, and it is said (the version line is no module)");
     like($r, qr/^Carp \S+$/m, "devel perl: a module with its version");
     unlike($r, qr/^Carp::Heavy/m, "devel perl: the filter leaves the others out");
     ok(exists $tools::DEVEL_CACHE{perl}, "devel perl: the list is kept for the rest of the process");
@@ -82,7 +82,38 @@ SKIP: {
     TestAI::setup(AI_TOOL_CALLS => 'native');
     my ($r, $e) = ai::execute_tool('devel', 'DEVEL_9c3e', ['python', '']);
     ok(!$e, "devel python: runs") or diag($e);
-    like($r, qr/^python 3\./m, "devel python: the version");
+    like($r, qr/^devel python: \d+ packages \(python 3\./m, "devel python: the version, and the packages counted without it");
+}
+
+# the counts: the interpreter's line is no entry, a program that is not there is shown but not counted, and
+# the count says what the entries are (the lists from the image's build directory, read as they are)
+{
+    my $dir = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    ai::spew("$dir/python", "python 3.12.0\nfoo 1.0\nbar 2.0\n");
+    ai::spew("$dir/lua", "");
+    TestAI::setup(AI_TOOL_CALLS => 'native', AI_DEVEL_CACHE => $dir);
+    delete $tools::DEVEL_CACHE{$_} for qw(python lua);
+    my ($r, $e) = ai::execute_tool('devel', 'DEVEL_9c3e', ['python', '']);
+    like($r // '', qr/^devel python \(built with the image\): 2 packages \(python 3\.12\.0\)$/m, "devel counts: two packages, the version is no package");
+    like($r // '', qr/^foo 1\.0$/m, "devel counts: the packages are listed");
+    ($r, $e) = ai::execute_tool('devel', 'DEVEL_9c3e', ['lua', '']);
+    like($r // '', qr/^devel lua \(built with the image\): 0 rocks \(none found\)$/m, "devel counts: no rock is said so, not an empty list");
+}
+
+# bash: the programs on the PATH are counted, the others are said to be missing and are not counted
+{
+    my $dir = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    mkdir("$dir/bin") or die "bin: $!";
+    for my $prog (qw(git make)) {
+        ai::spew("$dir/bin/$prog", "#!/bin/sh\n");
+        chmod 0755, "$dir/bin/$prog";
+    }
+    TestAI::setup(AI_TOOL_CALLS => 'native');
+    local $::ORIG_ENV{PATH} = "$dir/bin"; # the child's PATH is the chat's (tool_env)
+    delete $tools::DEVEL_CACHE{bash};
+    my ($r, $e) = ai::execute_tool('devel', 'DEVEL_9c3e', ['bash', '']);
+    like($r // '', qr/^devel bash: 2 programs$/m, "devel bash: the programs found are counted");
+    like($r // '', qr/^lua: not on the PATH$/m, "devel bash: a missing one is said so");
 }
 
 # a profile whose program is not there says so, and is not an error of the loop

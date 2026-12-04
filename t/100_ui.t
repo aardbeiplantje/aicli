@@ -21,6 +21,7 @@ use ai;
 use ui;
 use TestAI;
 use FakeLLM;
+use SSE;
 
 my $ROOT = "$FindBin::Bin/..";
 my $TOKEN = '0123456789abcdef0123456789abcdef';
@@ -678,10 +679,9 @@ ok(1, "the chat child is stopped");
                 die "closed\n" unless $n;
                 $buf2 .= $chunk;
                 $buf2 =~ s/\A.*?\r\n\r\n//s if $buf2 =~ m/\r\n\r\n/ and $buf2 =~ m/\AHTTP/; # the header, once
-                $buf2 =~ s/\A:[^\n]*\n\n//s; # keep-alive comments
-                while($buf2 =~ s/\A(event: (\w+)\ndata: (.*?)\n\n)//s){
-                    my ($type, $data) = ($2, $3);
-                    $found = 1 if $type eq 'turn' and $::JSON->decode($data)->{state} eq $state;
+                # the events and the keep-alive comments, in the order they came (t/lib/SSE.pm)
+                for my $e (SSE::take(\$buf2)){
+                    $found = 1 if $e->[0] eq 'turn' and $::JSON->decode($e->[1])->{state} eq $state;
                 }
             }
             1;

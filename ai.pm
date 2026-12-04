@@ -7322,17 +7322,21 @@ sub convert_5d1a {
 # to look at instead of guessing. A probe runs in a forked child (through _run),
 # and the list it gives is kept for the rest of the process.
 our %DEVEL_CACHE;
+# header: the first line of the list is the interpreter's version, not an entry (not counted);
+# unit: what the entries are, singular and plural; absent: the lines that say a program is missing
+# (shown, not counted)
 our %DEVEL_PROFILE = (
-    perl   => {code => \&_devel_perl},
+    perl   => {code => \&_devel_perl, header => 1, unit => ['module', 'modules']},
     python => {exec => ['python3', '-c', join("\n",
         'import sys, importlib.metadata as m',
         'print("python", sys.version.split()[0])',
         'for d in sorted(m.distributions(), key=lambda d: (d.metadata["Name"] or "").lower()):',
-        '    print(d.metadata["Name"] or "?", d.version)')]},
-    lua    => {exec => ['luarocks', 'list', '--porcelain']},
-    c      => {code => \&_devel_c},
-    'c++'  => {code => \&_devel_c},
-    bash   => {code => \&_devel_bash, live => 1},
+        '    print(d.metadata["Name"] or "?", d.version)')],
+        header => 1, unit => ['package', 'packages']},
+    lua    => {exec => ['luarocks', 'list', '--porcelain'], unit => ['rock', 'rocks']},
+    c      => {code => \&_devel_c, unit => ['compiler or library', 'compilers and libraries']},
+    'c++'  => {code => \&_devel_c, unit => ['compiler or library', 'compilers and libraries']},
+    bash   => {code => \&_devel_bash, live => 1, unit => ['program', 'programs'], absent => qr/: not on the PATH\z/},
 );
 
 # the version a module file declares, read from its first lines: nothing is loaded
@@ -7591,11 +7595,16 @@ sub devel_9c3e {
     my $format = sub {
         my ($raw, $note) = @_;
         my @lines = grep {length} split m/\n/, $raw // '';
+        my $head = $profile->{header} && @lines ? shift @lines : undef; # the interpreter's version: not an entry
         @lines = grep {my ($name) = split ' ', $_; $name =~ $rx} @lines if $rx; # the filter is for the names
-        my $total = @lines;
-        splice(@lines, 40) if $total > 40;
-        return join("\n", "devel $lang".($rx ? " matching '$filter'" : "").($note // '').": $total lines",
-            @lines, ($total > 40 ? ("... ".($total - 40)." more, give a narrower filter") : ()))."\n";
+        my $absent = $profile->{absent};
+        my $total = grep {!($absent and $_ =~ $absent)} @lines; # the entries (a missing program is shown, not counted)
+        my ($one, $many) = @{$profile->{unit} // ['line', 'lines']};
+        my $count = "$total ".($total == 1 ? $one : $many).($total ? '' : ' (none found)');
+        my $shown = @lines;
+        splice(@lines, 40) if $shown > 40;
+        return join("\n", "devel $lang".($rx ? " matching '$filter'" : "").($note // '').": $count".($head ? " ($head)" : ""),
+            @lines, ($shown > 40 ? ("... ".($shown - 40)." more, give a narrower filter") : ()))."\n";
     };
     return $format->($DEVEL_CACHE{$lang}) if defined $DEVEL_CACHE{$lang};
     if(defined(my $built = _devel_built($lang, $profile))){

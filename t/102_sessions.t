@@ -10,6 +10,7 @@ use IO::Socket::INET ();
 use POSIX ();
 use File::Temp ();
 use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
+use SSE;
 no warnings 'once';
 
 $::DEBUG = 0;
@@ -60,9 +61,9 @@ sub pump {
             die "closed\n" unless $n;
             $buf .= $chunk;
             if (!$hdr and $buf =~ s/\A.*?\r\n\r\n//s) { $hdr = 1 }
-            $buf =~ s/\A:[^\n]*\n\n//s while $buf =~ m/\A:/;
-            while ($buf =~ s/\A(event: (\w+)\ndata: (.*?)\n\n)//s) {
-                push @events, [$2, $::JSON->decode($3)];
+            # the events and the keep-alive comments, in the order they came (t/lib/SSE.pm)
+            for my $e (SSE::take(\$buf)) {
+                push @events, [$e->[0], $::JSON->decode($e->[1])];
             }
         }
         1;
