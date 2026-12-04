@@ -55,16 +55,17 @@ sub capture(&) {
     open(my $olderr, '>&', \*STDERR) or die $!;
     open(STDOUT, '>', $fn) or die $!;
     open(STDERR, '>&', \*STDOUT) or die $!;
+    # the file goes at once: it is read back through this handle, so a test that is killed leaves no capture file behind
+    open(my $fh, '<', $fn) or die $!;
+    unlink $fn or die $!;
     STDOUT->autoflush(1); STDERR->autoflush(1);
     my $ok = eval {$code->(); 1};
     my $err = $@;
     open(STDOUT, '>&', $oldout) or die $!;
     open(STDERR, '>&', $olderr) or die $!;
     die $err unless $ok;
-    open(my $fh, '<', $fn) or die $!;
     local $/;
     my $out = <$fh>;
-    unlink $fn;
     return $out // '';
 }
 
