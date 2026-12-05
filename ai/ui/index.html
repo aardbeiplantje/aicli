@@ -24,7 +24,7 @@
   #menu { display: none; position: absolute; top: 100%; right: 0; left: 0; z-index: 3; background: var(--bg);
           border-bottom: 1px solid var(--line); padding: 12px 16px; flex-direction: column; gap: 10px; box-shadow: 0 6px 16px rgba(0,0,0,.15); }
   #menu.open { display: flex; }
-  #qrnew, #qrclose { align-self: flex-start; font: inherit; font-size: 14px; padding: 4px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  #qrnew, #qrcopy, #qrclose { align-self: flex-start; font: inherit; font-size: 14px; padding: 4px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
   #qrbox { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
   #qrbox[hidden] { display: none; }
   #qrimg { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 6px; }
@@ -291,7 +291,8 @@
       <button id="qrnew" type="button">log in on another device</button>
       <div id="qrbox" hidden>
         <img id="qrimg" alt="QR code: scan it with the phone">
-        <div id="qrnote"></div>
+        <div id="qrnote" role="status"></div>
+        <button id="qrcopy" type="button" hidden>copy link</button>
         <button id="qrclose" type="button">close</button>
       </div>
     </div>
@@ -1753,19 +1754,54 @@
   abort.addEventListener("click", function () {
     fetch("/abort", { method: "POST" });
   });
-  // a login on another device: a QR code (the server makes it for this session, two minutes, once)
+  // a login on another device: a QR code of a ticket (the server makes it for this session, two minutes, once). The same link is
+  // copied, never shown: pasted into the other device's browser, it logs in the same way. Errors are shown in this box, where the
+  // menu is open (the chat log is under the menu on a phone).
   var qrbox = document.getElementById("qrbox"), qrimg = document.getElementById("qrimg"), qrnote = document.getElementById("qrnote");
-  function qrClose() { qrbox.hidden = true; qrimg.removeAttribute("src"); }
+  var qrcopy = document.getElementById("qrcopy"), qrnew = document.getElementById("qrnew"), qrurl = "", qrttl = 0;
+  function qrShow(text) { qrnote.textContent = text; }
+  function qrClose() { qrbox.hidden = true; qrimg.removeAttribute("src"); qrnote.textContent = ""; qrcopy.hidden = true; qrurl = ""; }
+  // a text to the clipboard: the clipboard API, else a hidden field and the copy command
+  function copyText(s) {
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = s; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.top = "0"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, s.length);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok ? Promise.resolve() : Promise.reject(new Error("copy refused"));
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) { return navigator.clipboard.writeText(s).catch(fallback); }
+    return fallback();
+  }
   document.getElementById("qrclose").addEventListener("click", qrClose);
-  document.getElementById("qrnew").addEventListener("click", function () {
+  qrcopy.addEventListener("click", function () {
+    copyText(qrurl).then(function () {
+      qrShow("link copied: paste it into the other device's browser within " + qrttl + " seconds, then confirm there");
+    }, function () {
+      qrShow("the link could not be copied here: scan the code with the phone instead");
+    });
+  });
+  qrnew.addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    qrimg.removeAttribute("src"); qrcopy.hidden = true; qrurl = "";
+    qrShow("making the code...");
+    qrbox.hidden = false;
+    qrbox.scrollIntoView({ block: "nearest" });
     fetch("/auth/qr/new", { method: "POST", credentials: "same-origin" }).then(function (r) {
-      if (!r.ok) { return r.text().then(function (t) { add("error", t.trim() || "no code"); }); }
+      if (!r.ok) { return r.text().then(function (t) { qrShow(t.trim() || ("no code (" + r.status + ")")); }); }
       return r.json().then(function (d) {
         qrimg.src = "data:image/svg+xml;base64," + btoa(d.svg);
-        qrnote.textContent = "scan it with the phone within " + d.ttl + " seconds, then confirm there";
-        qrbox.hidden = false;
+        qrttl = d.ttl; qrurl = d.url || "";
+        qrShow("scan it with the phone within " + d.ttl + " seconds, then confirm there");
+        qrcopy.hidden = !qrurl;
       });
-    }).catch(function () { add("error", "the chat does not answer"); });
+    }).catch(function () { qrShow("the chat does not answer"); }).then(function () {
+      btn.disabled = false;
+      qrbox.scrollIntoView({ block: "nearest" });
+    });
   });
   // the current session gets another name (letters, digits, . _ -); the page follows the server's events
   // rename: the new name is in the box of the session row (no dialog), then rename

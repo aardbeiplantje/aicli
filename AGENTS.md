@@ -364,7 +364,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   `user passwd` revoke the user's sessions. The revocation list is `revoked.json` in the volume.
   Another device: `POST /auth/qr/new` (a live session) makes a ticket, 256 bits, 120 s, once, at most
   3 open per user (kept as hashes, in memory); the menu shows it as a QR code (qrencode, SVG) of
-  `.../login.html#qr=TICKET` (a fragment: not sent to a server, not in a log). The phone
+  `.../login.html#qr=TICKET` (a fragment: not sent to a server, not in a log); the answer is `svg`, `url` (the
+  link itself) and `ttl`, and the menu's `copy link` copies the link (it is not shown). Without a code (no qrencode)
+  it is a 500 and no ticket is kept. Errors show in the menu's QR box, not in the chat. The phone
   `POST /auth/qr/peek` (the user, nothing used), then `POST /auth/qr/redeem` after the user's
   confirmation: a new session of its own.
   nginx serves the login page (`ai/ui/login.html`, public, with `ai/ui/theme.css`, mounted read-only

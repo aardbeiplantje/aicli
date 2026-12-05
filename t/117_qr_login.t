@@ -59,6 +59,18 @@ is($r->[0], 200, "a ticket for a live session: 200");
 my $answer = $JSON->decode($r->[2]);
 like($answer->{svg}, qr/<svg/, "with the QR code");
 is($answer->{ttl}, $QR_TTL, "and its time");
+like($answer->{url}, qr{\Ahttps://ai\.example\.test/login\.html#qr=[A-Za-z0-9_-]+\z}, "and its link (the page the code opens)");
+my ($link_ticket) = $answer->{url} =~ m/#qr=(.+)\z/;
+ok(defined qr_peek($link_ticket // '', $now), "the link's ticket is a live one");
+
+# no QR code (qrencode not found): 500, and the ticket made for it is not left open
+{
+    my $other = jwt_create($rsa, 'someone', ['aicli-user'], 3600, $now);
+    local $ENV{PATH} = '/nonexistent';
+    my $none = handle($rsa, req_with_cookie($other, 'POST', '/auth/qr/new'), $now);
+    is($none->[0], 500, "no QR code: 500");
+    is(scalar(grep { $QR{$_}{sub} eq 'someone' } keys %QR), 0, "and the ticket made for it is not kept");
+}
 my $body = $JSON->encode({ ticket => $t1 });
 is(handle($rsa, req_with_cookie(undef, 'POST', '/auth/qr/peek', $body), $now)->[0], 401, "peek of a used ticket: 401");
 

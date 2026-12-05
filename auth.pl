@@ -700,11 +700,12 @@ sub handle {
         my $proto = ($req->{headers}{'x-forwarded-proto'} // '') eq 'http' ? 'http' : 'https';
         my $t = qr_issue($c->{sub}, $now)
             or return _response(429, 'too many open tickets: use one of them, or wait');
-        my $svg = qr_svg("$proto://$host/login.html#qr=$t")
-            or return _response(500, 'no QR code (qrencode)');
+        my $url = "$proto://$host/login.html#qr=$t";
+        my $svg = qr_svg($url)
+            or do { delete $QR{_ticket_key($t)}; return _response(500, 'no QR code (qrencode)') }; # no code: no ticket left open
         print STDERR "auth: qr ticket for $c->{sub} (valid $QR_TTL s)\n";
         return _response(200, '', headers => [['Content-Type', 'application/json']],
-            body => $JSON->encode({ svg => $svg, ttl => $QR_TTL })."\n");
+            body => $JSON->encode({ svg => $svg, url => $url, ttl => $QR_TTL })."\n");
     }
     if ($path eq '/auth/qr/peek' and $m eq 'POST') {
         my $t = _ticket_body($req) or return _response(400, 'a ticket is wanted');
