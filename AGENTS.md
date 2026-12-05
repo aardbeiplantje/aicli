@@ -156,6 +156,12 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   lists it as the vision model; `generate_image` offers qwen-image-1, a job of the image service
   (`t/142`). `watch-file.sh` runs a command when a file appears and logs it (`t/174`); the host's
   auto deploy runs on it (see its entry in Layout).
+- December 2026, the 3D job's watch (`generate_3d`, `t/156`): a start that gets no answer (a timeout, or a 502 to
+  504 of the web server in front of the service) is an error that says the job may be running in the service with no
+  job id here, not a refusal. A state that gets no answer (0, 502 to 504) is asked again with a progress note, so the job
+  goes on in the service; only the limit (`AI_3D_TIMEOUT`) ends such a watch, and a busy service (429) still does. A
+  limit's cancel says whether the service took the DELETE. The user's check on 2026-12-05 says a 3D job works now. The
+  start with no answer is open (the service's side; PLAN.md, "Open: 3D models").
 - What is open is in PLAN.md. What is built is in README.md and in this
   "Status", not in PLAN.md.
 
