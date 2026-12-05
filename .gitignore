@@ -2,6 +2,7 @@
 *.wav
 build-watch.log
 .build-trigger
+.setup-trigger
 agent.env
 .agent.env
 .env
