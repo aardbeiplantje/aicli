@@ -6663,6 +6663,13 @@ sub _model3d_reply {
     return ($reply, undef);
 }
 
+# the answer of a job's DELETE (a cancel in the service): true when the service took it (2xx)
+sub _cancelled_3d {
+    my ($r) = @_;
+    my $code = $r->{code} // 0;
+    return $code >= 200 && $code < 300;
+}
+
 # the error of a start refused as too large (HTTP 413): the service, or the web server in front of it (nginx's
 # client_max_body_size, 8 MB in the rocm-inference image), takes less than the request; base64 makes it a third bigger
 # than the picture. AI_3D_MAX only stops a picture before it is sent, the server's limit is the one that counts
@@ -6748,6 +6755,12 @@ sub generate_3d_4c9a {
             max_size => 1_000_000, headers => ["Content-Type: application/json", "Accept: application/json", "User-Agent: aicli"],
             on_done => sub {
             return $done->({error => _model3d_too_large($input, length $picture, length $data)}) if ($_[0]{code} // 0) == 413;
+            # no answer at all (a timeout, or the web server in front gave up: 502 to 504): the service may have started the job, and
+            # there is no id to watch or cancel it by. Said as that: it is not a refusal
+            my $code = $_[0]{code} // 0;
+            return $done->({error => "the 3D service did not answer the start (".($_[0]{error} // "HTTP status $code")."): the job may be"
+                ." running there, with no job id here, so it is neither watched nor cancelled: look for it in the 3D service"})
+                if $code == 0 or $code == 502 or $code == 503 or $code == 504;
             my ($job, $err) = _model3d_reply($_[0], 'the 3D service refused the picture');
             return $done->({error => $err}) if $err;
             my $id = $job->{id} // '';
@@ -6755,7 +6768,7 @@ sub generate_3d_4c9a {
             return $started->($id) unless utils::aborted() or $stopped;
             loop::http(%common, url => "$base/v1/3d/generations/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
                 headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
-                my $note = ($_[0]{code} // 0) == 200 ? "the 3D job $id is cancelled in the service"
+                my $note = _cancelled_3d($_[0]) ? "the 3D job $id is cancelled in the service"
                     : "the 3D job $id is not cancelled (HTTP ".($_[0]{code} // 0).": ".($_[0]{error} // 'no answer').")";
                 $done->({error => "interrupted ($note)"});
             });
@@ -6789,13 +6802,15 @@ sub generate_3d_4c9a {
 # job's state, or the error). Nothing waits for it: it goes on while the event loop runs. A stop of the chat's turn does not stop it:
 # its requests are kept (keep_on_abort; its timer asks on after a stop as well). note: the job's record gets its progress (note =>
 # text) while it runs.
+# A state that gets no answer (a timeout, 502 to 504) is asked again, with a progress note: the job goes on in the service. Only the
+# job's limit (AI_3D_TIMEOUT) ends a watch that gets no answers, and a busy service (429) or a failed state ends it as before.
 # Returns the stop of the watch: its next state ends it (the job's cancel asks the service to cancel the job itself).
 sub _watch_3d {
     my (%o) = @_;
     my ($base, $id, $common, $every, $limit, $ext, $name, $done, $note) = @o{qw(base id common every limit ext name done note)};
     $note //= sub {};
     my $t0 = Time::HiRes::time();
-    my ($poll, $wait, $resumed, $stop);
+    my ($poll, $wait, $resumed, $stop, $over);
     my $end = sub {
         undef $poll;
         delete $WATCH3D{$id};
@@ -6809,19 +6824,37 @@ sub _watch_3d {
             $poll->();
         });
     };
+    # The job's own limit (AI_3D_TIMEOUT) is the only time bound of the watch: past it the chat gives up on the job, and the service is
+    # asked to stop it too. The end says whether it did: a job the service still runs is one nobody collects. True when it gave up
+    # (the end comes from the DELETE's answer)
+    $over = sub {
+        return 0 unless $limit and Time::HiRes::time() - $t0 > $limit;
+        loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
+            headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
+            return $end->({error => "not done after $limit seconds (AI_3D_TIMEOUT): cancelled in the service"})
+                if _cancelled_3d($_[0]);
+            $end->({error => "not done after $limit seconds (AI_3D_TIMEOUT): the service did not cancel it ("
+                .($_[0]{error} // "HTTP status ".($_[0]{code} // 0))."): the job may still run there"});
+        });
+        return 1;
+    };
     $poll = sub {
-        loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'get', timeout => 30, max_size => 1_000_000, keep_on_abort => 1,
+        # a state answer may be slow while the service works: the poll waits up to 120 s (on the event loop, so nothing waits)
+        loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'get', timeout => 120, max_size => 1_000_000, keep_on_abort => 1,
             headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {
             return $end->({error => "cancelled"}) if $stop;
+            # no answer (a timeout, or the web server in front gave up): the job goes on in the service, so the state is asked again
+            my $code = $_[0]{code} // 0;
+            if (!$_[0]{too_big} and ($code == 0 or $code == 502 or $code == 503 or $code == 504)) {
+                $note->(progress => 'the service did not answer: asking again');
+                return if $over->();
+                return $wait->();
+            }
             my ($state, $err) = _model3d_reply($_[0], 'the state of the 3D job');
             return $end->({error => $err}) if $err;
             my $status = $state->{status} // '';
             if ($status eq 'in_progress') {
-                if ($limit and Time::HiRes::time() - $t0 > $limit) { # the chat gives up on it: the service is asked to stop it too
-                    loop::http(%$common, url => "$base/v1/3d/generations/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
-                        headers => ["Accept: application/json", "User-Agent: aicli"], on_done => sub {});
-                    return $end->({error => "not done after $limit seconds (AI_3D_TIMEOUT): cancelled in the service"});
-                }
+                return if $over->();
                 $note->(progress => _progress_3d($state->{progress}));
                 return $wait->();
             }

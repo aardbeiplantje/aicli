@@ -566,7 +566,9 @@ seed (0), the faces of the mesh (700000), the texture size (4096), the format, t
 meanwhile. The job's state is asked every B<AI_3D_POLL> seconds on a timer of the event loop, and the
 model is written to the workspace when the job is done; the job's stage and step are in its state (the C<job> tool). A stop
 (ctrl-C) during the start cancels the job; a stop after it does not stop the job, and the end of the chat cancels a running
-one in the service. Only with B<AI_3D_URL> set, and by B<AI_3D>.
+one in the service. A state that gets no answer (a timeout) is asked again: only the limit B<AI_3D_TIMEOUT> ends a watch like that. A start
+that gets no answer (a timeout) is an error: the job may be running in the service, and there is
+no job id here to cancel it by. Only with B<AI_3D_URL> set, and by B<AI_3D>.
 
 =item B<job>
 

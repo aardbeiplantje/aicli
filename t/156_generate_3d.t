@@ -3,7 +3,8 @@
 # STL. The job is started (POST: the picture in base64 and the options) and the tool answers its job id at once; the job goes on in
 # the service, and a watch on the event loop asks its state on a timer until it is done, downloads the model and writes it to the
 # workspace whole (the undo journal first; a failure leaves nothing). The job tool shows the job's progress. The arguments are checked
-# before anything is asked; the service's refusals and failures; a job over AI_3D_TIMEOUT; a sub-agent's call (a job of the loop); a
+# before anything is asked; the service's refusals and failures; a start with no answer (a timeout: the job may be running, with no id);
+# a job over AI_3D_TIMEOUT, and a cancel the service refuses; a sub-agent's call (a job of the loop); a
 # stop during the start cancels the job, a stop after it does not; the end of the chat cancels a running job in the service.
 use strict; use warnings;
 
@@ -293,6 +294,87 @@ ok(!tools::available('generate_3d_status'), "no status tool: the job tool shows 
         "a job over AI_3D_TIMEOUT: the job says so");
     ok((grep { ($_->{method} // '') eq 'delete' } @REQ), "  and the service is asked to cancel it");
     ok(!-e "$ws/slow.glb", "  and writes nothing");
+}
+
+# the same, when the service does not cancel it: the error says so (the job may still run there), not "cancelled"
+{
+    reset_service(); @REQ = ();
+    $SVC{done} = {status => 'in_progress'};
+    $SVC{delete} = sub { {code => 404, error => 'HTTP status 404', body => '{"error":{"message":"no 3D generation"}}'} };
+    local $::ORIG_ENV{AI_3D_TIMEOUT} = 0.05;
+    local $::ORIG_ENV{AI_3D_POLL} = 0.02;
+    my ($res, $err) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'stuck.glb']);
+    like($err // '', qr/not done after 0\.05 seconds \(AI_3D_TIMEOUT\): the service did not cancel it \(HTTP status 404\): the job may still run there/,
+        "a job over AI_3D_TIMEOUT that the service does not cancel: the job says so");
+    unlike($err // '', qr/cancelled in the service/, "  and does not say it is cancelled");
+    ok(!-e "$ws/stuck.glb", "  and writes nothing");
+}
+
+# a start that gets no answer (a timeout, or the web server in front gave up): the service may have started the job, but there is
+# no id to watch or cancel it by. The error says that; it is not called a refusal, and nothing else is asked
+{
+    for my $no ([0, 'Operation timed out after 600001 milliseconds with 0 bytes received'], [504, 'HTTP status 504']) {
+        my ($code, $why) = @$no;
+        reset_service(); @REQ = ();
+        $SVC{start} = sub { {code => $code, error => $why, body => '<html><head><title>504 Gateway Time-out</title></head></html>'} };
+        my ($res, $err) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'late.glb']);
+        like($err // '', qr/the 3D service did not answer the start \(\Q$why\E\): the job may be running there, with no job id here, so it is neither watched nor cancelled/,
+            "no answer to the start ($why): the job may be running in the service");
+        unlike($err // '', qr/refused/, "  and it is not called a refusal");
+        ok(!(grep { ($_->{method} // '') ne 'post' } @REQ), "  and nothing else is asked: there is no id to watch or cancel");
+        ok(!-e "$ws/late.glb", "  and no file is written");
+    }
+}
+
+# a state that gets no answer (a timeout, or the web server in front gives up: 0, 502 to 504) is asked again: the job goes on in the
+# service, and the progress says so. The watch writes the model when a state comes back
+{
+    reset_service(); @REQ = ();
+    my $lost = sub { {code => 0, error => 'Timeout was reached', body => ''} };
+    $SVC{polls} = [$lost,
+        sub { {code => 502, error => 'HTTP status 502', body => '<html>502 Bad Gateway</html>'} },
+        {status => 'in_progress', progress => {stage => 'shape', step => 5, steps => 12}},
+        $lost];
+    $SVC{done} = {status => 'completed', seconds => 201.3, options => {resolution => 512}};
+    my ($final, @said);
+    tools::_watch_3d(base => 'http://3d.test:8000/rocm', id => '3d_000000000000000000000000000000ff',
+        common => {proxy => '', follow => 0, connect_timeout => 10}, every => 0, limit => 3600, ext => 'glb', name => "$ws/missed.glb",
+        note => sub { push @said, [@_] }, done => sub { $final = shift });
+    settle();
+    ok($final && !$final->{error}, "the job is done after the answers it missed (a timeout, a 502, a timeout)")
+        or diag($final ? $final->{error} // 'no error' : 'the watch did not end');
+    is($final->{body} // '', $GLB, "  and the model the service sent is the one the watch has");
+    my @missed = grep { ($_->[1] // '') =~ m/did not answer/ } @said;
+    is(scalar(@missed), 3, "each missed answer is a progress note");
+    like($missed[0][1] // '', qr/the service did not answer: asking again/, "  and the note says the service did not answer, asking again");
+    my @polls = grep { ($_->{method} // '') eq 'get' and $_->{url} !~ m{/content\z} } @REQ;
+    is(scalar(@polls), 5, "five state requests: the missed ones were asked again");
+    is(scalar(grep { $_->{timeout} == 120 } @polls), 5, "  each with the longer timeout (120 s)");
+}
+
+# answers that never come: only the job's limit ends the watch (AI_3D_TIMEOUT); it cancels the job in the service and says so
+{
+    reset_service(); @REQ = ();
+    $SVC{polls} = [];
+    $SVC{done} = sub { {code => 0, error => 'Timeout was reached', body => ''} };
+    local $::ORIG_ENV{AI_3D_TIMEOUT} = 0.05;
+    local $::ORIG_ENV{AI_3D_POLL} = 0.01;
+    my ($res, $err) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'lost.glb']);
+    like($err // '', qr/not done after 0\.05 seconds \(AI_3D_TIMEOUT\): cancelled in the service/,
+        "no answer to any state: the job's limit ends the watch, and the job is cancelled in the service");
+    ok((grep { ($_->{method} // '') eq 'delete' } @REQ), "  and the cancel is asked");
+    ok(scalar(grep { ($_->{method} // '') eq 'get' } @REQ) > 1, "  and the states were asked again until then");
+    ok(!-e "$ws/lost.glb", "  and nothing is written");
+}
+
+# a busy service (429) in a state still ends the watch, with its reason
+{
+    reset_service(); @REQ = ();
+    $SVC{polls} = [sub { {code => 429, error => 'HTTP status 429', body => '{"error":{"message":"a 3D generation is running"}}'} }];
+    my ($res, $err) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'busy.glb']);
+    like($err // '', qr/the 3D service is busy with another model: try again when it is done \(a 3D generation is running\)/,
+        "a busy service (429) in a state ends the watch, with its reason");
+    ok(!-e "$ws/busy.glb", "  and nothing is written");
 }
 
 # the progress of a job is in the job tool: the stage and step the service gives while it runs
