@@ -23,6 +23,9 @@
   #menu-btn svg { width: 20px; height: 20px; fill: currentColor; display: block; }
   #menu { display: none; position: absolute; top: 100%; right: 0; left: 0; z-index: 3; background: var(--bg);
           border-bottom: 1px solid var(--line); padding: 12px 16px; flex-direction: column; gap: 10px; box-shadow: 0 6px 16px rgba(0,0,0,.15); }
+  /* the menu is as high as the screen and scrolls itself: on a phone its last lines (the login on another
+     device, its QR code) are below the screen otherwise, and the page does not scroll that far */
+  #menu { max-height: calc(100vh - 72px); max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain; }
   #menu.open { display: flex; }
   #qrnew, #qrcopy, #qrclose { align-self: flex-start; font: inherit; font-size: 14px; padding: 4px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
   #qrbox { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
@@ -741,6 +744,17 @@
     }).catch(function (err) { add("error", String(err)); });
   });
 
+  // a project is shown by its name, not as account/project: the account is an ID the user does not need
+  // to see. Two projects of one name in different accounts (the local operator sees all) are shown in
+  // full, so they can be told apart. projNames: the full names of the last lists (the sessions event).
+  var projNames = [];
+  function projLabel(name) {
+    if (!name) { return "(root)"; }
+    var short = name.slice(name.indexOf("/") + 1);
+    var clash = projNames.some(function (o) { return o && o !== name && o.slice(o.indexOf("/") + 1) === short; });
+    return clash ? name : short;
+  }
+
   // the sessions to switch to, the new one first. A choice goes to the chat's
   // flow; the page is drawn again by the history event that follows the switch.
   var sessCur = "", sessList = [], sessBusy = [];
@@ -764,7 +778,7 @@
       var mark = sessBusy.indexOf(s.name) >= 0 ? "\u25cf " : "";
       // a session with a name of its own (renamed) shows the name; the automatic ones their first message
       var auto = s.name.indexOf("session-") === 0;
-      o.textContent = mark + "[" + (s.project || "root") + "] " + (auto ? (s.first || s.name) : s.name);
+      o.textContent = mark + "[" + (s.project ? projLabel(s.project) : "root") + "] " + (auto ? (s.first || s.name) : s.name);
       o.title = s.cwd || s.name;
       session.appendChild(o);
     });
@@ -779,7 +793,7 @@
     list.forEach(function (name) {
       var o = document.createElement("option");
       o.value = name;
-      o.textContent = name || "(root)";
+      o.textContent = projLabel(name);
       project.appendChild(o);
     });
     // the jobs of the agents go to the login's own projects (not the root)
@@ -787,7 +801,7 @@
     list.filter(function (name) { return name; }).forEach(function (name) {
       var o = document.createElement("option");
       o.value = name;
-      o.textContent = name;
+      o.textContent = projLabel(name);
       jobproject.appendChild(o);
     });
     project.value = current || "";
@@ -1178,6 +1192,7 @@
   });
   es.addEventListener("sessions", function (e) {
     var d = JSON.parse(e.data);
+    projNames = (d.projects || []).concat((d.list || []).map(function (s) { return s.project || ""; }));
     setSessions(d.current, d.list || [], d.busy || []);
     setProjects(d.project, d.projects || []);
   });

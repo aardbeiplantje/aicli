@@ -237,7 +237,8 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   has no answer yet; `wait` event before each request, hidden at the first
   text, thinking or tool line, or at the turn's end), the
   mic (16 kHz WAV via `/voice`), the session select (`sessions` event,
-  `ai::session_choices()`) and the conversation of the session (`history`
+  `ai::session_choices()`; the project select and the session select show a project by its name, not
+  `account/project`: `projLabel()`, the account only where two accounts have a project of that name) and the conversation of the session (`history`
   event, `_history_data()`, on connect and after a switch; the master does the
   switch in `_activate()`, the model switch goes to the worker's queue like
   `_switch_model()`, which runs there).
@@ -366,7 +367,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   3 open per user (kept as hashes, in memory); the menu shows it as a QR code (qrencode, SVG) of
   `.../login.html#qr=TICKET` (a fragment: not sent to a server, not in a log); the answer is `svg`, `url` (the
   link itself) and `ttl`, and the menu's `copy link` copies the link (it is not shown). Without a code (no qrencode)
-  it is a 500 and no ticket is kept. Errors show in the menu's QR box, not in the chat. The phone
+  it is a 500 and no ticket is kept. Errors show in the menu's QR box, not in the chat. The menu is as high as the
+  screen and scrolls itself (a phone's page does not scroll as far as the menu's end: the box was cut off there);
+  `tools/ui-check/qr-phone.js` checks the box on a phone-sized view. The phone
   `POST /auth/qr/peek` (the user, nothing used), then `POST /auth/qr/redeem` after the user's
   confirmation: a new session of its own.
   nginx serves the login page (`ai/ui/login.html`, public, with `ai/ui/theme.css`, mounted read-only
@@ -880,6 +883,11 @@ The checks are in `tools/ui-check/`:
   Needs `AI_IMAGE=1 AI_VISION=1`, the fake services and a fresh fixture.
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.
+- `qr-phone.js`: the login on another device on a phone-sized view and a desktop one: the menu's QR box is on
+  the screen, its code can be tapped, `copy link` is on the screen, and an error (429) is shown in the box. The local
+  interface has no auth service, so the check answers `/auth/qr/new` itself, with a real code (qrencode).
+- `labels.js`: the project and session selects show a project by its name (`acme/lab` is `lab`, the session
+  is `[lab]`), and the full names where two accounts have one name. The values keep `account/project`. Needs a fresh fixture.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
 - `jobhistory.js`: the job history on the page: an archived job has its ok icon; a click opens its detail (input, output, stats, the file's link); a revert takes it out; after a restart of the server it is still there; a new session has no jobs and the first one's history is back after the switch. It restarts the server itself, with the same settings and state dir.
 - `vision.js`: an uploaded picture with a message: the chat's model sees none, the list's vision model (fake-vision) answers the picture for that turn, the page says so in a note, the next message goes back to the chat's model with the picture's name only. The fake model's list has fake-model (text) and fake-vision (vision); "describe" in the message makes it say how many pictures it got and which model.
