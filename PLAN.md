@@ -125,12 +125,6 @@ torch and the ROCm wheels). rtl-sdr and nrf are not images yet. Their run option
   not fit.
 - **Git history** still has the domain and the public IPv6 prefix in older
   commits (removed from the tree). Rewriting `main` is undecided.
-- **Flaky test (cause found):** `t/100_ui.t` ("the slow turn starts") failed once in a full
-  run. The test's event reader took a keep-alive comment (`: ping`, every 15 s from the web
-  interface) only at the start of its buffer, so an event behind a comment in the same read
-  stayed unread until another read came: a stall to the 20 s alarm. `t/102_sessions.t` had the
-  same reader. Both use `t/lib/SSE.pm` now (`t/172` checks it). The failure was not seen again
-  in twelve runs, serial and parallel, so the cause is shown by the replay, not by the flake.
 - **Logs.** The dev setup keeps the nginx access and error logs, the squid log and the
   searxng cache in small RAM mounts (a fixed size, gone at a restart), and caps each
   container's docker log (10 MB, 3 files). The squid tmpfs mounts belong to uid 13

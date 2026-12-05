@@ -150,6 +150,12 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   (`GET /file`, the `file` event, the history's `files`; `tools/ui-check/files.js`). The 3D view
   (`ai/ui/viewer.js`, three.js in `ai/ui/vendor/three`) is parsed and tested with node (`t/158`); its drawing
   has not been seen in a browser, the sandbox's headless browsers have no WebGL.
+- December 2026: the devel tool's counts are entries (the version line and a missing program are not
+  counted, `t/96`); the tests' event readers take keep-alive comments anywhere (`t/lib/SSE.pm`, `t/172`);
+  `t/lib/TestAI.pm`'s capture leaves no file behind (`t/173`); pictures go to Qwen3.5-4B when the server
+  lists it as the vision model; `generate_image` offers qwen-image-1, a job of the image service
+  (`t/142`). `watch-file.sh` runs a command when a file appears and logs it (`t/174`); the host's
+  auto deploy runs on it (see its entry in Layout).
 - What is open is in PLAN.md. What is built is in README.md and in this
   "Status", not in PLAN.md.
 
@@ -270,10 +276,19 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   package installs come before the `COPY` of the code in each stage, so a code
   change keeps the build cache; keep it that way when adding a package.
 - **watch-file.sh** – a shell loop for a setup that must run again: `./watch-file.sh [-i SECONDS]
-  FILE COMMAND [ARGS...]` checks FILE every 2 s (or SECONDS); when it appears, FILE is renamed to
-  `FILE.run.<pid>` (so a touch during a run is kept for the next run), COMMAND runs with its
-  arguments (no shell), and the claimed file is removed. A failure is logged with its exit code and
-  the watch goes on; Ctrl-C stops a run and leaves no file. `t/174_watch_file.t` checks it.
+  [-l LOG] FILE COMMAND [ARGS...]` checks FILE every 2 s (or SECONDS); when it appears, FILE is renamed
+  to `FILE.run.<pid>` (so a touch during a run is kept for the next run), COMMAND runs with its
+  arguments (no shell), and the claimed file is removed. The watch's lines and the command's output
+  (stderr too) go to the terminal and to the log: `watch-file.log` in the directory it runs in, or the
+  one `-l` names. A failure is logged with its exit code and the watch goes on; Ctrl-C stops a run and
+  leaves no file. `t/174_watch_file.t` checks it.
+- **Auto deploy:** on the host, a watcher runs `./watch-file.sh .setup-trigger <host aicli.sh> up -d --build
+  --force-recreate` from this checkout. `<host aicli.sh>` is the host's own wrapper (not in this repo): it
+  adds the environment variables and runs the compose stack. Each time `.setup-trigger` appears, the command
+  runs, so `touch .setup-trigger` redeploys. The trigger is removed when a run starts. Each run is logged to
+  `watch-file.log`: the start with its time, the command's output, then `done, exit N`; `tail -f
+  watch-file.log` follows it. Both files are git-ignored. A running watcher keeps the copy of `watch-file.sh`
+  it started with, so a change to the script needs a restart of the watcher.
 - **broker.pl** – the control plane of the remote agents (no pods, no engine, no project
   files): a Unix socket of JSON lines (`exec`: a job for an agent of the project's account
   with the job's tags, answered when the agent is done; `enroll_token`, `agents`,
@@ -773,13 +788,15 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/154_ocr.t` | the `ocr` tool (tesseract): the text of a picture with its language and page mode (English and mode 3 by default; `eng+nld` joined; the arguments in order), no text is said, a failure of the program is an error with its output, the temp file removed in each case, refusals (a language that is not a name, a page mode above 13 or not a number, a file that is not a picture, no such file, a path out of the workspace, no picture named), not offered without tesseract on the PATH; a stand-in program, the real tesseract not tested here (no picture with text is made in the tests) |
 | `t/153_qr.t` | the QR tools: `qr_encode` (qrencode: the text after `--`, the size and level, the defaults, a taken name goes to the next free one, the refusals, the file offered in a turn), `qr_decode` (zbarimg: the text, no code as the answer "no code", a failure with its output, a non-picture refused, a path out of the workspace refused); stand-in programs, the real qrencode round trip, the real zbarimg round trip when installed; no program on the PATH: the tool is not offered |
 | `t/152_binary_display.t` | a tool result that is not text (NUL bytes, or not UTF-8) is shown as its size in both displays (`ai::binary_note`, `ai::is_binary`), the model still gets all of it; a text read shows its lines; a change to a binary file (`_changing`: old or new binary) is "a binary file" in the diff, a text change keeps its diff |
-| `t/174_watch_file.t` | `watch-file.sh`: a file that appears runs the command after it and is taken away; no file, no run; usage (exit 2); a failing command is logged with its exit code and the watch goes on; a touch during a run starts the next run; an interrupt of the group during a run leaves no file |
+| `t/174_watch_file.t` | `watch-file.sh`: a file that appears runs the command after it and is taken away; no file, no run; usage (exit 2); a failing command is logged with its exit code and the watch goes on; a touch during a run starts the next run; an interrupt of the group during a run leaves no file; the log: the default `watch-file.log` in the directory it runs in, `-l` names another, the command's stderr in it, the stop line; the option with no value refused (exit 2) |
+| `t/173_capture.t` | `TestAI::capture`: what a block printed, an error in the block, and no capture file left behind, not even when the test is killed |
 | `t/172_sse_reader.t` | the event reader the tests share (`t/lib/SSE.pm`, used by t/100 and t/102): a keep-alive comment (": ping") in the same read as an event, in front of it or between events, does not hide the events behind it |
 | `t/171_picture_revert.t` | a picture the image tool showed the model is no input of the user (`is_user_input`): a turn with the image call, the picture's message and the answer, then one revert takes the whole exchange out; the user's own words with a picture (an upload) are input; a message of only `Image:` lines with no picture is input |
 | `t/170_upload_pictures.t` | a picture the page uploaded goes to a model that sees pictures: the chat's own when its list entry has vision, else a listed vision model for that turn only (AI_VISION_MODEL names one, else Qwen3.5-4B, else the first listed); the chat keeps its model; the next message's model gets the picture's name, not the picture; a notice when no model sees it; not for a file that is not a picture, out of uploads/ (or with ..), not there; two pictures; AI_VISION=0 turns it off |
 | `t/151_upload.t` | the "+" upload (`POST /upload`): a file kept in the active session's project under `uploads/` (any kind, the bytes as they were), a name taken gets the next free one, a name is only its last part (no folders, no hidden names, nothing with no name left), another account's session refused (403), `uploads` as a link refused, no session refused, a body over `$MAX_UPLOAD` refused by the reader (413) |
 | `t/150_request_stamp.t` | the request stamp (UTC time, the user: the project's account or `local`, the checksum: SHA-256 of the body, the same body the same checksum); in web mode the retries are in the log stamped and not events for the page; the page's error for a failed request names the request by its stamp |
 | `t/149_model_timeout.t` | the start with a model server that takes the connection and never answers: the model list and the context time out (`ai::LIST_TIMEOUT`), the error says so, the start goes on with no models |
+| `t/148_stream_size.t` | the page's event stream stays small: a client sent more than 1 MB unread is closed (`ui::_queue`), the history of a session keeps to a budget (the newest exchanges), a call's arguments are cut, and an event too big has its long texts cut before it is queued |
 | `t/147_bash_pictures.t` | a bash call on the web page: the pictures and sounds it made or changed are offered (a file event with a version, the model's result lists them, the history has them), a change to anything else and a failed call offer nothing |
 | `t/168_3d_cleanup.t` | the end of the chat with a 3D job in a real service: a forked fake 3D service over HTTP (real curl, the real loop) gets the start and a state with its progress, then the DELETE that `jobs::end_local` sends: the job is cancelled in the service, and no model is written |
 | `t/167_job_watch_3d.t` | a 3D model's job of the chat as the job tool shows it: its stage and step while it runs; a check of the running job in a turn (native and in the text) gets one answer and the turn ends (its calls not run); a check of a job that is done goes on; a stop of the turn does not fail the job (its watch goes on, its model is written); the end of the chat cancels it in the service (DELETE), and no model is written |
@@ -803,11 +820,21 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/139_rename_session.t` | the model's session rename: the tool (web only, not for a sub-agent; the name checked, its own name and a taken one refused), the master keeps the request, the page's state has it (a refresh too), it is done when the turn is over and nothing is queued, a name taken by then is refused and the page is told |
 | `t/138_login_home.t` | a login's page starts in its own work: the stream's connect makes the account's newest session active (or a new one in its first project) when the active one is not its own; the local operator and an account with no project keep what they had |
 | `t/132_account_id.t` | the account ID of a login in the passwd comment: the fifth subfield, the other subfields kept, made once, read back without the dashes, the UUID's form and version, a login not in the passwd refused |
+| `t/131_login_accounts.t` | the page's account of a request: the account ID nginx sends (`X-Aicli-Account`, behind the gate only); a missing or bad one owns nothing; the local operator sees all; a login with a dash or an address has an ID like any other |
 | `t/129_page_accounts.t` | the page's accounts: the login's name (none, a bad one, the local operator), what an account sees (its sessions, projects, busy list, the page's state), the events (each to its account, the models to all, a failure of a session to its account), the routes an account may not use (message, switch, delete, rename, pod, a session in another's project) |
 | `t/130_project_admin.t` | the page's projects: created in the login's account and switched to (names checked, a taken name, a login with no account), renamed with their sessions (same account; a busy session refuses), deleted with its sessions and files only on force, the page moves off a project it is on first, nothing of another account touched; the local operator's account/project |
 | `t/125_agent_pin.t` | the agent's arguments: a pin of the form sha256//BASE64 (others refused), the token (a short one, none refused) |
 | `t/123_remote_hub.t` | the hub without sockets: the config of the agents (names, tags, token hashes), the bearer tokens that get in (403, a token of no agent, no token, not a bearer token), a held poll and a job for its tags, the answer (from the right agent only, once), busy polls (409), bad answers (400, 404), no agent for the tags, no agent connected, held polls ending (204), a job no agent takes, an agent that does not answer, an output over the cap |
+| `t/117_qr_login.t` | `auth.pl`'s login from another device: a ticket for a live session only, lasts `QR_TTL`, used once, kept as a hash, at most `QR_MAX` open per user; peek uses nothing; redeem gives the phone its own session; the QR code is an SVG |
+| `t/116_session_delete.t` | the web interface deletes a session: its directory goes; deleting the active one makes a new session (the page follows); the others are left alone |
+| `t/115_meta.t` | the meta file of a session (the thinking and usage of an answer, never sent to the model): a line matches its message by index and by a hash of the answer; a line whose message is gone (a rewind, a compaction) is not used |
+| `t/114_auth_session.t` | `auth.pl`'s sessions: a token is renewed in its second half (a new cookie, the roles read again); a session ends a month after its login; logout revokes every token of it; deleting a user or changing its password revokes the user's sessions |
+| `t/113_gate.t` | `ui.pm`: the agent accepts a request nginx has checked (`AI_GATE_SECRET` in `X-Aicli-Gate`), and keeps its own token for a request without nginx |
+| `t/112_auth_accounts.t` | `auth.pl`'s account files: the four files of `/etc` that PAM uses are copied to the state after a change and back at a start; the admin commands refuse bad names and roles before any change; the system commands are recorded, not run |
+| `t/111_auth.t` | `auth.pl`: the RSA key and the JWT (create, verify, refusals), request and form parsing, roles, login refusals, the verify answers (401, 403, 200 with the user and roles), the HTTP service over a socket |
+| `t/110_deploy_env.t` | `deploy.sh`'s writing of `.env` and `.agent.env`: the secrets are made once and kept, a required value is refused when missing, a stale broker address is dropped |
 | `t/107_broker.t` | the broker without sockets (its dispatch): not JSON and unknown operations refused (the pod ones are gone), a job's checks (tags, argv, timeout, project names), a job for an agent that is not connected or of another account refused, the user's enrollment token and agents |
+| `t/106_image_files.t` | the image gets every program file of the repository: each module in the root is in the Dockerfile's `COPY` lines (a missing one only shows at run time) |
 | `t/104_projects.t` | the projects under the root (hidden and files left out), a session made in one with its AGENTS.md and its workspace in its prompt, the switch to a project (the newest session, or a new one), the root |
 | `t/105_wrapper.t` | `aicli.sh --root`: the root mounted, the container started in the current project and named for the root; a directory outside the root refused; `--broker` mounts the broker's socket volume with no root needed and no pod root; without `--root` as before (a fake docker records the arguments) |
 | `t/102_sessions.t` | `ai.pl --ui` with two sessions: a worker each, two turns at the same time, a switch while one is busy, the abort of the active one only, ctrl-C ends the interface and its workers |

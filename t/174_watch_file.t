@@ -14,9 +14,12 @@ my $tmp  = File::Temp::tempdir("watch_file_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 
 sub start_watch {
     my ($name, @args) = @_;
+    my $dir = "$tmp/dir-$name"; # the watch runs here, so its default log lands here
+    mkdir($dir) or die "mkdir $dir: $!";
     my $pid = fork() // die "fork: $!";
     if (!$pid) {
         setpgrp(0, 0); # its own group, so an interrupt of the group reaches the command too
+        chdir($dir) or POSIX::_exit(9);
         open(STDOUT, '>', "$tmp/out-$name") or POSIX::_exit(9);
         open(STDERR, '>', "$tmp/err-$name") or POSIX::_exit(9);
         exec('sh', "$ROOT/watch-file.sh", @args) or POSIX::_exit(9);
@@ -63,6 +66,8 @@ sub reap {
     is($? >> 8, 2, "no arguments: usage, exit 2");
     system('sh', '-c', 'exec sh "$0" "$@" 2>/dev/null', "$ROOT/watch-file.sh", '-i', '0.1', "$tmp/none");
     is($? >> 8, 2, "a file and no command: usage, exit 2");
+    system('sh', '-c', 'exec sh "$0" "$@" 2>/dev/null', "$ROOT/watch-file.sh", '-l');
+    is($? >> 8, 2, "an option with no value: usage, exit 2");
 }
 
 # a file that appears runs the command, and the file is taken away
@@ -76,6 +81,7 @@ ok(wait_for(sub { count_of(slurp($log), qr/^run$/m) >= 1 }, 5), "the file appear
 ok(wait_for(sub { !-e $trig }, 5), "and the file is taken away");
 ok(!glob("$tmp/trigger.run.*"), "no claimed file is left");
 ok(wait_for(sub { slurp("$tmp/out-one") =~ /done, exit 0/ }, 5), "the run's end is logged, exit 0");
+ok(wait_for(sub { slurp("$tmp/dir-one/watch-file.log") =~ /done, exit 0/ }, 5), "and kept in watch-file.log, in the directory it runs in");
 
 # another touch, after the run: another run
 touch($trig);
@@ -83,16 +89,19 @@ ok(wait_for(sub { count_of(slurp($log), qr/^run$/m) >= 2 }, 5), "a new file: a n
 kill 'INT', -$pid1;
 is(reap($pid1), $pid1, "ctrl-C ends the watch");
 is(slurp("$tmp/out-one") =~ /^watch-file: waiting for /m ? 1 : 0, 1, "it said what it waited for");
+like(slurp("$tmp/dir-one/watch-file.log"), qr/^watch-file: stopped$/m, "and that it stopped, in the log");
 
 # a failing command: reported, the file is still taken away, and the watch goes on
 my $trig2 = "$tmp/trigger2";
-my $pid2 = start_watch('two', '-i', '0.1', $trig2, 'sh', '-c', 'echo failed-run; exit 3');
+my $pid2 = start_watch('two', '-i', '0.1', '-l', "$tmp/custom.log", $trig2, 'sh', '-c', 'echo failed-run; echo oops >&2; exit 3');
 touch($trig2);
 ok(wait_for(sub { slurp("$tmp/out-two") =~ /done, exit 3/ }, 5), "a failing command: its exit code is logged");
 ok(!-e $trig2, "its file is taken away too");
 is(waitpid($pid2, POSIX::WNOHANG()), 0, "the watch is still running");
 touch($trig2);
 ok(wait_for(sub { count_of(slurp("$tmp/out-two"), qr/failed-run/) >= 2 }, 5), "and runs the next file");
+ok(wait_for(sub { slurp("$tmp/custom.log") =~ /oops/ }, 5), "-l names the log: the command's stderr is in it too");
+ok(!-e "$tmp/dir-two/watch-file.log", "and the default log is not made then");
 kill 'INT', -$pid2;
 reap($pid2);
 

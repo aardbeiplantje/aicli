@@ -3,6 +3,7 @@
 build-watch.log
 .build-trigger
 .setup-trigger
+watch-file.log
 agent.env
 .agent.env
 .env
