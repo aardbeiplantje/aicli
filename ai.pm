@@ -5333,6 +5333,7 @@ sub _summary {
     return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
         note => substr($note // '', 0, 200),
         ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
+        ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
         (defined $r->{file} ? (file => $r->{file}) : ())};
 }
 
@@ -5348,6 +5349,7 @@ sub detail {
         seconds => 0 + sprintf('%.1f', $end - $r->{started}), input => $r->{input} // {},
         text => substr($r->{text} // '', 0, 65536),
         ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
+        ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
         (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ())};
 }
 
@@ -6379,11 +6381,11 @@ sub generate_image_3a7c {
     my $data = JSON::XS->new->utf8->canonical->encode(\%body);
     my $proxy = $::ORIG_ENV{AI_IMAGE_PROXY} // '';   # the service is near: no proxy, unless AI_IMAGE_PROXY says so
     $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
-    # qwen-image-1: a job of the service, followed until its PNG is there (see _qi1_job): its picture takes minutes, and a request that
-    # waits that long is cut off by the web server in front of the service
-    return _qi1_job(base => $base, data => JSON::XS->new->utf8->canonical->encode({%body, response_format => 'png'}), proxy => $proxy,
-                    name => $name, size => $body{size}, seed => $body{seed})
-        if $eff_model eq 'qwen-image-1' and !defined $picture;
+    # qwen-image-1 and the FLUX.2 models: a job of the service, followed until its PNG is there (see _image_job): its picture takes
+    # minutes, and a request that waits that long is cut off by the web server in front of the service
+    return _image_job(base => $base, data => JSON::XS->new->utf8->canonical->encode({%body, response_format => 'png'}), proxy => $proxy,
+                    name => $name, size => $body{size}, seed => $body{seed}, model => $eff_model)
+        if ($eff_model eq 'qwen-image-1' or $eff_model =~ m/\Aflux2-/) and !defined $picture;
     my $url = "$base/".(defined $picture ? 'v1/images/edits' : 'v1/images/generations');
     return _http(sub {
         my ($r) = @_;
@@ -6420,13 +6422,14 @@ sub generate_image_3a7c {
        headers => ["Content-Type: application/json", "Accept: application/json", "User-Agent: aicli"]);
 }
 
-# qwen-image-1 (generate_image): a job of the image service, not a request that waits for the picture. POST /v1/images/jobs answers the
-# job's id; a timer asks its state every AI_IMAGE_POLL seconds (5 by default) until it is done, then its PNG (the content) is written to
-# the workspace. A picture takes about 17 minutes (20 steps, longer on a shared GPU). AI_IMAGE_TIMEOUT (3600 seconds by default) gives up
-# on it: the service is asked to stop it too. The job's step is the chat's job note, as a 3D model's stage is.
-sub _qi1_job {
+# The image jobs (generate_image with qwen-image-1 or a FLUX.2 model): a job of the image service, not a request that waits for the picture.
+# POST /v1/images/jobs answers the job's id; a timer asks its state every AI_IMAGE_POLL seconds (5 by default) until it is done, then its
+# PNG (the content) is written to the workspace. A qwen-image-1 picture takes about 17 minutes (20 steps, longer on a shared GPU), a
+# FLUX.2 one about 40 seconds. AI_IMAGE_TIMEOUT (3600 seconds by default) gives up on it: the service is asked to stop it too. The job's
+# progress (its step, and its percent as the bar shows it) is the chat's job note, as a 3D model's stage is.
+sub _image_job {
     my (%o) = @_;
-    my ($base, $data, $proxy, $name, $size, $seed) = @o{qw(base data proxy name size seed)};
+    my ($base, $data, $proxy, $name, $size, $seed, $model) = @o{qw(base data proxy name size seed model)};
     my $every = $::ORIG_ENV{AI_IMAGE_POLL} // 5;
     my $limit = $::ORIG_ENV{AI_IMAGE_TIMEOUT} // 3600;
     my %common = (proxy => $proxy, follow => 0, connect_timeout => 10);
@@ -6459,7 +6462,7 @@ sub _qi1_job {
                                          done => $done, note => $note);
             });
         },
-        finish => sub { _finish_qi1($_[0], $name, $size, $seed) },
+        finish => sub { _finish_qi1($_[0], $name, $size, $seed, $model) },
         remote => 1, # the service has the job: it is cancelled there when the chat ends (jobs::end_local)
         cancel => sub { # the job is cancelled in the service: its watch ends; a start still waiting for the id cancels it when the id comes
             $stopped = 1;
@@ -6470,6 +6473,17 @@ sub _qi1_job {
         },
     }, 'tools::job');
     return _wait_job($job_obj);
+}
+
+# an image job's progress as the job shows it: its text ("step 2 of 4", or "decoding" once every step has run) and its percent. The
+# server gives the percent of a FLUX.2 job (the text stage 5, the steps 5 to 95, the decode 95 to 100); qwen-image-1's is its steps' share.
+# No progress yet: "queued", and no percent.
+sub _image_progress {
+    my ($p) = @_;
+    return ('queued', undef) unless ref $p eq 'HASH' and $p->{steps};
+    my $text = ($p->{stage} // '') eq 'decode' ? 'decoding' : "step $p->{step} of $p->{steps}";
+    my $pct = $p->{percent} // 100 * $p->{step} / $p->{steps};
+    return ($text, int($pct + 0.5));
 }
 
 # the watch of a picture job (its id in the service): its state asked on a timer until it is done, then its content (the PNG) is
@@ -6506,8 +6520,9 @@ sub _watch_qi1 {
                         headers => [@H], on_done => sub {});
                     return $end->({error => "not done after $limit seconds (AI_IMAGE_TIMEOUT): cancelled in the service"});
                 }
-                my $p = ref($state->{progress}) eq 'HASH' ? $state->{progress} : {};
-                $note->(progress => $p->{steps} ? "step $p->{step} of $p->{steps}" : 'queued');
+                my ($text, $pct) = _image_progress($state->{progress});
+                $note->(progress => $text);
+                $note->(percent => $pct);
                 return $wait->();
             }
             return $end->({error => "failed: ".($state->{error} // 'no reason given')}) unless $status eq 'completed';
@@ -6524,7 +6539,7 @@ sub _watch_qi1 {
 
 # the PNG of a picture job, written to the workspace under the name the call gave (a taken name goes to the next free one)
 sub _finish_qi1 {
-    my ($r, $name, $size, $seed) = @_;
+    my ($r, $name, $size, $seed, $model) = @_;
     die "$r->{error}\n" if defined $r->{error};
     my $png = $r->{body} // '';
     die "the image service sent no PNG\n" unless (_image_type($png) // '') eq 'image/png';
@@ -6532,7 +6547,7 @@ sub _finish_qi1 {
     my $path = _path($to);
     die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
     _write_whole($path, $png, 'generate_image', $to);
-    return ai::to_bytes("wrote $to: $size, seed $seed, ".length($png)." bytes (qwen-image-1)\n");
+    return ai::to_bytes("wrote $to: $size, seed $seed, ".length($png)." bytes (".($model // 'qwen-image-1').")\n");
 }
 
 # the reply of an image service request as JSON, or the reason it is not one (an HTTP error with its message; 429: the service's open jobs

@@ -508,7 +508,8 @@ The web page shows the chat's jobs beside the chat (on a phone above it), in two
 cancel: `POST /job/cancel`, the worker stops it at once, also during a turn), and the archived ones (`#jobarchive`: done shows
 as ok, failed as exited badly, cancelled as stopped; `jobs::view()`: the newest 100 of the archived ones, `$SHOWN`).
 Each row has its state's icon (`index.html`, `JOB_ICON`), its tool, its id and its seconds; a running one has its progress (a 3D
-model's stage and step). A click on a row opens the job: the page asks for its detail (`POST /job/detail` → the worker's input
+model's stage and step; an image job's step, and a bar of its percent: the record's `percent`, from `tools::_image_progress`, which
+the image jobs of generate_image (qwen-image-1 and the FLUX.2 models) note). A click on a row opens the job: the page asks for its detail (`POST /job/detail` → the worker's input
 `job_detail` → the event `jobdetail`, `jobs::detail()`): its input by the tool's argument names (`jobs::_input`,
 `tools::arg_names`), its status, its times and seconds, its file (a link to `/file`) and the file's size, and its whole text
 (64 KB at most). An open running job is asked again on each `jobs` event. The list has no texts. A revert (`rewind_chat`) takes

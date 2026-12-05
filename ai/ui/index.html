@@ -93,6 +93,7 @@
   #jobs .jid, #jobs .jstate, #jobs .jprog { color: var(--muted); font-size: 12px; }
   #jobs .jsec { color: var(--muted); font-variant-numeric: tabular-nums; }
   #jobs .jprog { flex-basis: 100%; padding-left: 1.3em; }
+  #jobs progress.jbar { flex-basis: 100%; width: calc(100% - 1.3em); height: 6px; margin-left: 1.3em; accent-color: var(--muted); }
   #jobs li.jrow button { font: inherit; font-size: 13px; padding: 1px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
   #jobs .jdetail { flex-basis: 100%; margin: 4px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; cursor: auto; }
   #jobs .jdetail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
@@ -1072,6 +1073,10 @@
       b.addEventListener("click", function (ev) { ev.stopPropagation(); cancelJob(j.id); });
       li.appendChild(b);
       if (j.progress) { var pr = el("span"); pr.className = "jprog"; pr.textContent = j.progress; li.appendChild(pr); }
+      if (typeof j.percent === "number") {  // an image job's share of its run: a bar
+        var bar = el("progress"); bar.className = "jbar"; bar.max = 100; bar.value = j.percent;
+        bar.setAttribute("aria-label", "progress of job " + j.id + ": " + j.percent + " percent"); li.appendChild(bar);
+      }
     }
     li.tabIndex = 0;
     li.setAttribute("role", "button");

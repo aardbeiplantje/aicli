@@ -162,26 +162,57 @@ ok(tools::available('generate_image'), "available: the image service is set");
     $REPLY = $saved;
 }
 
-# FLUX.2 klein 4B: named in the request; its size and steps go to the service as they are (the service checks them)
+# FLUX.2 (klein 4B, klein 9B NVFP4 and BF16): a job of the image service, as qwen-image-1's: POST /v1/images/jobs with the PNG asked for,
+# its state asked until it is completed, then its content. Its size and steps go to the service as they are (the service checks them);
+# the progress the service reports (the stage and the percent) is the job's
 {
-    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red lego minifigure', 'klein.png', '1024x1024', '4', '7', 'flux2-klein-4b']);
-    ok(!$err, "a picture of flux2-klein-4b") or diag($err);
-    like($res, qr/\Awrote klein\.png: 1024x1024, seed 7, \d+ bytes \(flux2-klein-4b\)/, "the result names the model");
-    is_deeply($J->decode($REQ[-1]{data}),
-        {model => 'flux2-klein-4b', prompt => 'a red lego minifigure', response_format => 'b64_json', size => '1024x1024', steps => 4, seed => 7},
-        "the request names the model; its size and steps go to the service as they are");
-}
-
-# FLUX.2 klein 9B, NVFP4 and BF16: the same request, named in the request and in the result
-{
+    my $saved = $REPLY;
+    my @states;
+    $REPLY = sub {
+        my ($r) = @_;
+        return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_2_1', status => 'queued'})}
+            if $r->{method} eq 'post';
+        return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+        my $s = @states > 1 ? shift @states : $states[0];
+        return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_2_1', %$s})};
+    };
+    {
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @states = ({status => 'in_progress', progress => {stage => 'sampling', step => 2, steps => 4, percent => 50}},
+                   {status => 'in_progress', progress => {stage => 'decode', step => 4, steps => 4, percent => 95}}, {status => 'completed'});
+        @REQ = ();
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red lego minifigure', 'klein.png', '1024x1024', '4', '7', 'flux2-klein-4b']);
+        ok(!$err, "a picture of flux2-klein-4b (a job)") or diag($err);
+        like($res, qr/\Awrote klein\.png: 1024x1024, seed 7, \d+ bytes \(flux2-klein-4b\)/, "the result names the model");
+        is(slurp("$ws/klein.png"), $PNG, "the file is the job's PNG");
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is($post->{url}, 'http://img.test:8000/rocm/v1/images/jobs', "the job is started on the jobs path");
+        is_deeply($J->decode($post->{data}),
+            {model => 'flux2-klein-4b', prompt => 'a red lego minifigure', response_format => 'png', size => '1024x1024', steps => 4, seed => 7},
+            "the request names the model; its size and steps go to the service as they are");
+        is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/images/jobs/img_2_1/content', "then its content is fetched");
+    }
     for my $model (qw(flux2-klein-9b-nvfp4 flux2-klein-9b)) {
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @states = ({status => 'completed'});
+        @REQ = ();
         my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red lego minifigure', "$model.png", '1024x1024', '4', '7', $model]);
         ok(!$err, "a picture of $model") or diag($err);
         like($res, qr/\Awrote \Q$model\E\.png: 1024x1024, seed 7, \d+ bytes \(\Q$model\E\)/, "the result names the model");
-        is_deeply($J->decode($REQ[-1]{data}),
-            {model => $model, prompt => 'a red lego minifigure', response_format => 'b64_json', size => '1024x1024', steps => 4, seed => 7},
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is_deeply($J->decode($post->{data}),
+            {model => $model, prompt => 'a red lego minifigure', response_format => 'png', size => '1024x1024', steps => 4, seed => 7},
             "the request names the model; its size and steps go to the service as they are");
     }
+    $REPLY = $saved;
+}
+
+# the progress as a job shows it: the step's text and its percent (qwen-image-1 has none: its steps' share is the percent)
+{
+    is_deeply([tools::_image_progress(undef)], ['queued', undef], "no progress yet: queued, no percent");
+    is_deeply([tools::_image_progress({stage => 'sampling', step => 2, steps => 4, percent => 50})], ['step 2 of 4', 50], "a FLUX.2 step");
+    is_deeply([tools::_image_progress({stage => 'decode', step => 4, steps => 4, percent => 95})], ['decoding', 95], "the decode");
+    is_deeply([tools::_image_progress({step => 3, steps => 20})], ['step 3 of 20', 15], "qwen-image-1: its steps' share");
 }
 
 # a file of that name already there is kept as it is: the picture goes to the first free name, and
