@@ -5945,7 +5945,7 @@ EOb
         available => sub {($EVENT_SINK and !$IN_AGENT) ? 1 : 0},
     },
     models => {
-        description => "list the models the provider of this chat has (all of them, page by page), with the context size when it is known, the current one marked. Give a filter, a regular expression for the ids, to narrow it: the lists are long. Use it to find a model by name, then switch with model",
+        description => "list the models the provider of this chat has (all of them, page by page), with the context size when it is known, the current one marked. Give a filter, a regular expression for the ids or the kinds (chat, image, speech, embedding, 3d, ...), to narrow it: the lists are long. Use it to find a model by name, then switch with model",
         syntax => "///MODELS_3c9a+EO_6d0f\n{{filter}}\nEO_6d0f[LENGTH({{filter}})]\nMODELS_3c9a",
         properties  => {
             "filter" => {type => "string", description => "A regular expression for the model ids; empty for all"},
@@ -7686,8 +7686,8 @@ sub models_3c9a {
     my ($pairs, $errors) = ai::all_models();
     die "no provider gave a model list: ".join('; ', @$errors)."\n" if !@$pairs and @$errors;
     my $current = ai::current_label();
-    # the filter is for the model ids; the labels show the provider in front
-    my @shown = $rx ? grep {$_->[1] =~ $rx} @$pairs : @$pairs;
+    # the filter is for the model ids and the kinds (image, chat, ...); the labels show the provider in front
+    my @shown = $rx ? grep {$_->[1] =~ $rx || (ai::model_kind(ai::model_label($_)) // '') =~ $rx} @$pairs : @$pairs;
     my @labels = map {ai::model_label($_)} @shown;
     my $total = @labels;
     my $head = "models: $total".($rx ? " matching '$filter'" : "")

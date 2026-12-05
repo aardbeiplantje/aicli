@@ -84,6 +84,7 @@ sub mock_models {
         .'{"id":"qwen-4b","kind":"chat","capabilities":["completion","tools","vision"],"context_length":219136},'
         .'{"id":"trellis-2","kind":"3d","capabilities":["3d"]},'
         .'{"id":"z-image-turbo","kind":"image","capabilities":["image"]},'
+        .'{"id":"flux2-dev","kind":"image","capabilities":["image"]},'
         .'{"id":"whisper-tiny","kind":"transcription","capabilities":["transcription"],"context_length":2048},'
         .'{"id":"embeddinggemma","kind":"embedding","capabilities":["embedding"]},'
         .'{"id":"caps-only","capabilities":["completion"]},'
@@ -94,6 +95,11 @@ sub mock_models {
     like($out, qr{openai/qwen-4b  \(chat, tools, vision; context 219136\)  current}, "models: a chat model, what it can do, its context");
     like($out, qr{openai/trellis-2  \(image to 3D model, the generate_3d tool\)}, "models: the 3D model and the tool that uses it");
     like($out, qr{openai/z-image-turbo  \(image generation, the generate_image tool\)}, "models: the image model and its tool");
+    mock_models($list);
+    my $images = tools::models_3c9a(['image']);
+    like($images, qr{^models: 2 matching 'image'}, "models: a filter on the kind counts the image models");
+    like($images, qr{openai/flux2-dev  \(image generation, the generate_image tool\)}, "models: a filter on the kind finds a model whose id lacks the word");
+    unlike($images, qr{qwen-4b|whisper-tiny|trellis-2}, "models: and leaves the other kinds out");
     like($out, qr{openai/whisper-tiny  \(speech to text, the transcribe tool; context 2048\)}, "models: the recognizer and its tool");
     like($out, qr{openai/embeddinggemma  \(embeddings\)}, "models: an embedding model (no tool)");
     like($out, qr{openai/caps-only  \(chat\)}, "models: no kind, but the capability completion: a chat model");
