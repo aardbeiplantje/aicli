@@ -68,6 +68,10 @@
   #agents .job select { flex: 1 1 9em; }
   #agents .job input { flex: 1 1 8em; }
   #agents .job #jobcmd { flex: 2 1 12em; font-family: monospace; }
+  #settings .agenthead { margin-bottom: 4px; }
+  #settings .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+  #settings .row select, #settings .row input { min-width: 0; font-size: 13px; }
+  #settings .row input { flex: 1 1 8em; }
   #agents #joboutput { flex: 1 1 100%; width: 100%; margin: 0; max-height: 16em; overflow: auto; white-space: pre-wrap; font-size: 12px; border: 1px solid var(--line); padding: 6px; }
   #agents .online, #agents .offline { flex: 0 0 auto; white-space: nowrap; }
   #agents .online { font-weight: bold; color: var(--fg); }
@@ -266,6 +270,25 @@
         <option value="paper">paper</option>
         <option value="neon">neon</option>
       </select></label>
+    </div>
+    <div id="settings" class="group">
+      <div class="agenthead">settings: the units and the place the model is told in a new session <span id="setnote"></span></div>
+      <div class="row">
+        <label>temperature <select id="tempunit" aria-label="temperature unit">
+          <option value="celsius">Celsius</option>
+          <option value="fahrenheit">Fahrenheit</option>
+        </select></label>
+        <label>measures <select id="measures" aria-label="measures">
+          <option value="metric">metric</option>
+          <option value="imperial">imperial</option>
+        </select></label>
+      </div>
+      <div class="row">
+        <input id="city" maxlength="80" placeholder="city, e.g. Utrecht" aria-label="city" autocomplete="off">
+        <input id="lat" inputmode="decimal" placeholder="latitude, e.g. 52.0907" aria-label="latitude" autocomplete="off">
+        <input id="lon" inputmode="decimal" placeholder="longitude, e.g. 5.1214" aria-label="longitude" autocomplete="off">
+        <button type="button" id="setsave">save</button>
+      </div>
     </div>
     <div id="agents" class="group">
       <div class="agenthead">agents <button type="button" id="agentnew">new enrollment token</button> <span id="agentnote"></span></div>
@@ -1160,7 +1183,44 @@
     setVoice(s.voice);
     restartable = !!s.restart;
     refreshReverts();
+    if (s.locale !== undefined) { setLocale(s.locale); }
   }
+
+  // the settings of the account (the units and the place): a new session's prompt has them. A state with the
+  // values the form shows leaves the form as it is, so an edit that is not saved yet stays
+  var setNote = document.getElementById("setnote");
+  var setLoaded = null;
+  var setFields = ["tempunit", "measures", "city", "lat", "lon", "setsave"];
+  function setLocale(loc) {
+    setFields.forEach(function (id) { document.getElementById(id).disabled = !loc; });
+    var key = JSON.stringify(loc || null);
+    if (key === setLoaded) { return; }
+    setLoaded = key;
+    setNote.textContent = loc ? "" : "no account of this page's session: nothing to keep";
+    if (!loc) { return; }
+    document.getElementById("tempunit").value = loc.temperature;
+    document.getElementById("measures").value = loc.measures;
+    document.getElementById("city").value = loc.city;
+    document.getElementById("lat").value = loc.lat;
+    document.getElementById("lon").value = loc.lon;
+  }
+  document.getElementById("setsave").addEventListener("click", function () {
+    setNote.textContent = "saving…";
+    var body = {
+      temperature: document.getElementById("tempunit").value,
+      measures: document.getElementById("measures").value,
+      city: document.getElementById("city").value,
+      lat: document.getElementById("lat").value,
+      lon: document.getElementById("lon").value
+    };
+    fetch("/settings", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
+      }).then(function (j) {
+        setLocale(j.locale);
+        setNote.textContent = "saved: a new session takes it";
+      }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); });
+  });
 
   var es = new EventSource("/events");
   es.onopen = function () { status.textContent = "connected"; };

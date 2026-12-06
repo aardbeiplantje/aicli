@@ -350,6 +350,24 @@ sub _tool_totals {
     return {tools => $calls, seconds => $secs + 0};
 }
 
+# the account whose locale settings the page shows and keeps: the one of the active session's project. undef when the
+# page has no session of an account (none active, the root, or another account's session)
+sub _locale_of {
+    my ($acct) = @_;
+    return undef unless defined $active;
+    my $rel = _active_rel();
+    return undef unless defined $rel and _owns($acct, $rel);
+    my $owner = _project_account($rel);
+    return (defined $owner and defined ai::locale_file($owner)) ? $owner : undef;
+}
+
+# the locale settings of that account, as kept (null when there is none to show)
+sub _locale_data {
+    my ($acct) = @_;
+    my $owner = _locale_of($acct);
+    return defined $owner ? ai::locale_settings($owner) : undef;
+}
+
 sub _master_state {
     my ($acct) = @_;
     # another account's session is not named to this one
@@ -361,6 +379,7 @@ sub _master_state {
     return {
         session => $name,
         project => (length($name) ? (ai::session_project($name) // '') : ''), # account/project, for the page's line
+        locale  => _locale_data($acct), # the units and the place of the account (the page's settings)
         model   => $model_of{$name} // '',
         tools   => _tool_totals($name), # the session's tool calls and their time (the page's header)
         busy    => ($w && $w->{busy}) ? \1 : \0,
@@ -1865,6 +1884,22 @@ sub _dispatch {
     if($p eq '/state' and $m eq 'GET'){
         return _json($cn, 200, _master_state($acct));
     }
+    # the locale settings of the active session's account (the page's settings; see ai::locale_line)
+    if($p eq '/settings' and $m eq 'GET'){
+        return _json($cn, 200, {locale => _locale_data($acct)});
+    }
+    if($p eq '/settings' and $m eq 'POST'){
+        my $d = eval { $::JSON->decode($body // '') };
+        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, city, lat and lon'})
+            unless ref $d eq 'HASH';
+        my $owner = _locale_of($acct);
+        return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the settings for'})
+            unless defined $owner;
+        my ($s, $err) = ai::locale_set($owner, $d);
+        return _json($cn, 400, {error => $err}) unless $s;
+        publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too
+        return _json($cn, 200, {locale => $s});
+    }
     if($p eq '/file' and $m eq 'GET'){
         return _file($cn, $acct, $q);
     }
@@ -1878,7 +1913,7 @@ sub _dispatch {
         close($vfh);
         return _respond($cn, 200, 'text/javascript; charset=utf-8', $js);
     }
-    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|rewind|restart|file)$};
+    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|rewind|restart|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }
 

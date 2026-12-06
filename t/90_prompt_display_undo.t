@@ -26,26 +26,18 @@ sub sys_prompt {
     return (ai::load_messages())[0]{content};
 }
 
-# the date: coarse by default, configurable
+# no date in the prompt: the datetime tool gives it, so the start of a request never changes with the month
 {
-    my $tmp = TestAI::setup(AI_PROMPT_DATE => undef);
-    my $month = POSIX::strftime("%B %Y", localtime());
-    like(sys_prompt(), qr/\n\nCurrent date: \Q$month\E\n\z/, "date: month and year by default ($month)");
-    unlike(sys_prompt(), qr/\d\d:\d\d/, "date: no time of day");
-    foreach my $case ([year => '%Y'], [day => '%Y-%m-%d'], [month => '%B %Y'], ['%d/%m/%Y' => '%d/%m/%Y']){
-        local $::ORIG_ENV{AI_PROMPT_DATE} = $case->[0];
-        is(ai::prompt_date(), POSIX::strftime($case->[1], localtime()), "date: AI_PROMPT_DATE=$case->[0]");
-    }
-    foreach my $off ('none', 'off', '0', ''){
-        local $::ORIG_ENV{AI_PROMPT_DATE} = $off;
-        is(ai::prompt_date(), '', "date: AI_PROMPT_DATE='$off' leaves it out");
-        unlike(ai::system_prompt(), qr/Current date/, "date: '$off' no line in the prompt");
-    }
+    TestAI::setup();
+    unlike(sys_prompt(), qr/Current date/, "no date: the system prompt has no date line");
+    my $month = POSIX::strftime("%B", localtime());
+    unlike(sys_prompt(), qr/\Q$month\E/, "no date: no month name in the system prompt ($month)");
+    unlike(sys_prompt(), qr/\d\d:\d\d/, "no date: no time of day");
 }
 
 # project instructions
 {
-    my $tmp = TestAI::setup(AI_PROJECT_FILE => undef, AI_PROMPT_DATE => 'year');
+    my $tmp = TestAI::setup(AI_PROJECT_FILE => undef);
     unlike(sys_prompt(), qr/PROJECT INSTRUCTIONS/, "project: nothing without a file");
     mkdir "$tmp/proj" or die $!;
     chdir("$tmp/proj") or die $!;
@@ -53,8 +45,8 @@ sub sys_prompt {
     cmd("/clear");
     my $p = sys_prompt();
     like($p, qr/\n\n\*\*PROJECT INSTRUCTIONS\*\* \(from AGENTS\.md in the working directory\)\n\n# Rules\n- never use threads\n/, "project: AGENTS.md of the working directory is in the prompt");
-    like($p, qr/\AYou are a master developer.*LIST OF TOOLS.*PROJECT INSTRUCTIONS.*Current date: \d{4}\n\z/s, "project: template, tools, project, date - the stable parts first");
-    like(ai::subagent_prompt(), qr/You are a sub-agent.*PROJECT INSTRUCTIONS.*never use threads.*Current date/s, "project: sub-agents get it too");
+    like($p, qr/\AYou are a master developer.*LIST OF TOOLS.*PROJECT INSTRUCTIONS.*never use threads\n\z/s, "project: template, tools, project - the stable parts first");
+    like(ai::subagent_prompt(), qr/You are a sub-agent.*PROJECT INSTRUCTIONS.*never use threads/s, "project: sub-agents get it too");
 
     {
         local $::ORIG_ENV{AI_PROJECT_FILE} = "CLAUDE.md, missing.md AGENTS.md";
@@ -76,7 +68,7 @@ sub sys_prompt {
 
 # the start of the conversation never changes: what a prefix cache needs
 {
-    my $tmp = TestAI::setup(AI_PROJECT_FILE => undef, AI_PROMPT_DATE => '%Y-%m-%d %H:%M:%S');
+    my $tmp = TestAI::setup(AI_PROJECT_FILE => undef);
     mkdir "$tmp/proj" or die $!;
     chdir("$tmp/proj") or die $!;
     ai::spew("AGENTS.md", "version one\n");

@@ -2665,15 +2665,89 @@ sub system_prompt {
     return $prompt.prompt_context();
 }
 
-# The date for the system prompt, as coarse as AI_PROMPT_DATE says: none,
-# year, month (default), day, or a strftime format. A date that changes
-# often would change the start of every request, and that is what an API
-# caches on.
-sub prompt_date {
-    my $g = $::ORIG_ENV{AI_PROMPT_DATE} // 'month';
-    return '' if $g =~ m/^(?:|none|off|no|0)$/i;
-    my %fmt = (year => '%Y', month => '%B %Y', day => '%Y-%m-%d');
-    return POSIX::strftime($fmt{lc $g} // $g, localtime());
+# --- locale: the units and the place of the user ---------------------------------
+# The page keeps them for each account: the account is the directory under the root that a project is in, and
+# the settings are $BASE_DIR/locale/<account>.json. A session's system prompt has one line of them, made when
+# the session is (prompt_context): a change reaches the sessions made after it, and a /clear.
+
+our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '');
+
+# the account of a directory under the root: the first name below the root (a project's account); undef for
+# the root, for a directory outside it, and for a name that cannot be a directory of the root
+sub locale_account {
+    my ($dir) = @_;
+    $dir //= $WORKSPACE;
+    return undef unless defined $ROOT and defined $dir and $dir =~ m{\A\Q$ROOT\E/([^/]+)(?:/|\z)};
+    return locale_file($1) ? $1 : undef;
+}
+
+# the file of an account's settings; undef when there is no state dir or the name is not a plain one
+sub locale_file {
+    my ($account) = @_;
+    return undef unless defined $BASE_DIR and defined $account and $account =~ m/\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z/;
+    return "$BASE_DIR/locale/$account.json";
+}
+
+# the settings of an account as they are kept: the defaults for what is not there or is not valid
+sub locale_settings {
+    my ($account) = @_;
+    my $file = locale_file($account);
+    my $data = defined $file ? slurp($file) : undef;
+    my $in   = defined $data ? eval {$::JSON->decode($data)} : undef;
+    my ($s)  = locale_clean(ref $in eq 'HASH' ? $in : {});
+    return $s // {%LOCALE_DEFAULT};
+}
+
+# the settings checked and made canonical: the units by name, the city as one line of letters, digits and a
+# few marks (up to 80 characters), and the place as a latitude and a longitude given together, or neither.
+# Returns the settings, or undef and what is wrong with them.
+sub locale_clean {
+    my ($in) = @_;
+    my $unit = lc($in->{temperature} // 'celsius');
+    return (undef, "temperature: celsius or fahrenheit") unless $unit =~ m/\A(?:celsius|fahrenheit)\z/;
+    my $measures = lc($in->{measures} // 'metric');
+    return (undef, "measures: metric or imperial") unless $measures =~ m/\A(?:metric|imperial)\z/;
+    my $city = $in->{city} // '';
+    $city =~ s/\A\s+|\s+\z//g;
+    $city =~ s/\s+/ /g;
+    return (undef, "city: letters, digits and . , ' ( ) / - (up to 80)")
+        unless $city eq '' or $city =~ m/\A[\p{L}\p{N} .,'()\/-]{1,80}\z/;
+    my ($lat, $lon) = map {my $v = $in->{$_} // ''; $v =~ s/\A\s+|\s+\z//g; $v} qw(lat lon);
+    if (length($lat) or length($lon)) {
+        return (undef, "lat and lon go together: give both, or neither") unless length($lat) and length($lon);
+        return (undef, "lat: a number from -90 to 90") unless $lat =~ m/\A-?\d{1,2}(?:\.\d{1,6})?\z/ and abs($lat) <= 90;
+        return (undef, "lon: a number from -180 to 180") unless $lon =~ m/\A-?\d{1,3}(?:\.\d{1,6})?\z/ and abs($lon) <= 180;
+        $lat = sprintf('%.4f', $lat);
+        $lon = sprintf('%.4f', $lon);
+    }
+    return {temperature => $unit, measures => $measures, city => $city, lat => $lat, lon => $lon};
+}
+
+# keeps the settings of an account (the page's save): the settings kept, or undef and what is wrong
+sub locale_set {
+    my ($account, $in) = @_;
+    my $file = locale_file($account) // return (undef, "no account to keep the settings for");
+    my ($s, $err) = locale_clean(ref $in eq 'HASH' ? $in : {});
+    return (undef, $err) unless $s;
+    my $dir = "$BASE_DIR/locale";
+    if (!-d $dir) { mkdir($dir) or return (undef, "cannot make $dir: $!") }
+    eval {spew($file, $::JSON->encode($s)."\n"); 1}
+        or return (undef, "cannot keep the settings: ".($@ =~ s/\s+\z//r));
+    return $s;
+}
+
+# the line of the system prompt, when there is something to tell: a unit that is not the default, or a place.
+# Nothing for the defaults (Celsius, metric, no place), so a user who set nothing has the prompt there was.
+sub locale_line {
+    my $s = locale_settings(locale_account());
+    my @where = grep {length} ($s->{city}, length($s->{lat}) ? "lat $s->{lat}, lon $s->{lon}" : '');
+    my $fahrenheit = $s->{temperature} eq 'fahrenheit';
+    my $imperial   = $s->{measures} eq 'imperial';
+    return '' unless @where or $fahrenheit or $imperial;
+    my $r = "The user's locale: ".($fahrenheit ? 'Fahrenheit' : 'Celsius')." temperatures, "
+        .($imperial ? 'imperial' : 'metric')." measures";
+    $r .= ". Location: ".join(', ', @where) if @where;
+    return "$r.\n";
 }
 
 # The instructions of the project in the working directory (AGENTS.md, or what
@@ -2694,8 +2768,9 @@ sub project_instructions {
     return $r;
 }
 
-# What a system prompt ends with: the project instructions and the date. The
-# most stable parts of the prompt come first, these last.
+# What a system prompt ends with: the project instructions, the workspace and the
+# locale. The most stable parts of the prompt come first, these last. There is no
+# date here: the datetime tool gives it, so the start of a request never changes.
 # The system prompt is made once, when a session starts (and on /clear and
 # /prompt), and stored in the chat file. It is never changed behind the back
 # of the model: the start of the conversation stays byte for byte the same,
@@ -2711,8 +2786,8 @@ sub prompt_context {
              .", but only write in this directory and in ".tmpdir().".\n"
             if sandbox_state() eq 'on';
     }
-    my $date = prompt_date();
-    $r .= "\n\nCurrent date: $date\n" if length($date);
+    my $locale = locale_line();
+    $r .= "\n\n$locale" if length $locale;
     return $r;
 }
 
@@ -5974,6 +6049,12 @@ EOb
         },
         required => ["language"],
     },
+    datetime => {
+        description => "the current date and time: the weekday, the date and the clock of this machine with its time zone, and the same in UTC. Ask it for anything about today, the date or the time: the system prompt does not say them, and a date you know can be out of date",
+        syntax => "///DATETIME_4b8e\nDATETIME_4b8e",
+        properties  => {},
+        required => [],
+    },
     };
 
     # derive from the syntax: the tag (BASH_7c48, also the name of the sub that
@@ -7727,6 +7808,14 @@ sub switch_session_5a1f {
 }
 
 # models: the models of every provider of the chat, as provider/id
+# the current time, for the datetime tool: the clock of this machine with its zone, and UTC. The date is not in the
+# system prompt (it would change the start of every request), the model asks for it here.
+sub datetime_4b8e {
+    my $now = time();
+    return "now: ".POSIX::strftime("%A %Y-%m-%d %H:%M:%S %Z (UTC%z)", localtime($now))
+        ."; in UTC ".POSIX::strftime("%Y-%m-%d %H:%M:%S", gmtime($now));
+}
+
 sub models_3c9a {
     my ($t_args) = @_;
     my $filter = utils::trim($t_args->[0] // '');

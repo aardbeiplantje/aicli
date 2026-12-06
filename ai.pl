@@ -621,9 +621,10 @@ by B<bash> or B<perl> are not covered.
 
 The system prompt of a session is the prompt template, the tools (template
 C<coder>), the project instructions (F<AGENTS.md> of the working directory,
-see B<AI_PROJECT_FILE>) and the date (only the month by default, see
-B<AI_PROMPT_DATE>). It is built once, when the session starts, and stored with
-the conversation; B</clear> and B</prompt> build it again.
+see B<AI_PROJECT_FILE>) and the user's units and place (the page's settings, kept
+per account). The date is not in it: the C<datetime> tool gives it. It is built
+once, when the session starts, and stored with the conversation; B</clear> and
+B</prompt> build it again.
 
 The start of a conversation is never rewritten afterwards: each request is the
 previous one plus the new messages, byte for byte, so that the prompt (prefix)
@@ -1313,12 +1314,6 @@ Default: C<AGENTS.md>
 =item B<AI_PROJECT_FILE_MAX>
 
 Maximum number of bytes taken from a project instruction file. Default: 32768
-
-=item B<AI_PROMPT_DATE>
-
-How precise the date in the system prompt is: C<none>, C<year>, C<month>,
-C<day>, or a strftime(3) format. Coarse on purpose: the system prompt starts
-every request, a date that changes often defeats caching. Default: C<month>
 
 =item B<AI_THINKING_VIEW>
 

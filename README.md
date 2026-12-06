@@ -246,7 +246,7 @@ Shift+Enter starts a new line, Stop ends the turn. Two looks (`simple`, like
 the terminal, and `cards`) and a theme (system, light, dark, amber, matrix, solarized, paper, neon) are chosen in the
 header and remembered in the browser. The mic records in the browser and sends
 the recording to `AI_ASR_URL`; without a recognizer, or when it is not
-reachable, the mic is off and the page says why. The model, the look and the theme are in the ☰ menu (phones and desktops alike); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
+reachable, the mic is off and the page says why. The model, the look, the theme and the settings (the units and the place, see the system prompt) are in the ☰ menu (phones and desktops alike); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
 the chat as it does without the interface.
 
@@ -316,6 +316,7 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
 | `rename_session` | rename this session in the web interface's list; it is done when the answer is over (the page shows it until then, a refresh too); refused for a name in use or a bad one | an event to the master, which renames it when the turn is over; main chat only |
 | `models` | the models of every provider of the chat, as `provider/id` (every page of each list), with what each one is when the list says it (its `kind` or `capabilities`: a chat model and what it can do, or the image, sound, speech, transcription, embedding or 3D model and the tool that uses it), the context size when known and the current one marked; an optional filter on the ids or the kinds | HTTP in the chat's flow, main chat only |
 | `model` | switch the chat to one of them, `provider/id`, for the next message (only a chat model, or one the list says nothing about: a 3D or image model is refused, with its tool named; this answer finishes with the current model; a bare or partial id works when it is unique, e.g. `qwen3.6`); the provider and the model are kept in the session | the session's files, main chat only |
+| `datetime` | the current date and time: the weekday, the date and the clock of this machine with its zone, and the same in UTC; no argument | reads only, in-process |
 | `devel` | what a language has installed, with versions: `perl` (modules under @INC), `python` (packages), `lua` (rocks), `c` (pkg-config), `bash` (tools on the PATH); an optional name filter | reads only, in a forked child |
 | `image` | a picture (PNG, JPEG, GIF or WebP) in the workspace, sent with the next message; a bigger one is made smaller with ImageMagick; only offered with `AI_VISION=1` | Perl, and ImageMagick in a forked child |
 | `convert` | a picture converted with ImageMagick: a smaller size, a crop, a turn, another format by the output name (png, jpg, gif, webp, bmp, tif), the quality, and the colours: `gray` (black and white) or `sepia` (nothing else changes the colours). Metadata is removed. A file of the output name already there is kept: the picture goes to the first free name (`name-2.jpg`, ...). Only offered where ImageMagick is installed | ImageMagick in a forked child, no shell, with `ai/imagemagick/policy.xml` |
@@ -429,11 +430,12 @@ or `perl` do to files is not covered.
 ### System prompt and caching
 
 The system prompt of a session is: the prompt template, the tools (`coder`),
-the project instructions and the date, in that order, the most stable parts
+the project instructions and the user's locale, in that order, the most stable parts
 first. Project instructions are the `AGENTS.md` of the working directory
-(`AI_PROJECT_FILE` for other names, empty for none). The date is only the
-month by default (`AI_PROMPT_DATE`: `none`, `year`, `month`, `day` or a
-`strftime` format).
+(`AI_PROJECT_FILE` for other names, empty for none). The locale is one line when the
+user set one: a unit that is not the default (Celsius, metric), or a place (a city, a
+latitude and a longitude), as the page's settings keep them for the account. There is
+no date in the prompt: the `datetime` tool gives the date and the time.
 
 It is built once, when the session starts, and stored. Later requests are that
 same text plus what was said since, byte for byte (JSON is written with sorted
@@ -738,7 +740,6 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_SANDBOX_READ` | limit what they read: `system`, or more paths besides the system | read everything |
 | `AI_PROJECT_FILE` | project instruction files to add to the system prompt, empty for none | `AGENTS.md` |
 | `AI_PROJECT_FILE_MAX` | max bytes taken from such a file | 32768 |
-| `AI_PROMPT_DATE` | date in the system prompt: `none`, `year`, `month`, `day` or a `strftime` format | `month` |
 | `AI_THINKING_VIEW` | how the thinking is shown: `spin` (a spinner in the status line, and how long it took), `text` (streamed in its color), `off`; `/thinking-view` changes it for the run | spin |
 | `AI_SHOW_THINKING` | 0 hides the thinking (the same as `AI_THINKING_VIEW=off`) | 1 |
 | `AI_TOOL_TIMEOUT` | seconds for a bash/perl/grep tool, 0 = no limit | 120 |

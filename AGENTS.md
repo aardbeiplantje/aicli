@@ -44,7 +44,8 @@ These are requirements, not suggestions.
   `/prompt`); every request must be the previous one plus new messages, byte
   for byte, or the prefix cache of the API is lost. No timestamps, counters or
   re-read files in the system prompt or in old messages, JSON stays canonical
-  (`$::JSON`). The date in the prompt is coarse (`AI_PROMPT_DATE`, month).
+  (`$::JSON`). The prompt has no date: the `datetime` tool gives it, so the start of a request does not change with
+  the month. The user's locale (units and place) is one line of the prompt, kept per account.
   Context compaction is the only exception, and only when it is needed.
   `t/90_prompt_display_undo.t` checks this on the raw request bytes.
 - **What the model gets and what the user sees are separate**: display code
@@ -162,6 +163,11 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   goes on in the service; only the limit (`AI_3D_TIMEOUT`) ends such a watch, and a busy service (429) still does. A
   limit's cancel says whether the service took the DELETE. The user's check on 2026-12-05 says a 3D job works now. The
   start with no answer is open (the service's side; PLAN.md, "Open: 3D models").
+- December 2026, the page's settings (`GET`/`POST /settings`, the menu's settings group, `t/176`): the units (Celsius or
+  Fahrenheit, metric or imperial) and the place (a city, a latitude and a longitude) of the account of the active session.
+  They are kept per account (`ai::locale_set`), the state event carries them (`locale`), and a new session's prompt has them
+  in one line (`locale_line()`). A session made before keeps the prompt it started with. The date is not in the prompt any
+  more (`AI_PROMPT_DATE` is gone): the `datetime` tool gives it (`t/177`), so the start of a request does not change with the month.
 - What is open is in PLAN.md. What is built is in README.md and in this
   "Status", not in PLAN.md.
 
@@ -225,7 +231,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   there, in the main flow, never in a request). `check_voice()` asks the recognizer (AI_ASR_URL)
   for a GET at start and after a failed recognition: the state's `voice` (`ok`,
   `none`, `unreachable`) disables the mic on the page, and stderr says why.
-  The listener is `IO::Socket::IP` with `ReuseAddr`, so a stop and a start on
+  The page's settings: `GET`/`POST /settings` (`_locale_of`: the active session's account; `ai::locale_set`), and the state event's `locale`. The listener is `IO::Socket::IP` with `ReuseAddr`, so a stop and a start on
   the same port work. TLS (`--tls-cert`, `--tls-key`): `_tls_context()` loads
   the certificate once; each client gets a `Net::SSLeay` object on its
   non-blocking socket. `_handshake()` runs on the loop (a 10 s limit),
@@ -561,8 +567,14 @@ It cannot start agents. It stops after `AI_AGENT_MAX_TURNS` tool turns (default 
 
 `system_prompt()` = prompt file of the session + `prompt::<template>::prompt()`
 (tools, not with native calls: the API has them) + `prompt_context()`: `project_instructions()` (`AGENTS.md` of the
-working directory, `AI_PROJECT_FILE`) and `prompt_date()`. Most stable first.
+working directory, `AI_PROJECT_FILE`), `locale_line()` (the locale, below: nothing for the defaults) and nothing for the date: the `datetime` tool
+gives it. Most stable first.
 Sub-agents: `subagent_prompt()`, same parts without the `agent` tool.
+
+`locale_line()`: the units (Celsius or Fahrenheit, metric or imperial) and the place (a city, a latitude and a longitude)
+of the account (a line only when a unit is not the default or a place is set) whose directory the workspace is in (`locale_account()`). The page keeps them in `$BASE_DIR/locale/<account>.json`
+(`locale_clean()` checks them, `locale_set()` keeps them, `locale_settings()` reads them: the defaults for what is missing or
+not valid). The prompt is made when a session is, so a session made after a change has it, and one made before keeps its prompt.
 
 ## Display, diffs, undo
 
@@ -631,6 +643,7 @@ How they run:
 | create_session | `create_session_9d4e` takes an optional name (checked: a valid name, not taken, also not one made in this answer), else makes one (`session-` and an id), and emits `create`; the master's `_create_session` makes the session in the project of the session that asked (`init_session`, its `cwd`), checks the name, and lists it. `%tools::CREATED` lets `switch_session` name a session made in the same answer. No delete tool, on purpose. Only where `$EVENT_SINK` is set, not for sub-agents |
 | switch_session | `switch_session_5a1f` checks the name (exists, not this one, same project) and emits `switch`; the master keeps it in `%pending_switch` and `_apply_pending` switches the page when the turn is over, if the page is still on that session (then the pending rename, if any). The state carries `switch` for a refresh. Only where `$EVENT_SINK` is set, not for sub-agents |
 | rename_session | `rename_session_8f2c` checks the name and emits `rename`; the master (`ui::_worker_event`) keeps it in `%pending_rename` and calls `_apply_rename` when the session's turn is over with nothing queued (`_rename_session` ends the worker, moves the directory, the page follows); the state carries `rename` until then, so a refresh shows it. Only where `$EVENT_SINK` is set, not for sub-agents |
+| datetime | `datetime_4b8e`: the weekday, the date and the clock of this machine with its zone, and the same in UTC; no argument. In-process (`time()`, `POSIX::strftime`), offered to sub-agents too |
 | models, model | `models`: `all_models()` and `model_about()` (what each model is: the `kind` of the list, kept in `%MODEL_KIND` by `fetch_models()`, else its capabilities; the tool that uses a generator's model) (`fetch_models()` of every provider: Anthropic pages its list, `after_id`), the filter as a regex on the ids, the context from `MODEL_CONTEXT`; `model`: a choice must be in the list (`resolve_model()`, which also takes a unique part of the id), then it waits in `$PENDING_MODEL` and `apply_pending_model()` (at the start of `chat_completion()`) calls `set_model()`, which writes the session's model and provider files and emits a `model` event. Both are main chat only (`available` is false for sub-agents): a sub-agent cannot wait for the list, and does not switch the model. A model that is not a chat model (`chat_model_error()`) is refused by `model` and `set_model()` (the page, `/model`), and the page's choices (`ui::_models_data`) leave it out |
 | devel | a probe per language in `%DEVEL_PROFILE`: `perl` reads the `$VERSION` of each `.pm` under `@INC` (nothing is loaded), `bash` looks at the PATH, the others run their list tool (`python3`, `luarocks`, `pkg-config`) through `_run`; the list is cached per process in `%DEVEL_CACHE`, and a missing program is an answer, not an error. The count is of entries: the first line of a list with `header` (python's and perl's version) is not one, a line matching the profile's `absent` (bash's "not on the PATH") is shown but not counted, and the count names the unit (`unit`: packages, modules, rocks, programs). The system prompt does not carry it, the model asks |
 | convert | ImageMagick (`magick` or `convert`, `_magick()`) in a forked child through `_run` (`_magick_run`, `_magick_args`): the colour (`gray`, `sepia`) is `-colorspace Gray` or `-sepia-tone 80%`, given only when asked for; the output goes to `free_name()`'s next name when that one is taken, and the result is `wrote NAME: converted ...`; a list, no shell, the input checked by its first bytes (`_picture_ok()`), the output written to a temp name and renamed when it worked, `_changing(..., binary => 1)` for the journal. Works for sub-agents too (a job) |
@@ -803,6 +816,8 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/153_qr.t` | the QR tools: `qr_encode` (qrencode: the text after `--`, the size and level, the defaults, a taken name goes to the next free one, the refusals, the file offered in a turn), `qr_decode` (zbarimg: the text, no code as the answer "no code", a failure with its output, a non-picture refused, a path out of the workspace refused); stand-in programs, the real qrencode round trip, the real zbarimg round trip when installed; no program on the PATH: the tool is not offered |
 | `t/152_binary_display.t` | a tool result that is not text (NUL bytes, or not UTF-8) is shown as its size in both displays (`ai::binary_note`, `ai::is_binary`), the model still gets all of it; a text read shows its lines; a change to a binary file (`_changing`: old or new binary) is "a binary file" in the diff, a text change keeps its diff |
 | `t/175_revert_running.t` | a revert while a turn runs (worker.pm, ui.pm): the turn is cancelled (`$::ABORT`), the exchange stays until it has ended, then it comes out before the next input is taken (the history goes to the page), the revert is not refused; a revert with no turn takes the exchange out at once; a count that is not a number does nothing |
+| `t/177_datetime.t` | the `datetime` tool: offered with no argument (sub-agents too), the result is the weekday, the date and the clock with its zone, then UTC (the clock is now); a native call and a text call both run it and its result is in the chat |
+| `t/176_locale.t` | the locale of an account: the units and the place (the defaults, the case of a unit, the refusals: a unit or measures that are not listed, marks in the city, a city over 80 characters, a latitude without a longitude, coordinates out of range), kept per account (one file; a file that is not JSON gives the defaults; a name that is not an account is not kept), the account of a directory under the root, the prompt's line (the units always, the place when given), a session made after a change has it and one made before keeps it; `GET`/`POST /settings` (the active session's account, the local operator's view, another account refused with 409, a bad value 400, the state's `locale`, PUT 405) |
 | `t/174_watch_file.t` | `watch-file.sh`: a file that appears runs the command after it and is taken away; no file, no run; usage (exit 2); a failing command is logged with its exit code and the watch goes on; a touch during a run starts the next run; an interrupt of the group during a run leaves no file; the log: the default `watch-file.log` in the directory it runs in, `-l` names another, the command's stderr in it, the stop line; the option with no value refused (exit 2) |
 | `t/173_capture.t` | `TestAI::capture`: what a block printed, an error in the block, and no capture file left behind, not even when the test is killed |
 | `t/172_sse_reader.t` | the event reader the tests share (`t/lib/SSE.pm`, used by t/100 and t/102): a keep-alive comment (": ping") in the same read as an event, in front of it or between events, does not hide the events behind it |
@@ -891,6 +906,9 @@ The checks are in `tools/ui-check/`:
 - `revert-picture.js`: a picture the model looked at (the image tool, after a job's result: "inspect" in the
   question) is not a question of the user: one revert takes the whole exchange out, and a reload shows it gone.
   Needs `AI_IMAGE=1 AI_VISION=1`, the fake services and a fresh fixture.
+- `settings.js`: the settings group of the menu on a project of the account `acme`: the defaults, a save kept for the
+  account, the values after a reload, a bad city refused, and a new session whose system prompt ends with the locale line.
+  Needs a fresh fixture (`start-server.sh`).
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.
 - `qr-phone.js`: the login on another device on a phone-sized view and a desktop one: the menu's QR box is on

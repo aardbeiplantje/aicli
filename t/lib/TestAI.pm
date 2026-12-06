@@ -32,8 +32,7 @@ sub setup {
         AI_SHOW_USAGE   => 0,
         AI_THINKING_VIEW => 'text', # the streamed thinking the older tests look at; the spinner has its own tests
         AI_TOOL_DISPLAY => 'full', # and the same for the brief tool display,
-        AI_PROMPT_DATE  => 'none', # the date and the project file in the prompt
-        AI_PROJECT_FILE => '',
+        AI_PROJECT_FILE => '', # the project file in the prompt
         AI_GLYPHS       => "unicode", # the status glyphs, whatever the locale of the test run
         AI_TOOL_CALLS   => "text", # the text syntax, the tests script it; native calls have t/86
         %env,
