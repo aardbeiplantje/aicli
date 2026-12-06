@@ -1,0 +1,8 @@
+Fonts of the web interface (ai/ui/vendor/fonts)
+
+vt323-latin-400.woff2
+  VT323, a pixel font for terminals. Copyright 2011, The VT323 Project Authors
+  (peter.hull@oikoi.com). Licence: SIL Open Font License, Version 1.1 (VT323-OFL.txt).
+  Version 5.3.1, from the npm package @fontsource/vt323 (its file
+  vt323-latin-400-normal.woff2, the Basic Latin and Latin-1 characters), renamed.
+  SHA-256: 8ddbebcc1048154132e1d78eb9b1f7850bca1b7d857035ccf1cb4318ebc615b6

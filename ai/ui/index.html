@@ -14,7 +14,14 @@
   html, body { min-height: 100%; }
   /* the chat's text size: --text, 17 px on a desktop, smaller on a phone (below), or the menu's choice (data-size) */
   html { --text: 17px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: var(--text, 17px)/1.5 var(--sans); -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: calc(var(--text, 17px) * var(--fscale, 1))/1.5 var(--sans); -webkit-text-size-adjust: 100%; }
+  /* the font choice of the menu (data-font, kept in this browser): the default is the look's own (the monospace
+     of the simple look, the system's in the cards look); "pixel" is VT323, a terminal's pixel font, with the chat's
+     monospace and sans text alike. Its letters are smaller than the system's, so the size is raised (--fscale).
+     The file is ai/ui/vendor/fonts (SIL Open Font License, see its NOTICE). */
+  @font-face { font-family: "VT323"; font-style: normal; font-weight: 400; font-display: swap;
+               src: url("/vendor/fonts/vt323-latin-400.woff2") format("woff2"); }
+  html[data-font="pixel"] { --mono: "VT323", ui-monospace, monospace; --sans: "VT323", ui-monospace, monospace; --fscale: 1.2; }
 
   header { position: sticky; top: 0; z-index: 2; display: flex; gap: 12px; align-items: center; justify-content: space-between;
            padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 13px; }
@@ -190,7 +197,7 @@
   .wait { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
 
   /* simple: the terminal */
-  html[data-look="simple"] body { font-family: var(--mono); font-size: calc(var(--text, 17px) - 1px); line-height: 1.5; }
+  html[data-look="simple"] body { font-family: var(--mono); font-size: calc((var(--text, 17px) - 1px) * var(--fscale, 1)); line-height: 1.5; }
   html[data-look="simple"] header { font-family: var(--mono); }
   html[data-look="simple"] .user { color: var(--accent); margin-top: 18px; }
   html[data-look="simple"] .user::before { content: "> "; color: var(--muted); }
@@ -274,6 +281,10 @@
         <option value="normal">normal</option>
         <option value="large">large</option>
       </select></label>
+      <label>font <select id="font" aria-label="font">
+        <option value="default">default</option>
+        <option value="pixel">pixel</option>
+      </select></label>
       <label>theme <select id="theme" aria-label="theme">
         <option value="system">system</option>
         <option value="light">light</option>
@@ -283,6 +294,7 @@
         <option value="solarized">solarized</option>
         <option value="paper">paper</option>
         <option value="neon">neon</option>
+        <option value="msx">msx</option>
       </select></label>
     </div>
     <div id="settings" class="group">
@@ -432,7 +444,7 @@
 
   // the theme: the system's by default; a name of the list when chosen
   // (remembered). The model may pick one too, then it is not remembered.
-  var THEMES = ["system", "light", "dark", "amber", "matrix", "solarized", "paper", "neon"];
+  var THEMES = ["system", "light", "dark", "amber", "matrix", "solarized", "paper", "neon", "msx"];
   var theme = document.getElementById("theme");
   function setTheme(name, remember) {
     if (THEMES.indexOf(name) < 0) { name = "system"; }
@@ -461,6 +473,21 @@
   try { savedSize = localStorage.getItem("aicli-size"); } catch (e) { /* no storage */ }
   setSize(savedSize || "auto");
   size.addEventListener("change", function () { setSize(size.value); });
+
+  // the font of the chat: the look's own by default, or the pixel font (remembered in this browser)
+  var FONTS = ["default", "pixel"];
+  var font = document.getElementById("font");
+  function setFont(name) {
+    if (FONTS.indexOf(name) < 0) { name = "default"; }
+    if (name === "default") { document.documentElement.removeAttribute("data-font"); }
+    else { document.documentElement.setAttribute("data-font", name); }
+    font.value = name;
+    try { localStorage.setItem("aicli-font", name); } catch (e) { /* no storage: the default */ }
+  }
+  var savedFont = null;
+  try { savedFont = localStorage.getItem("aicli-font"); } catch (e) { /* no storage */ }
+  setFont(savedFont || "default");
+  font.addEventListener("change", function () { setFont(font.value); });
 
   // Markdown of an answer, as DOM nodes: never HTML from the text. Blocks:
   // headings, paragraphs, lists, tables, quotes, rules, fenced code. Inline: code, bold,

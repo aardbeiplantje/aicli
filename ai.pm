@@ -25,7 +25,7 @@ BEGIN {
 our ($api_key, $AI_ENDPOINT_URL, $SESSION_MODEL, $provider_name);
 our ($MAIN_PROVIDER, $MAIN_ENDPOINT, $MAIN_KEY); # the provider chat_setup chose, its endpoint and key
 # the colour themes of the web interface, the names of its page (ai/ui/index.html)
-our @THEMES = qw(system light dark amber matrix solarized paper neon);
+our @THEMES = qw(system light dark amber matrix solarized paper neon msx);
 our @ALL_MODELS; # [provider, id] pairs of the last listing of every provider
 our ($AI_SESSION_DIR, $HISTORY_FILE, $PROMPT_FILE, $STATUS_FILE, $BASE_DIR, $AI_PROMPT_TEMPLATE, $AI_PROMPT_TEMPLATE_FILE, $AI_SESSION, $SESSIONS_DIR, $AI_PROVIDER, $AI_URL);
 our $cmds;

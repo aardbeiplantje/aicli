@@ -333,6 +333,13 @@ SKIP: {
     my @options = $html =~ m/<option value="(\w+)">\w+<\/option>/g;
     my %in_list = map {($_ => 1)} @ai::THEMES;
     ok(scalar(grep {$in_list{$_} || $_ eq 'system'} @options) >= @ai::THEMES, "themes: the dropdown offers them");
+
+    # every theme but the system's and the light (the default) has its colours in theme.css
+    open(my $css, '<', "$FindBin::Bin/../ai/ui/theme.css") or die "no theme.css: $!";
+    my $style = do { local $/; <$css> };
+    close($css);
+    my @missing = grep {$_ ne 'system' && $_ ne 'light' && $style !~ m/:root\[data-theme="\Q$_\E"\]\s*\{/} @ai::THEMES;
+    is_deeply(\@missing, [], "themes: each one has its colours in theme.css");
 }
 
 # --- what happens goes to stderr in web mode -----------------------------------

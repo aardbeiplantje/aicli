@@ -243,6 +243,8 @@ sub mock_models {
     my $err = eval {tools::theme_5c2e(['<style>body{}</style>']); 1} ? '' : $@;
     like($err, qr/no theme/, "theme: anything else is refused, no code goes to the page");
     is(scalar(@got), 1, "theme: nothing sent for a refusal");
+    is(tools::theme_5c2e(['MSX']), "the web interface is now msx\n", "theme: the msx one is a name of the list too");
+    is_deeply($got[1], ['theme', {text => 'msx'}], "theme: msx goes to the page as its name");
     {
         local $ai::IN_AGENT = 1;
         my %sub = map {($_->{function}{name} => 1)} @{tools::native_list(exclude => ['agent', 'image'])};

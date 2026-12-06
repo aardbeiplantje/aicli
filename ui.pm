@@ -1977,6 +1977,16 @@ sub _dispatch {
         close($vfh);
         return _respond($cn, 200, 'text/javascript; charset=utf-8', $js);
     }
+    # the pixel font of the page's font choice (ai/ui/vendor/fonts: the file and its NOTICE and licence)
+    if($m eq 'GET' and $p =~ m{\A/vendor/fonts/([A-Za-z0-9_-]+\.woff2)\z}){
+        my $font_file = File::Basename::dirname($html_file)."/vendor/fonts/$1";
+        open(my $ffh, '<:raw', $font_file) and -f $font_file
+            or return _respond($cn, 404, 'text/plain', "no such file\n");
+        local $/;
+        my $font = <$ffh>;
+        close($ffh);
+        return _respond($cn, 200, 'font/woff2', $font);
+    }
     return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|settings/position|rewind|restart|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }

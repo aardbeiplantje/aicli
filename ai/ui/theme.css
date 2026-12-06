@@ -41,3 +41,12 @@
   --bg: #0b0716; --fg: #f0e6ff; --muted: #8f7fb8; --line: #2a1f4a;
   --user-bg: #1d1238; --blue: #4dc3ff; --err: #ff3e9a; --accent: #00f0ff;
 }
+/* an MSX (1983, a Z80 with MSX BASIC): the colours of its TMS9918 screen as BASIC starts it (white
+   on dark blue, the border cyan), the text in the monospace font like its screen. The syntax colours
+   are set here too: the defaults are too dark on the blue. */
+:root[data-theme="msx"] {
+  --bg: #5455ed; --fg: #ffffff; --muted: #ebe9ff; --line: #7d76fc;
+  --user-bg: #3d39b8; --blue: #7ff6ff; --err: #ffd6d1; --accent: #ffffff;
+  --sans: var(--mono);
+  --hl-com: #ebe9ff; --hl-str: #a8f5b8; --hl-num: #ffe9a0; --hl-var: #ffe0dc;
+}
