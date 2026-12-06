@@ -921,6 +921,7 @@ The checks are in `tools/ui-check/`:
 - `settings.js`: the settings group of the menu on a project of the account `acme`: the defaults, a save kept for the
   account, the values after a reload, a bad city refused, and a new session whose system prompt ends with the locale line.
   The time zone, the look-up's failure (`AI_GEO_URL` on a closed port) and a refused zone too.
+- `textsize.js`: the chat's text size on a phone and a desktop: the default of each (the simple look 14 px and 16 px, the cards look 15 px and 17 px), the menu's size (small, large, auto) kept by a reload, the text box at 16 px (iOS zooms on less).
 - `posit.js`: "use my position" with Playwright's fixed geolocation: the position is shown, kept for the account (its position file,
   not the settings), still shown after a reload. Needs a fresh fixture.
   Needs a fresh fixture (`start-server.sh`).

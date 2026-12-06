@@ -12,7 +12,9 @@
 
   * { box-sizing: border-box; }
   html, body { min-height: 100%; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.5 var(--sans); -webkit-text-size-adjust: 100%; }
+  /* the chat's text size: --text, 17 px on a desktop, smaller on a phone (below), or the menu's choice (data-size) */
+  html { --text: 17px; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: var(--text, 17px)/1.5 var(--sans); -webkit-text-size-adjust: 100%; }
 
   header { position: sticky; top: 0; z-index: 2; display: flex; gap: 12px; align-items: center; justify-content: space-between;
            padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--bg); color: var(--muted); font-size: 13px; }
@@ -42,8 +44,8 @@
   #menu .admin { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; }
   #menu .admin > input { flex: 1 1 auto; min-width: 0; width: 0; }
   #menu .admin > button { flex: 0 0 auto; white-space: nowrap; }
-  #menu .viewrow { flex-direction: row; gap: 12px; }
-  .viewrow > label { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  #menu .viewrow { flex-direction: row; flex-wrap: wrap; gap: 12px; }
+  #menu .viewrow > label { flex: 1 1 0; min-width: 96px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
   .viewrow select { flex: 1 1 auto; min-width: 0; width: 100%; }
   #delsession { color: var(--err); }
   #logout { align-self: flex-start; font: inherit; font-size: 14px; padding: 4px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
@@ -188,7 +190,7 @@
   .wait { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
 
   /* simple: the terminal */
-  html[data-look="simple"] body { font-family: var(--mono); font-size: 16px; line-height: 1.5; }
+  html[data-look="simple"] body { font-family: var(--mono); font-size: calc(var(--text, 17px) - 1px); line-height: 1.5; }
   html[data-look="simple"] header { font-family: var(--mono); }
   html[data-look="simple"] .user { color: var(--accent); margin-top: 18px; }
   html[data-look="simple"] .user::before { content: "> "; color: var(--muted); }
@@ -201,7 +203,7 @@
   html[data-look="cards"] .answer { padding: 0 2px; }
 
   form { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; background: var(--bg); position: sticky; bottom: 0; }
-  textarea { width: 100%; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical; min-height: 44px; }
+  textarea { width: 100%; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical; min-height: 44px; }
   button { font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); cursor: pointer; }
   button:disabled { opacity: .4; cursor: default; }
   /* the icon buttons under the text: small, in a row at the right */
@@ -219,7 +221,12 @@
   .chip a { color: var(--blue); text-decoration: none; }
   .chip button { border: none; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 6px; cursor: pointer; }
   .chip.bad { border-color: var(--err); color: var(--err); }
-  @media (max-width: 600px) { header { padding: 8px 12px; } main { padding: 12px; } }
+  /* a phone: a smaller text (15 px; the simple look 14 px). The text box keeps 16 px: a smaller one zooms the page on iOS */
+  @media (max-width: 600px) { html { --text: 15px; } header { padding: 8px 12px; } main { padding: 12px; } }
+  /* the text size the menu chose (remembered in this browser); auto (no attribute) is the screen's size above */
+  html[data-size="small"] { --text: 14px; }
+  html[data-size="normal"] { --text: 17px; }
+  html[data-size="large"] { --text: 20px; }
   /* the two-click actions of the menu (no dialog): "sure?" in red, "cancel" in blue beside it */
   #menu button.armed { color: var(--err); border-color: var(--err); }
   #menu button.cancel { color: var(--blue); border-color: var(--blue); }
@@ -260,6 +267,12 @@
       <label>look <select id="look" aria-label="look">
         <option value="simple">simple</option>
         <option value="cards">cards</option>
+      </select></label>
+      <label>size <select id="size" aria-label="text size">
+        <option value="auto">auto</option>
+        <option value="small">small</option>
+        <option value="normal">normal</option>
+        <option value="large">large</option>
       </select></label>
       <label>theme <select id="theme" aria-label="theme">
         <option value="system">system</option>
@@ -433,6 +446,21 @@
   try { savedTheme = localStorage.getItem("aicli-theme"); } catch (e) { /* no storage */ }
   setTheme(savedTheme || "system");
   theme.addEventListener("change", function () { setTheme(theme.value); });
+
+  // the text size of the chat: auto (the screen's, a phone's is smaller), small, normal or large; remembered in this browser
+  var SIZES = ["auto", "small", "normal", "large"];
+  var size = document.getElementById("size");
+  function setSize(name) {
+    if (SIZES.indexOf(name) < 0) { name = "auto"; }
+    if (name === "auto") { document.documentElement.removeAttribute("data-size"); }
+    else { document.documentElement.setAttribute("data-size", name); }
+    size.value = name;
+    try { localStorage.setItem("aicli-size", name); } catch (e) { /* no storage: auto */ }
+  }
+  var savedSize = null;
+  try { savedSize = localStorage.getItem("aicli-size"); } catch (e) { /* no storage */ }
+  setSize(savedSize || "auto");
+  size.addEventListener("change", function () { setSize(size.value); });
 
   // Markdown of an answer, as DOM nodes: never HTML from the text. Blocks:
   // headings, paragraphs, lists, tables, quotes, rules, fenced code. Inline: code, bold,
