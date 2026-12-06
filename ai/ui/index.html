@@ -1370,16 +1370,6 @@
         if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not taken out"); }); }
       }).catch(function () { add("error", "the chat does not answer"); });
   }
-  // the user message of the exchange an element belongs to, and the last user message of the chat
-  function userOf(el) {
-    var kids = Array.prototype.slice.call(log.children), i = kids.indexOf(el);
-    for (var k = i; k >= 0; k--) { if (kids[k].classList.contains("user")) { return kids[k]; } }
-    return null;
-  }
-  function lastUserOf() {
-    for (var i = log.children.length - 1; i >= 0; i--) { if (log.children[i].classList.contains("user")) { return log.children[i]; } }
-    return null;
-  }
   // the element that holds the revert of the last exchange: the last one of it with a revert button
   function lastOwner() {
     var kids = log.children, j, lastUser = -1;
@@ -1387,13 +1377,6 @@
     if (lastUser < 0) { return null; }
     for (j = kids.length - 1; j >= lastUser; j--) { if (kids[j].querySelector(":scope > .tag > button.revert")) { return kids[j]; } }
     return null;
-  }
-  // a revert confirmed while an answer runs (a job's result wakes the chat: its answer goes on the same exchange)
-  // is done when that answer is over, if its exchange is still the last one; the turn's end does that
-  var askedRevert = null; // the user message of the exchange to take out
-  function askLater(answer) {
-    askedRevert = userOf(answer);
-    add("note", "the answer is still running: this exchange is taken out when it is over");
   }
   // a two-click action without a dialog: the first click says "sure?" (red) and shows a blue
   // "cancel"; the second within 4 s runs act; cancel or the time out takes the question back
@@ -1445,7 +1428,8 @@
         return;
       }
       disarm();
-      if (send.disabled) { askLater(answer); return; }
+      // a running answer is cancelled first: the server does that, and takes the exchange out when the turn has stopped
+      if (send.disabled) { add("note", "the answer is cancelled: this exchange is taken out when it has stopped"); }
       try { revertFrom(answer); }
       catch (err) { add("error", "revert failed: " + (err && err.message ? err.message : String(err))); }
     });
@@ -1489,7 +1473,7 @@
     if (last && !busy && !last.classList.contains("answer") && !last.querySelector(":scope > .tag")) {
       makeRevert(last, "");
     }
-    // enabled on the last exchange's revert, also while its answer runs (a revert asked then waits for the end)
+    // enabled on the last exchange's revert, also while its answer runs (a revert asked then cancels the answer first)
     var owner = lastOwner();
     Array.prototype.forEach.call(log.querySelectorAll(".tag > button.revert"), function (b) {
       b.disabled = !owner || b.parentNode.parentNode !== owner;
@@ -1563,13 +1547,6 @@
     waitHide();
     thinkEnd();
     current = null;
-    // a revert asked while the answer ran: done now, if its exchange is still the last one
-    if (st !== "start" && askedRevert) {
-      var asked = askedRevert;
-      askedRevert = null;
-      if (asked === lastUserOf()) { revertFrom(asked); }
-      else { add("note", "the chat changed while the answer ran: nothing was taken out"); }
-    }
   });
 
   // Enter sends, Shift+Enter is a new line (not while an IME is composing)

@@ -217,8 +217,30 @@ sub _switch_model {
 # recognizer is waited for, a request must not wait). The text goes to the chat
 # as soon as it is ready. A "/" line is refused by the worker, not sent here.
 
+# A revert of the chat while a turn runs: the turn is cancelled (as the stop is, see worker.pm), and the last n
+# exchanges come out once it has ended, before the next input is taken (_apply_rewind, at the start of input).
+our $PENDING_REWIND;
+
+# the last n exchanges are taken out of the chat, and the page shows its history again
+sub _rewind {
+    my ($n) = @_;
+    my @gone = ai::rewind_chat($n);
+    return unless @gone;
+    publish(history => _history_data($ai::AI_SESSION));
+    return;
+}
+
+sub _apply_rewind {
+    return unless defined $PENDING_REWIND;
+    my $n = $PENDING_REWIND;
+    undef $PENDING_REWIND;
+    _rewind($n);
+    return;
+}
+
 sub input {
     return sub {
+        _apply_rewind(); # a revert asked while the last turn ran: its exchanges go before the next input is taken
         while(1){
             loop::run(sub { @queue or !$::LOOP });
             return unless $::LOOP;

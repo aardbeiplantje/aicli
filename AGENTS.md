@@ -691,8 +691,10 @@ What counts as the user's input is `is_user_input()`: a user message that is not
 a summary of the context, not a job's result (`[job J1 (`), and not a tool's picture (the image tool's
 `Image: NAME` lines that carry the pictures). `rewind_chat()` takes the exchanges out from the last of
 these on, so a revert takes the question with everything after it: the calls, the pictures and the answers.
-The page's revert (`POST /rewind`) is the same. A revert confirmed while an answer runs (a job's result can
-wake the chat then) waits in the page until that turn is over (`askedRevert` in `ai/ui/index.html`).
+The page's revert (`POST /rewind`) is the same. A revert while an answer runs cancels that turn, as the stop does
+(`worker::_message` sets `$::ABORT`), and the exchanges come out when the turn has ended, before the next input is
+taken (`$ui::PENDING_REWIND`, `ui::_apply_rewind` at the start of `ui::input`): the request is not refused, and a
+message that waits behind it is the next input.
 `/restart` (and the page's restart button, `POST /restart`) makes the request that failed
 again: `restart_turn()` takes an answer that was cut short off the end of the chat (into
 `chat.archive`) and runs `run_turn()` on what is left, so the tool runs before it stay. A request
@@ -800,6 +802,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/154_ocr.t` | the `ocr` tool (tesseract): the text of a picture with its language and page mode (English and mode 3 by default; `eng+nld` joined; the arguments in order), no text is said, a failure of the program is an error with its output, the temp file removed in each case, refusals (a language that is not a name, a page mode above 13 or not a number, a file that is not a picture, no such file, a path out of the workspace, no picture named), not offered without tesseract on the PATH; a stand-in program, the real tesseract not tested here (no picture with text is made in the tests) |
 | `t/153_qr.t` | the QR tools: `qr_encode` (qrencode: the text after `--`, the size and level, the defaults, a taken name goes to the next free one, the refusals, the file offered in a turn), `qr_decode` (zbarimg: the text, no code as the answer "no code", a failure with its output, a non-picture refused, a path out of the workspace refused); stand-in programs, the real qrencode round trip, the real zbarimg round trip when installed; no program on the PATH: the tool is not offered |
 | `t/152_binary_display.t` | a tool result that is not text (NUL bytes, or not UTF-8) is shown as its size in both displays (`ai::binary_note`, `ai::is_binary`), the model still gets all of it; a text read shows its lines; a change to a binary file (`_changing`: old or new binary) is "a binary file" in the diff, a text change keeps its diff |
+| `t/175_revert_running.t` | a revert while a turn runs (worker.pm, ui.pm): the turn is cancelled (`$::ABORT`), the exchange stays until it has ended, then it comes out before the next input is taken (the history goes to the page), the revert is not refused; a revert with no turn takes the exchange out at once; a count that is not a number does nothing |
 | `t/174_watch_file.t` | `watch-file.sh`: a file that appears runs the command after it and is taken away; no file, no run; usage (exit 2); a failing command is logged with its exit code and the watch goes on; a touch during a run starts the next run; an interrupt of the group during a run leaves no file; the log: the default `watch-file.log` in the directory it runs in, `-l` names another, the command's stderr in it, the stop line; the option with no value refused (exit 2) |
 | `t/173_capture.t` | `TestAI::capture`: what a block printed, an error in the block, and no capture file left behind, not even when the test is killed |
 | `t/172_sse_reader.t` | the event reader the tests share (`t/lib/SSE.pm`, used by t/100 and t/102): a keep-alive comment (": ping") in the same read as an event, in front of it or between events, does not hide the events behind it |
@@ -882,8 +885,9 @@ The checks are in `tools/ui-check/`:
 - `revert.js`: the revert button of the chat. Only the last exchange's is enabled (on its answer, or on its question when no answer follows it); the first
   click shows "sure?", the second reverts it. Prints the buttons, the chat file and the page errors.
 - `revert-wake.js`: a revert confirmed while its answer runs. "bigpicture" makes the picture a job of 25 s, so
-  its result wakes the chat with a turn of its own on the same exchange; the revert stays enabled then, and is
-  done when that turn is over (the note says so). Needs `AI_IMAGE=1`, the fake services and a fresh fixture.
+  its result wakes the chat with a turn of its own on the same exchange; the revert is confirmed then, the page
+  says the answer is cancelled, and the exchange is taken out when the turn has stopped. Needs `AI_IMAGE=1`, the
+  fake services and a fresh fixture.
 - `revert-picture.js`: a picture the model looked at (the image tool, after a job's result: "inspect" in the
   question) is not a question of the user: one revert takes the whole exchange out, and a reload shows it gone.
   Needs `AI_IMAGE=1 AI_VISION=1`, the fake services and a fresh fixture.

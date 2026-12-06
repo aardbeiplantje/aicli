@@ -137,16 +137,16 @@ sub _message {
             unless $id =~ m/\AJ\d+\z/ and $jobs::JOB{$id};
         jobs::cancel($id);
     } elsif (exists $m->{rewind}) {
-        # the last n exchanges are taken out of the chat (the page shows the history again)
+        # the last n exchanges are taken out of the chat (the page shows the history again). A turn that runs is
+        # cancelled first, as the stop does, and they come out when it has ended (ui::_apply_rewind)
         my $n = "$m->{rewind}";
         return unless $n =~ m/\A[1-9]\d{0,2}\z/;
         if ($ai::BUSY) {
-            ui::publish(failed => {text => "wait for the answer before taking an exchange out"});
+            $ui::PENDING_REWIND = $n;
+            $::ABORT = 1;
             return;
         }
-        my @gone = ai::rewind_chat($n);
-        return unless @gone;
-        ui::publish(history => ui::_history_data($ai::AI_SESSION));
+        ui::_rewind($n);
     }
     return;
 }
