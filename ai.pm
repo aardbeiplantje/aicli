@@ -13,6 +13,7 @@ use MIME::Base64 ();
 use Errno;
 use JSON::XS ();
 use Time::HiRes ();
+use Time::Local ();
 use Digest::SHA ();
 
 BEGIN {
@@ -2670,7 +2671,37 @@ sub system_prompt {
 # the settings are $BASE_DIR/locale/<account>.json. A session's system prompt has one line of them, made when
 # the session is (prompt_context): a change reaches the sessions made after it, and a /clear.
 
-our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '');
+our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '');
+
+# the zone database of this machine (the zone files; a name is one of them)
+our $ZONEINFO = '/usr/share/zoneinfo';
+
+# a time zone by its name in the zone database (Europe/Amsterdam, UTC, Etc/GMT+1): '' for this machine's zone.
+# A name must be a file of the database: the C library reads a name it does not know as UTC, which would be
+# a wrong time without a word. Returns the name, or undef and what is wrong with it.
+sub zone_clean {
+    my ($zone) = @_;
+    $zone = '' unless defined $zone;
+    $zone =~ s/\A\s+|\s+\z//g;
+    return ('', undef) if $zone eq '';
+    return (undef, "timezone: a name of the time zone database, such as Europe/Amsterdam or UTC")
+        unless length($zone) <= 40 and $zone =~ m{\A[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}\z};
+    return (undef, "timezone: this machine has no time zone database") unless -d $ZONEINFO;
+    return (undef, "timezone: no zone named $zone on this machine") unless -f "$ZONEINFO/$zone";
+    return ($zone, undef);
+}
+
+# a city as the settings keep it: letters, digits and a few marks, up to 80 characters, the spaces made one;
+# '' for none. Returns the city, or undef and what is wrong with it.
+sub city_clean {
+    my ($city) = @_;
+    $city = '' unless defined $city;
+    $city =~ s/\A\s+|\s+\z//g;
+    $city =~ s/\s+/ /g;
+    return (undef, "city: letters, digits and . , ' ( ) / - (up to 80)")
+        unless $city eq '' or $city =~ m/\A[\p{L}\p{N} .,'()\/-]{1,80}\z/;
+    return ($city, undef);
+}
 
 # the account of a directory under the root: the first name below the root (a project's account); undef for
 # the root, for a directory outside it, and for a name that cannot be a directory of the root
@@ -2694,7 +2725,11 @@ sub locale_settings {
     my $file = locale_file($account);
     my $data = defined $file ? slurp($file) : undef;
     my $in   = defined $data ? eval {$::JSON->decode($data)} : undef;
-    my ($s)  = locale_clean(ref $in eq 'HASH' ? $in : {});
+    my %in   = ref $in eq 'HASH' ? %$in : ();
+    # a zone the machine has no more (a tzdata update) is kept as this machine's zone: the rest stays
+    my ($zone) = zone_clean($in{timezone});
+    $in{timezone} = $zone // '';
+    my ($s)  = locale_clean(\%in);
     return $s // {%LOCALE_DEFAULT};
 }
 
@@ -2707,11 +2742,10 @@ sub locale_clean {
     return (undef, "temperature: celsius or fahrenheit") unless $unit =~ m/\A(?:celsius|fahrenheit)\z/;
     my $measures = lc($in->{measures} // 'metric');
     return (undef, "measures: metric or imperial") unless $measures =~ m/\A(?:metric|imperial)\z/;
-    my $city = $in->{city} // '';
-    $city =~ s/\A\s+|\s+\z//g;
-    $city =~ s/\s+/ /g;
-    return (undef, "city: letters, digits and . , ' ( ) / - (up to 80)")
-        unless $city eq '' or $city =~ m/\A[\p{L}\p{N} .,'()\/-]{1,80}\z/;
+    my ($city, $cerr) = city_clean($in->{city});
+    return (undef, $cerr) unless defined $city;
+    my ($zone, $zerr) = zone_clean($in->{timezone});
+    return (undef, $zerr) unless defined $zone;
     my ($lat, $lon) = map {my $v = $in->{$_} // ''; $v =~ s/\A\s+|\s+\z//g; $v} qw(lat lon);
     if (length($lat) or length($lon)) {
         return (undef, "lat and lon go together: give both, or neither") unless length($lat) and length($lon);
@@ -2720,7 +2754,7 @@ sub locale_clean {
         $lat = sprintf('%.4f', $lat);
         $lon = sprintf('%.4f', $lon);
     }
-    return {temperature => $unit, measures => $measures, city => $city, lat => $lat, lon => $lon};
+    return {temperature => $unit, measures => $measures, timezone => $zone, city => $city, lat => $lat, lon => $lon};
 }
 
 # keeps the settings of an account (the page's save): the settings kept, or undef and what is wrong
@@ -2743,9 +2777,11 @@ sub locale_line {
     my @where = grep {length} ($s->{city}, length($s->{lat}) ? "lat $s->{lat}, lon $s->{lon}" : '');
     my $fahrenheit = $s->{temperature} eq 'fahrenheit';
     my $imperial   = $s->{measures} eq 'imperial';
-    return '' unless @where or $fahrenheit or $imperial;
+    my $zone       = $s->{timezone} // '';
+    return '' unless @where or $fahrenheit or $imperial or length $zone;
     my $r = "The user's locale: ".($fahrenheit ? 'Fahrenheit' : 'Celsius')." temperatures, "
         .($imperial ? 'imperial' : 'metric')." measures";
+    $r .= ", time zone $zone" if length $zone;
     $r .= ". Location: ".join(', ', @where) if @where;
     return "$r.\n";
 }
@@ -2766,6 +2802,40 @@ sub project_instructions {
         $r .= "\n\n**PROJECT INSTRUCTIONS** (from $file in the working directory)\n\n$data";
     }
     return $r;
+}
+
+# --- the place of a city, looked up on the web (the page's "look up") ---------------
+# A Nominatim search (OpenStreetMap's open source geocoder; AI_GEO_URL names another service with the same JSON).
+# The city goes to that service, as the user asked for it. The answer is checked here, so the page gets a
+# latitude and a longitude or the reason there is none.
+
+# the URL of the search for a city: its letters in UTF-8, percent-coded
+sub geo_url {
+    my ($city) = @_;
+    my $base = $::ORIG_ENV{AI_GEO_URL} // 'https://nominatim.openstreetmap.org/search';
+    my $q = $city;
+    utf8::encode($q);
+    $q =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X', ord($1))/ge;
+    return "$base?format=jsonv2&limit=1&q=$q";
+}
+
+# the page's answer for a lookup's answer from the service (a loop::http request): the position with 200, or the
+# code and the reason. The service's coordinates are kept to four decimals, as the settings keep them.
+sub geo_answer {
+    my ($req) = @_;
+    my $code = $req->{code} // 0;
+    return (502, {error => "the place service did not answer: ".($req->{error} // 'no answer')}) unless $code;
+    return (502, {error => "the place service answered HTTP $code"}) unless $code == 200;
+    my $list = eval {$::JSON->decode($req->{body} // '')};
+    return (502, {error => "the place service gave no list of places"}) unless ref $list eq 'ARRAY';
+    return (404, {error => "no place of that name"}) unless @$list;
+    my $place = ref $list->[0] eq 'HASH' ? $list->[0] : {};
+    my ($lat, $lon) = map {$place->{$_} // ''} qw(lat lon);
+    return (502, {error => "the place service gave no usable position"})
+        unless $lat =~ m/\A-?\d{1,2}(?:\.\d+)?\z/ and abs($lat) <= 90
+            and $lon =~ m/\A-?\d{1,3}(?:\.\d+)?\z/ and abs($lon) <= 180;
+    my $name = $place->{display_name};
+    return (200, {lat => sprintf('%.4f', $lat), lon => sprintf('%.4f', $lon), name => (defined $name && !ref $name ? $name : '')});
 }
 
 # What a system prompt ends with: the project instructions, the workspace and the
@@ -6050,9 +6120,13 @@ EOb
         required => ["language"],
     },
     datetime => {
-        description => "the current date and time: the weekday, the date and the clock of this machine with its time zone, and the same in UTC. Ask it for anything about today, the date or the time: the system prompt does not say them, and a date you know can be out of date",
-        syntax => "///DATETIME_4b8e\nDATETIME_4b8e",
-        properties  => {},
+        description => "the current date and time: the weekday, the date and the clock with its time zone, and the same in UTC. The clock is in the user's time zone when one is set, else this machine's. Give zone to see the time in another zone too. Give time (YYYY-MM-DD HH:MM) with from (the zone it is read in, the user's zone when empty) to convert a clock time: the answer is in zone, else the user's zone, and in UTC. Ask it for anything about today, the date or the time: the system prompt does not say them, and a date you know can be out of date",
+        syntax => "///DATETIME_4b8e+EO_6d1a+EO_b842+EO_0f9c\n{{zone}}\nEO_6d1a[LENGTH({{zone}})]\n{{time}}\nEO_b842[LENGTH({{time}})]\n{{from}}\nEO_0f9c[LENGTH({{from}})]\nDATETIME_4b8e",
+        properties  => {
+            "zone" => {type => "string", description => "An IANA time zone to show the time in too, such as America/New_York; empty for none"},
+            "time" => {type => "string", description => "A clock time to convert, as YYYY-MM-DD HH:MM (seconds optional); empty for none"},
+            "from" => {type => "string", description => "The IANA time zone the time is read in, such as Europe/Amsterdam; empty for the user's zone"},
+        },
         required => [],
     },
     };
@@ -7808,12 +7882,71 @@ sub switch_session_5a1f {
 }
 
 # models: the models of every provider of the chat, as provider/id
-# the current time, for the datetime tool: the clock of this machine with its zone, and UTC. The date is not in the
-# system prompt (it would change the start of every request), the model asks for it here.
+# the current time, for the datetime tool: the clock in the user's time zone (this machine's when none is set), the
+# clock in a zone the tool is given, and a clock time converted from one zone to another; always UTC too. The date
+# is not in the system prompt (it would change the start of every request), the model asks for it here.
+
+# the result of $code run with TZ set to a zone of the database (the zone's rules), then TZ put back; '' is this
+# machine's zone, as the process has it
+sub datetime_zoned {
+    my ($zone, $code) = @_;
+    return $code->() unless length $zone;
+    my $had = exists $ENV{TZ};
+    my $was = $ENV{TZ};
+    $ENV{TZ} = $zone;
+    POSIX::tzset();
+    my $r   = eval {$code->()};
+    my $err = $@;
+    if ($had) { $ENV{TZ} = $was } else { delete $ENV{TZ} }
+    POSIX::tzset();
+    die $err if $err;
+    return $r;
+}
+
+# the clock of an instant in a zone, as the tool says it: the weekday, the date, the clock and the zone's name
+sub datetime_clock {
+    my ($epoch, $zone) = @_;
+    return datetime_zoned($zone, sub {POSIX::strftime("%A %Y-%m-%d %H:%M:%S %Z (UTC%z)", localtime($epoch))});
+}
+
+sub datetime_utc {
+    my ($epoch) = @_;
+    return POSIX::strftime("%Y-%m-%d %H:%M:%S", gmtime($epoch));
+}
+
+# the instant of a clock time (YYYY-MM-DD HH:MM, seconds optional) read in a zone; undef when it is not one
+sub datetime_instant {
+    my ($text, $zone) = @_;
+    my ($Y, $M, $D, $h, $m, $s) = $text =~ m/\A(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)(?::(\d\d))?\z/ or return undef;
+    $s //= 0;
+    return undef unless $M >= 1 and $M <= 12 and $D >= 1 and $D <= 31 and $h <= 23 and $m <= 59 and $s <= 59;
+    return eval {datetime_zoned($zone, sub {Time::Local::timelocal($s, $m, $h, $D, $M - 1, $Y)})};
+}
+
+sub datetime_label {
+    my ($zone) = @_;
+    return length($zone) ? $zone : "this machine's zone";
+}
+
 sub datetime_4b8e {
-    my $now = time();
-    return "now: ".POSIX::strftime("%A %Y-%m-%d %H:%M:%S %Z (UTC%z)", localtime($now))
-        ."; in UTC ".POSIX::strftime("%Y-%m-%d %H:%M:%S", gmtime($now));
+    my ($t_args) = @_;
+    my ($zone, $time, $from) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
+    my $home = ai::locale_settings(ai::locale_account())->{timezone} // '';
+    my ($to, $zerr) = ai::zone_clean($zone);
+    die "$zerr\n" if defined $zerr;
+    my ($read, $ferr) = ai::zone_clean($from);
+    die "$ferr\n" if defined $ferr;
+    my $now   = time();
+    my @lines = ("now in ".datetime_label($home).": ".datetime_clock($now, $home)."; in UTC ".datetime_utc($now));
+    push @lines, "in ".datetime_label($to).": ".datetime_clock($now, $to) if length $to;
+    if (length $time) {
+        my $in    = length($read) ? $read : $home;
+        my $epoch = datetime_instant($time, $in)
+            // die "the time is a date and a clock, YYYY-MM-DD HH:MM (or with :SS), read in ".datetime_label($in)."\n";
+        my $out = length($to) ? $to : $home;
+        push @lines, "$time in ".datetime_label($in)." is ".datetime_clock($epoch, $out)."; in UTC ".datetime_utc($epoch);
+    }
+    return join("\n", @lines);
 }
 
 sub models_3c9a {

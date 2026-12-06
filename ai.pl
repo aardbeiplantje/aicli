@@ -621,8 +621,8 @@ by B<bash> or B<perl> are not covered.
 
 The system prompt of a session is the prompt template, the tools (template
 C<coder>), the project instructions (F<AGENTS.md> of the working directory,
-see B<AI_PROJECT_FILE>) and the user's units and place (the page's settings, kept
-per account). The date is not in it: the C<datetime> tool gives it. It is built
+see B<AI_PROJECT_FILE>) and the user's units, time zone and place (the page's settings,
+kept per account). The date is not in it: the C<datetime> tool gives it. It is built
 once, when the session starts, and stored with the conversation; B</clear> and
 B</prompt> build it again.
 

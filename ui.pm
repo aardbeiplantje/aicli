@@ -14,6 +14,7 @@ use strict; use warnings;
 no warnings "once"; # the chat variables ($ai::AI_SESSION, $::ABORT) are set by ai.pm
 use IO::Socket::IP; # IPv4 and IPv6 (a core module)
 use POSIX ();
+use Time::HiRes ();
 use File::Basename ();
 use Errno ();
 use Socket ();
@@ -1408,6 +1409,34 @@ sub _json {
     return _respond($cn, $code, 'application/json; charset=utf-8', $::JSON->encode($data));
 }
 
+# the look-up of a city's place (POST /settings/locate): the geocoder of ai::geo_url, through the web proxy, answers
+# on the loop and the connection is answered then (ai::geo_answer makes the answer). The service asks for one
+# request at a time and no more than one a second, so a look-up that is running or too soon refuses (429).
+our $LOCATE_BUSY = 0;
+our $LOCATE_AT   = 0;
+sub _locate {
+    my ($cn, $city) = @_;
+    return _json($cn, 429, {error => 'a look-up is still running: wait for its answer'}) if $LOCATE_BUSY;
+    my $now = Time::HiRes::time();
+    return _json($cn, 429, {error => 'a look-up was asked a moment ago: wait a second'}) if $now - $LOCATE_AT < 1;
+    $LOCATE_BUSY = 1;
+    $LOCATE_AT   = $now;
+    my $proxy = utils::proxy_for('web'); # a scalar: no proxy returns an empty list, which would shift the arguments below
+    loop::http(
+        method => 'get', url => ai::geo_url($city), timeout => 15, connect_timeout => 5,
+        proxy   => $proxy,
+        headers => ['Accept: application/json', 'User-Agent: '.($::ORIG_ENV{AI_GEO_USER_AGENT} // 'aicli/1.0')],
+        on_done => sub {
+            my ($req) = @_;
+            $LOCATE_BUSY = 0;
+            return if $cn->{closed};
+            my ($code, $data) = ai::geo_answer($req);
+            _json($cn, $code, $data);
+        },
+    );
+    return;
+}
+
 sub _cookie {
     my ($h, $name) = @_;
     return undef unless defined $h;
@@ -1890,7 +1919,7 @@ sub _dispatch {
     }
     if($p eq '/settings' and $m eq 'POST'){
         my $d = eval { $::JSON->decode($body // '') };
-        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, city, lat and lon'})
+        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, timezone, city, lat and lon'})
             unless ref $d eq 'HASH';
         my $owner = _locale_of($acct);
         return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the settings for'})
@@ -1899,6 +1928,18 @@ sub _dispatch {
         return _json($cn, 400, {error => $err}) unless $s;
         publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too
         return _json($cn, 200, {locale => $s});
+    }
+    # the place of a city, looked up on the web (the page's "look up"): the page fills the position in, and the
+    # user saves it with the settings. The city goes to the geocoder then, and to no one else.
+    if($p eq '/settings/locate' and $m eq 'POST'){
+        my $d = eval { $::JSON->decode($body // '') };
+        return _json($cn, 400, {error => 'locate: a JSON object with the city'}) unless ref $d eq 'HASH';
+        return _json($cn, 409, {error => 'the page has no session of an account: nothing to look up for'})
+            unless defined _locale_of($acct);
+        my ($city, $err) = ai::city_clean($d->{city});
+        return _json($cn, 400, {error => $err}) unless defined $city;
+        return _json($cn, 400, {error => 'look up: give a city first'}) unless length $city;
+        return _locate($cn, $city);
     }
     if($p eq '/file' and $m eq 'GET'){
         return _file($cn, $acct, $q);
@@ -1913,7 +1954,7 @@ sub _dispatch {
         close($vfh);
         return _respond($cn, 200, 'text/javascript; charset=utf-8', $js);
     }
-    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|rewind|restart|file)$};
+    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|rewind|restart|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }
 

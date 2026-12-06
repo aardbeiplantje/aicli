@@ -272,7 +272,7 @@
       </select></label>
     </div>
     <div id="settings" class="group">
-      <div class="agenthead">settings: the units and the place the model is told in a new session <span id="setnote"></span></div>
+      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session <span id="setnote"></span></div>
       <div class="row">
         <label>temperature <select id="tempunit" aria-label="temperature unit">
           <option value="celsius">Celsius</option>
@@ -282,9 +282,12 @@
           <option value="metric">metric</option>
           <option value="imperial">imperial</option>
         </select></label>
+        <input id="timezone" list="zones" maxlength="40" placeholder="time zone, e.g. Europe/Amsterdam" aria-label="time zone" autocomplete="off">
+        <datalist id="zones"></datalist>
       </div>
       <div class="row">
         <input id="city" maxlength="80" placeholder="city, e.g. Utrecht" aria-label="city" autocomplete="off">
+        <button type="button" id="setlocate" title="look up the position of the city on the web (OpenStreetMap); the position is kept when you save">look up</button>
         <input id="lat" inputmode="decimal" placeholder="latitude, e.g. 52.0907" aria-label="latitude" autocomplete="off">
         <input id="lon" inputmode="decimal" placeholder="longitude, e.g. 5.1214" aria-label="longitude" autocomplete="off">
         <button type="button" id="setsave">save</button>
@@ -1190,8 +1193,19 @@
   // values the form shows leaves the form as it is, so an edit that is not saved yet stays
   var setNote = document.getElementById("setnote");
   var setLoaded = null;
-  var setFields = ["tempunit", "measures", "city", "lat", "lon", "setsave"];
+  var setOn = false;
+  var setFields = ["tempunit", "measures", "timezone", "city", "setlocate", "lat", "lon", "setsave"];
+  // the time zones of the browser's list (the server checks the name: the zone database of the machine)
+  var zoneList = document.getElementById("zones");
+  if (window.Intl && Intl.supportedValuesOf) {
+    Intl.supportedValuesOf("timeZone").forEach(function (z) {
+      var o = document.createElement("option");
+      o.value = z;
+      zoneList.appendChild(o);
+    });
+  }
   function setLocale(loc) {
+    setOn = !!loc;
     setFields.forEach(function (id) { document.getElementById(id).disabled = !loc; });
     var key = JSON.stringify(loc || null);
     if (key === setLoaded) { return; }
@@ -1200,15 +1214,32 @@
     if (!loc) { return; }
     document.getElementById("tempunit").value = loc.temperature;
     document.getElementById("measures").value = loc.measures;
+    document.getElementById("timezone").value = loc.timezone;
     document.getElementById("city").value = loc.city;
     document.getElementById("lat").value = loc.lat;
     document.getElementById("lon").value = loc.lon;
   }
+  // the place of the city, from the web: the position comes into the fields, and the save keeps it
+  document.getElementById("setlocate").addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    setNote.textContent = "looking up…";
+    fetch("/settings/locate", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ city: document.getElementById("city").value }) }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
+      }).then(function (j) {
+        document.getElementById("lat").value = j.lat;
+        document.getElementById("lon").value = j.lon;
+        setNote.textContent = "found " + (j.name || "the place") + ": save keeps it";
+      }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); })
+      .then(function () { btn.disabled = !setOn; });
+  });
   document.getElementById("setsave").addEventListener("click", function () {
     setNote.textContent = "saving…";
     var body = {
       temperature: document.getElementById("tempunit").value,
       measures: document.getElementById("measures").value,
+      timezone: document.getElementById("timezone").value,
       city: document.getElementById("city").value,
       lat: document.getElementById("lat").value,
       lon: document.getElementById("lon").value

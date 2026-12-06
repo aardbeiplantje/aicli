@@ -316,7 +316,7 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
 | `rename_session` | rename this session in the web interface's list; it is done when the answer is over (the page shows it until then, a refresh too); refused for a name in use or a bad one | an event to the master, which renames it when the turn is over; main chat only |
 | `models` | the models of every provider of the chat, as `provider/id` (every page of each list), with what each one is when the list says it (its `kind` or `capabilities`: a chat model and what it can do, or the image, sound, speech, transcription, embedding or 3D model and the tool that uses it), the context size when known and the current one marked; an optional filter on the ids or the kinds | HTTP in the chat's flow, main chat only |
 | `model` | switch the chat to one of them, `provider/id`, for the next message (only a chat model, or one the list says nothing about: a 3D or image model is refused, with its tool named; this answer finishes with the current model; a bare or partial id works when it is unique, e.g. `qwen3.6`); the provider and the model are kept in the session | the session's files, main chat only |
-| `datetime` | the current date and time: the weekday, the date and the clock of this machine with its zone, and the same in UTC; no argument | reads only, in-process |
+| `datetime` | the current date and time in the user's time zone (this machine's when none is set), and in UTC; optional `zone` (the clock there too), and `time` (`YYYY-MM-DD HH:MM`) read in `from` (a zone) to convert it | reads only, in-process |
 | `devel` | what a language has installed, with versions: `perl` (modules under @INC), `python` (packages), `lua` (rocks), `c` (pkg-config), `bash` (tools on the PATH); an optional name filter | reads only, in a forked child |
 | `image` | a picture (PNG, JPEG, GIF or WebP) in the workspace, sent with the next message; a bigger one is made smaller with ImageMagick; only offered with `AI_VISION=1` | Perl, and ImageMagick in a forked child |
 | `convert` | a picture converted with ImageMagick: a smaller size, a crop, a turn, another format by the output name (png, jpg, gif, webp, bmp, tif), the quality, and the colours: `gray` (black and white) or `sepia` (nothing else changes the colours). Metadata is removed. A file of the output name already there is kept: the picture goes to the first free name (`name-2.jpg`, ...). Only offered where ImageMagick is installed | ImageMagick in a forked child, no shell, with `ai/imagemagick/policy.xml` |
@@ -434,8 +434,9 @@ the project instructions and the user's locale, in that order, the most stable p
 first. Project instructions are the `AGENTS.md` of the working directory
 (`AI_PROJECT_FILE` for other names, empty for none). The locale is one line when the
 user set one: a unit that is not the default (Celsius, metric), or a place (a city, a
-latitude and a longitude), as the page's settings keep them for the account. There is
-no date in the prompt: the `datetime` tool gives the date and the time.
+latitude and a longitude) and a time zone (an IANA name, such as `Europe/Amsterdam`), as the
+page's settings keep them for the account. There is no date in the prompt: the `datetime`
+tool gives the date and the time, in the user's zone, and converts a clock time between zones.
 
 It is built once, when the session starts, and stored. Later requests are that
 same text plus what was said since, byte for byte (JSON is written with sorted
@@ -776,7 +777,9 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_DIR` | base directory | `~/.aicli` |
 | `AI_PS1`, `AI_PS2` | input prompts | |
 | `AI_PROXY` | proxy for the LLM API, `none` for no proxy | `HTTPS_PROXY`, `HTTP_PROXY` |
-| `AI_WEB_PROXY` | proxy for `fetch`, `none` for no proxy | `HTTPS_PROXY`, `HTTP_PROXY` |
+| `AI_WEB_PROXY` | proxy for `fetch` and the page's place look-up, `none` for no proxy | `HTTPS_PROXY`, `HTTP_PROXY` |
+| `AI_GEO_URL` | the geocoder of the page's "look up" (a Nominatim search, OpenStreetMap) | `https://nominatim.openstreetmap.org/search` |
+| `AI_GEO_USER_AGENT` | the User-Agent the geocoder gets (it asks for one that names the application) | `aicli/1.0` |
 | `NO_PROXY` | hosts that are reached without proxy | |
 | `AI_SEARXNG_URL` | SearXNG instance for the `search` tool | no search |
 | `AI_SEARXNG_PROXY` | proxy to reach the SearXNG instance | direct |

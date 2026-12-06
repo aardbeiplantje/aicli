@@ -36,7 +36,8 @@ my $JSON = JSON::XS->new->utf8->canonical;
 # --- what is kept: defaults, the rules ------------------------------------------------
 {
     my ($s) = ai::locale_clean({});
-    is_deeply($s, {temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => ''}, 'the defaults: Celsius, metric, no place');
+    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
+        'the defaults: Celsius, metric, no time zone, no place');
     my ($f) = ai::locale_clean({temperature => 'Fahrenheit', measures => 'IMPERIAL'});
     is($f->{temperature}, 'fahrenheit', 'the unit is kept in lower case');
     is($f->{measures}, 'imperial', 'and so are the measures');
@@ -68,19 +69,58 @@ my $JSON = JSON::XS->new->utf8->canonical;
     like($e8, qr/lat:/, 'a latitude that is not a number: refused');
 }
 
+# --- the time zone: a name of the zone database of this machine ------------------------
+{
+    my ($none) = ai::zone_clean('');
+    is($none, '', 'no zone is this machine\'s zone');
+    for my $name (qw(Europe/Amsterdam UTC Etc/GMT+1 America/Argentina/Buenos_Aires)) {
+        my ($z, $e) = ai::zone_clean($name);
+        is($z, $name, "a zone of the database is kept by its name: $name") or diag $e;
+    }
+    my ($trim) = ai::zone_clean("  Europe/Amsterdam  ");
+    is($trim, 'Europe/Amsterdam', 'the spaces around it are not part of it');
+    my (undef, $e1) = ai::zone_clean('Mars/Olympus');
+    like($e1, qr{no zone named Mars/Olympus on this machine}, 'a zone the machine does not know: refused, not read as UTC');
+    my (undef, $e2) = ai::zone_clean('../../etc/passwd');
+    like($e2, qr/a name of the time zone database/, 'a path is not a zone');
+    my (undef, $e3) = ai::zone_clean('Europe//Amsterdam');
+    like($e3, qr/a name of the time zone database/, 'an empty part of a name: refused');
+    my (undef, $e4) = ai::zone_clean('Europe');
+    like($e4, qr/no zone named Europe/, 'a folder of the database is no zone');
+    my (undef, $e5) = ai::zone_clean('x' x 41);
+    like($e5, qr/a name of the time zone database/, 'a name longer than 40 characters: refused');
+    {
+        local $ai::ZONEINFO = "$tmp/no-zoneinfo";
+        my (undef, $e6) = ai::zone_clean('UTC');
+        like($e6, qr/this machine has no time zone database/, 'without the database no zone is taken');
+    }
+    my (undef, $e7) = ai::locale_clean({timezone => 'Mars/Olympus'});
+    like($e7, qr/timezone: no zone named/, 'settings with a zone the machine does not know: refused, and say so');
+    my ($kept) = ai::locale_clean({timezone => 'Europe/Amsterdam'});
+    is($kept->{timezone}, 'Europe/Amsterdam', 'the settings keep the zone');
+
+    # a zone the machine has no more (a tzdata update): read as this machine's zone, the rest stays
+    mkdir "$ai::BASE_DIR/locale" unless -d "$ai::BASE_DIR/locale";
+    ai::spew("$ai::BASE_DIR/locale/cccccccccccccccccccccccccccccccc.json",
+        $JSON->encode({timezone => 'Mars/Olympus', city => 'Utrecht'})."\n");
+    my $gone = ai::locale_settings('cccccccccccccccccccccccccccccccc');
+    is($gone->{timezone}, '', 'a zone the machine has no more is read as this machine\'s zone');
+    is($gone->{city}, 'Utrecht', 'and the city is kept');
+}
+
 # --- what is stored, per account ----------------------------------------------------
 {
-    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => ''},
+    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
         'an account with no settings has the defaults');
     my ($s) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        {temperature => 'fahrenheit', measures => 'imperial', city => 'Utrecht', lat => '52.0907', lon => '5.1214'});
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214'});
     ok($s, 'a valid setting is kept');
     ok(-f "$ai::BASE_DIR/locale/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json", 'in the state dir, one file per account');
     is_deeply(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
-        {temperature => 'fahrenheit', measures => 'imperial', city => 'Utrecht', lat => '52.0907', lon => '5.1214'},
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214'},
         'and read back as they were kept');
     is_deeply(ai::locale_settings('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
-        {temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => ''},
+        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
         'the other account is not changed');
 
     my (undef, $bad) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {temperature => 'kelvin'});
@@ -93,7 +133,7 @@ my $JSON = JSON::XS->new->utf8->canonical;
     ok(!-e "$ai::BASE_DIR/escape.json" && !-e "$ai::BASE_DIR/../escape.json", 'and no file is written outside the locale dir');
 
     ai::spew("$ai::BASE_DIR/locale/junk.json", "{not json");
-    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => ''},
+    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
         'a file that is not JSON gives the defaults');
 }
 
@@ -111,8 +151,8 @@ my $JSON = JSON::XS->new->utf8->canonical;
     my $in_a = "$root/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/gamma";
     mkdir $in_a or die "mkdir: $!";
     my ($line) = ai::in_project($in_a, sub { ai::locale_line() });
-    is($line, "The user's locale: Fahrenheit temperatures, imperial measures. Location: Utrecht, lat 52.0907, lon 5.1214.\n",
-        'the line: the units, then the place');
+    is($line, "The user's locale: Fahrenheit temperatures, imperial measures, time zone Europe/Amsterdam. Location: Utrecht, lat 52.0907, lon 5.1214.\n",
+        'the line: the units, the time zone, then the place');
     my ($prompt) = ai::in_project($in_a, sub { ai::prompt_context() });
     like($prompt, qr/\n\n\Q$line\E\z/, 'the prompt ends with the line');
 
@@ -128,6 +168,13 @@ my $JSON = JSON::XS->new->utf8->canonical;
     ai::locale_set('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', {measures => 'imperial'});
     my ($imp_line) = ai::in_project($in_b, sub { ai::locale_line() });
     is($imp_line, "The user's locale: Celsius temperatures, imperial measures.\n", 'one unit that is not the default: it is told');
+    ai::locale_set('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', {city => 'Lagos', timezone => 'Europe/Amsterdam'});
+    my ($zone_line) = ai::in_project($in_b, sub { ai::locale_line() });
+    is($zone_line, "The user's locale: Celsius temperatures, metric measures, time zone Europe/Amsterdam. Location: Lagos.\n",
+        'the time zone is told in the line, before the place');
+    ai::locale_set('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', {timezone => 'UTC'});
+    my ($zone_only) = ai::in_project($in_b, sub { ai::locale_line() });
+    is($zone_only, "The user's locale: Celsius temperatures, metric measures, time zone UTC.\n", 'a time zone alone is told too');
     ai::locale_set('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', {city => 'Lagos'});
 }
 
@@ -195,6 +242,11 @@ my $local = {'x-aicli-gate' => undef, authorization => "Bearer $ui::token"};
     ($code, $d) = call('POST', '/settings', $aaa, '{"temperature":"kelvin"}');
     is($code, 400, 'a setting that is not valid: 400');
     like($d->{error}, qr/temperature/, 'with the reason');
+    ($code, $d) = call('POST', '/settings', $aaa, '{"timezone":"Mars/Olympus"}');
+    is($code, 400, 'a time zone the machine does not know: 400');
+    like($d->{error}, qr{no zone named Mars/Olympus}, 'with the reason');
+    ($code, $d) = call('POST', '/settings', $aaa, '{"temperature":"celsius","timezone":"Europe/Amsterdam","city":"Utrecht","lat":"52.0907","lon":"5.1214"}');
+    is($d->{locale}{timezone}, 'Europe/Amsterdam', 'a time zone is saved with the rest, and comes back');
     ($code) = call('POST', '/settings', $aaa, 'not json');
     is($code, 400, 'a body that is not an object: 400');
 
