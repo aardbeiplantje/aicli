@@ -292,6 +292,10 @@
         <input id="lon" inputmode="decimal" placeholder="longitude, e.g. 5.1214" aria-label="longitude" autocomplete="off">
         <button type="button" id="setsave">save</button>
       </div>
+      <div class="row">
+        <button type="button" id="setpos" title="the position of this device (the phone's GPS, or the laptop's Wi-Fi): the location tool has it for an hour; not in the prompt, not in the chat">use my position</button>
+        <span id="posnote">no device position</span>
+      </div>
     </div>
     <div id="agents" class="group">
       <div class="agenthead">agents <button type="button" id="agentnew">new enrollment token</button> <span id="agentnote"></span></div>
@@ -1187,6 +1191,7 @@
     restartable = !!s.restart;
     refreshReverts();
     if (s.locale !== undefined) { setLocale(s.locale); }
+    if (s.position !== undefined) { showPosition(s.position); }
   }
 
   // the settings of the account (the units and the place): a new session's prompt has them. A state with the
@@ -1207,6 +1212,7 @@
   function setLocale(loc) {
     setOn = !!loc;
     setFields.forEach(function (id) { document.getElementById(id).disabled = !loc; });
+    document.getElementById("setpos").disabled = !loc || !navigator.geolocation;
     var key = JSON.stringify(loc || null);
     if (key === setLoaded) { return; }
     setLoaded = key;
@@ -1251,6 +1257,32 @@
         setLocale(j.locale);
         setNote.textContent = "saved: a new session takes it";
       }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); });
+  });
+
+  // the device's position: the browser's fix (the phone's GPS, or the laptop's Wi-Fi), kept for the account's location
+  // tool while it is fresh. The fix is not in the prompt and not in the chat.
+  var posNote = document.getElementById("posnote");
+  var setPos = document.getElementById("setpos");
+  function showPosition(fix) {
+    if (!fix) { posNote.textContent = "no device position"; return; }
+    var mins = Math.max(0, Math.round(fix.age / 60));
+    posNote.textContent = "device position: " + fix.lat + ", " + fix.lon + " (" + (mins < 1 ? "just now" : mins + " min ago") + ")";
+  }
+  if (!navigator.geolocation) { setPos.disabled = true; posNote.textContent = "this browser gives no position"; }
+  setPos.addEventListener("click", function () {
+    setPos.disabled = true;
+    posNote.textContent = "getting the position…";
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      fetch("/settings/position", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy }) }).then(function (r) {
+          return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
+        }).then(function (j) { showPosition(Object.assign({ age: 0 }, j.position)); })
+        .catch(function (err) { posNote.textContent = String(err && err.message ? err.message : err); })
+        .then(function () { setPos.disabled = !setOn; });
+    }, function (err) {
+      posNote.textContent = "no position: " + err.message;
+      setPos.disabled = !setOn;
+    }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
   });
 
   var es = new EventSource("/events");

@@ -781,6 +781,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_WEB_PROXY` | proxy for `fetch` and the page's place look-up, `none` for no proxy | `HTTPS_PROXY`, `HTTP_PROXY` |
 | `AI_GEO_URL` | the geocoder of the page's "look up" (a Nominatim search, OpenStreetMap) | `https://nominatim.openstreetmap.org/search` |
 | `AI_GEO_USER_AGENT` | the User-Agent the geocoder gets (it asks for one that names the application) | `aicli/1.0` |
+| `AI_POSITION_MAX_AGE` | seconds a device position (the page's "use my position") counts for the location tool | `3600` |
 | `NO_PROXY` | hosts that are reached without proxy | |
 | `AI_SEARXNG_URL` | SearXNG instance for the `search` tool | no search |
 | `AI_SEARXNG_PROXY` | proxy to reach the SearXNG instance | direct |

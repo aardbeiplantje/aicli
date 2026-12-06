@@ -168,7 +168,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   `$ZONEINFO`; the image has `tzdata`) and the place (a city, a latitude and a longitude) of the account of the active session.
   The place's "look up" (`POST /settings/locate`, `ui::_locate`, `t/178`) asks the geocoder `AI_GEO_URL` (Nominatim) through the
   web proxy, one look-up at a time and not two in a second (429); the position comes into the fields, the save keeps it. The city
-  goes to that service on the click only.
+  goes to that service on the click only. "Use my position" (`POST /settings/position`, `ai::position_set`, `t/180`) keeps the
+  browser's fix per account in `locale/<account>.position.json` with the server's time; the `location` tool reports it first while
+  it is fresh (`AI_POSITION_MAX_AGE`, an hour), the page's state carries it (`position`). It is not in the prompt nor the chat.
   They are kept per account (`ai::locale_set`), the state event carries them (`locale`), and a new session's prompt has them
   in one line (`locale_line()`). A session made before keeps the prompt it started with. The date is not in the prompt any
   more (`AI_PROMPT_DATE` is gone): the `datetime` tool gives it (`t/177`), so the start of a request does not change with the month.
@@ -824,6 +826,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/177_datetime.t` | the `datetime` tool: offered with its three optional arguments (sub-agents too), the result is the clock in the user's zone (this machine's when none) with its zone name, then UTC (the clock is now); a native and a text call both run it; the zone argument, a clock time converted between zones (fixed dates), TZ put back, refusals (a zone not known, a time not a date and a clock) |
 | `t/178_geocode.t` | the place's look-up: the geocoder's request (`geo_url`: UTF-8 percent-coded, `AI_GEO_URL`), its answer checked (`geo_answer`: no answer, HTTP error, not JSON, no place, a position out of range, numbers), the route `POST /settings/locate` with a stand-in `loop::http`: the proxy and the User-Agent, one look-up at a time (429), a second within a second (429), the answer on the loop, a closed connection, refusals (no city, marks, not JSON, another account 409, GET 405), the page's button |
 | `t/179_location.t` | the `location` tool: offered with no argument (sub-agents too); nothing set (the defaults, where the user sets them); a place, a zone and the units of the account's settings; a zone alone (no place: the hint); a session made before a change keeps its prompt while the tool has the settings as they are now; a native and a text call run it |
+| `t/180_device_position.t` | the device's position: the fix's rules (six decimals, the accuracy whole metres, the rules), kept per account with the server's time, fresh for `AI_POSITION_MAX_AGE` (not from the future), not the settings file; the `location` tool's first line from the device, the settings' place after it, a stale fix not reported, not in a session's prompt; `POST /settings/position` (the account's session, 409 for another, a bad value 400, GET 405) and the page's state |
 | `t/176_locale.t` | the locale of an account: the units and the place (the defaults, the case of a unit, the refusals: a unit or measures that are not listed, marks in the city, a city over 80 characters, a latitude without a longitude, coordinates out of range), kept per account (one file; a file that is not JSON gives the defaults; a name that is not an account is not kept), the account of a directory under the root, the prompt's line (the units always, the place when given), a session made after a change has it and one made before keeps it; `GET`/`POST /settings` (the active session's account, the local operator's view, another account refused with 409, a bad value 400, the state's `locale`, PUT 405) |
 | `t/174_watch_file.t` | `watch-file.sh`: a file that appears runs the command after it and is taken away; no file, no run; usage (exit 2); a failing command is logged with its exit code and the watch goes on; a touch during a run starts the next run; an interrupt of the group during a run leaves no file; the log: the default `watch-file.log` in the directory it runs in, `-l` names another, the command's stderr in it, the stop line; the option with no value refused (exit 2) |
 | `t/173_capture.t` | `TestAI::capture`: what a block printed, an error in the block, and no capture file left behind, not even when the test is killed |
@@ -915,6 +918,9 @@ The checks are in `tools/ui-check/`:
   Needs `AI_IMAGE=1 AI_VISION=1`, the fake services and a fresh fixture.
 - `settings.js`: the settings group of the menu on a project of the account `acme`: the defaults, a save kept for the
   account, the values after a reload, a bad city refused, and a new session whose system prompt ends with the locale line.
+  The time zone, the look-up's failure (`AI_GEO_URL` on a closed port) and a refused zone too.
+- `posit.js`: "use my position" with Playwright's fixed geolocation: the position is shown, kept for the account (its position file,
+  not the settings), still shown after a reload. Needs a fresh fixture.
   Needs a fresh fixture (`start-server.sh`).
 - `menu.js`: the session menu (rename from the name box, delete with "sure?" and "cancel")
   and the project menu (create, rename, delete). It changes the state dir.

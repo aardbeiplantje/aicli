@@ -362,6 +362,15 @@ sub _locale_of {
     return (defined $owner and defined ai::locale_file($owner)) ? $owner : undef;
 }
 
+# the device's position of that account while it is fresh, with its age in seconds (null when there is none)
+sub _position_data {
+    my ($acct) = @_;
+    my $owner = _locale_of($acct);
+    return undef unless defined $owner;
+    my $fix = ai::position_of($owner) or return undef;
+    return {lat => $fix->{lat}, lon => $fix->{lon}, accuracy => $fix->{accuracy}, age => time() - $fix->{time}};
+}
+
 # the locale settings of that account, as kept (null when there is none to show)
 sub _locale_data {
     my ($acct) = @_;
@@ -381,6 +390,7 @@ sub _master_state {
         session => $name,
         project => (length($name) ? (ai::session_project($name) // '') : ''), # account/project, for the page's line
         locale  => _locale_data($acct), # the units and the place of the account (the page's settings)
+        position => _position_data($acct), # the device's position, while it is fresh (the page's "use my position")
         model   => $model_of{$name} // '',
         tools   => _tool_totals($name), # the session's tool calls and their time (the page's header)
         busy    => ($w && $w->{busy}) ? \1 : \0,
@@ -1929,6 +1939,19 @@ sub _dispatch {
         publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too
         return _json($cn, 200, {locale => $s});
     }
+    # the device's position (the page's "use my position"): the browser's fix, kept for the account while it is fresh;
+    # the location tool reports it, the prompt and the chat do not have it
+    if($p eq '/settings/position' and $m eq 'POST'){
+        my $d = eval { $::JSON->decode($body // '') };
+        return _json($cn, 400, {error => 'position: a JSON object with lat, lon and accuracy'}) unless ref $d eq 'HASH';
+        my $owner = _locale_of($acct);
+        return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the position for'})
+            unless defined $owner;
+        my ($fix, $err) = ai::position_set($owner, $d);
+        return _json($cn, 400, {error => $err}) unless $fix;
+        publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see it too
+        return _json($cn, 200, {position => _position_data($acct)});
+    }
     # the place of a city, looked up on the web (the page's "look up"): the page fills the position in, and the
     # user saves it with the settings. The city goes to the geocoder then, and to no one else.
     if($p eq '/settings/locate' and $m eq 'POST'){
@@ -1954,7 +1977,7 @@ sub _dispatch {
         close($vfh);
         return _respond($cn, 200, 'text/javascript; charset=utf-8', $js);
     }
-    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|rewind|restart|file)$};
+    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|settings/position|rewind|restart|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }
 

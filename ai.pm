@@ -2770,6 +2770,62 @@ sub locale_set {
     return $s;
 }
 
+# --- the device's position: a fix the page got from the browser (navigator.geolocation: a phone's GPS, a laptop's
+# Wi-Fi). It is kept per account in $BASE_DIR/locale/<account>.position.json, with the server's time of the fix; the
+# location tool reports it while it is fresh (AI_POSITION_MAX_AGE seconds, an hour by default). It is not in the
+# system prompt and not in the chat: the model sees it only through the location tool.
+our $POSITION_MAX_AGE = 3600;
+
+sub position_file {
+    my ($account) = @_;
+    my $file = locale_file($account) // return undef;
+    $file =~ s/\.json\z/.position.json/;
+    return $file;
+}
+
+# a fix as it is kept: lat and lon to six decimals (about 10 cm), the accuracy in metres when the browser gives one.
+# Returns the fix, or undef and what is wrong with it.
+sub position_clean {
+    my ($in) = @_;
+    my ($lat, $lon) = map {my $v = $in->{$_} // ''; $v =~ s/\A\s+|\s+\z//g; $v} qw(lat lon);
+    return (undef, "lat and lon of the position: numbers") unless length($lat) and length($lon);
+    return (undef, "lat: a number from -90 to 90") unless $lat =~ m/\A-?\d{1,2}(?:\.\d{1,9})?\z/ and abs($lat) <= 90;
+    return (undef, "lon: a number from -180 to 180") unless $lon =~ m/\A-?\d{1,3}(?:\.\d{1,9})?\z/ and abs($lon) <= 180;
+    my $acc = $in->{accuracy};
+    $acc = (defined $acc and "$acc" =~ m/\A\d{1,7}(?:\.\d+)?\z/) ? int($acc) : undef;
+    return ({lat => sprintf('%.6f', $lat), lon => sprintf('%.6f', $lon), accuracy => $acc}, undef);
+}
+
+# keeps the fix of an account, now (the server's clock): the fix kept, or undef and what is wrong with it
+sub position_set {
+    my ($account, $in, $now) = @_;
+    my $file = position_file($account) // return (undef, "no account to keep the position for");
+    my ($fix, $err) = position_clean(ref $in eq 'HASH' ? $in : {});
+    return (undef, $err) unless $fix;
+    my $dir = "$BASE_DIR/locale";
+    if (!-d $dir) { mkdir($dir) or return (undef, "cannot make $dir: $!") }
+    $fix->{time} = $now // time();
+    eval {spew($file, $::JSON->encode($fix)."\n"); 1}
+        or return (undef, "cannot keep the position: ".($@ =~ s/\s+\z//r));
+    return $fix;
+}
+
+# the fix of an account while it is fresh (not older than AI_POSITION_MAX_AGE, not from the future): the fix with
+# its time, or undef when there is none
+sub position_of {
+    my ($account, $now) = @_;
+    my $file = position_file($account) // return undef;
+    my $data = slurp($file) // return undef;
+    my $fix  = eval {$::JSON->decode($data)};
+    return undef unless ref $fix eq 'HASH' and defined $fix->{time} and $fix->{time} =~ m/\A\d+\z/;
+    my ($clean) = position_clean($fix);
+    return undef unless $clean;
+    $now //= time();
+    my $max = $::ORIG_ENV{AI_POSITION_MAX_AGE} // $POSITION_MAX_AGE;
+    return undef if $now - $fix->{time} > $max or $fix->{time} > $now + 60;
+    return {%$clean, time => $fix->{time}};
+}
+
 # the line of the system prompt, when there is something to tell: a unit that is not the default, or a place.
 # Nothing for the defaults (Celsius, metric, no place), so a user who set nothing has the prompt there was.
 sub locale_line {
@@ -7963,14 +8019,25 @@ sub location_c7e1 {
     my $city  = $s->{city} // '';
     my $place = join(', ', grep {length} ($city, length($s->{lat} // '') ? "lat $s->{lat}, lon $s->{lon}" : ''));
     my $zone  = $s->{timezone} // '';
-    my @lines = (
-        "place: ".(length($place) ? $place : 'none set'),
+    # the device's position, while it is fresh (the page's "use my position"): it comes first, the settings after it
+    my $account = ai::locale_account();
+    my $fix     = defined $account ? ai::position_of($account) : undef;
+    my @lines;
+    if ($fix) {
+        my $mins = int((time() - $fix->{time}) / 60);
+        my $ago  = $mins < 1 ? 'under a minute ago' : "$mins min ago";
+        my $acc  = defined $fix->{accuracy} ? "accuracy $fix->{accuracy} m" : 'accuracy unknown';
+        push @lines, "place: lat $fix->{lat}, lon $fix->{lon}, from the user's device ($ago, $acc)";
+        push @lines, "place in the settings: ".(length($place) ? $place : 'none set');
+    } else {
+        push @lines, "place: ".(length($place) ? $place : 'none set');
+    }
+    push @lines,
         "time zone: ".(length($zone) ? $zone : "none set (this machine's)"),
         "temperatures: ".($s->{temperature} eq 'fahrenheit' ? 'Fahrenheit' : 'Celsius')
-            ."; measures: ".($s->{measures} eq 'imperial' ? 'imperial' : 'metric'),
-    );
+            ."; measures: ".($s->{measures} eq 'imperial' ? 'imperial' : 'metric');
     push @lines, "the user sets a city, a position and a time zone in the page's settings (the menu)"
-        unless length($place) and length($zone);
+        unless ($fix or length($place)) and length($zone);
     return join("\n", @lines);
 }
 
