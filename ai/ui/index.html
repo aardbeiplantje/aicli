@@ -424,6 +424,9 @@
   // page nothing scrolls; stick says whether the reader is at the end (the scroll events keep it up to date).
   var building = false;
   var stick = true;
+  // the browser must not put back the scroll position of a reload: some browsers do it at the load event, which can come
+  // after the chat is drawn (and the page scrolled to its end), and that put the page back to the top
+  if (window.history && "scrollRestoration" in window.history) { window.history.scrollRestoration = "manual"; }
   function atEnd() { return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40; }
   function scrollEnd() {
     if (building) { return; }

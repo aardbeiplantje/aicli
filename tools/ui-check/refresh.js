@@ -56,6 +56,7 @@ const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (
     await p.waitForFunction(n => document.querySelectorAll('#log .user').length === n, before, { timeout: 15000 });
     const reloaded = await p.evaluate(() => window.__before_reload === undefined);
     check(reloaded, `${name}: a click loads the page again`);
+    check(await p.evaluate(() => history.scrollRestoration) === 'manual', `${name}: the browser does not put back the scroll of a reload (scrollRestoration manual)`);
     check(await p.evaluate(() => document.querySelectorAll('#log .user').length) === before,
       `${name}: the chat is back as it was (${before} questions)`);
 
