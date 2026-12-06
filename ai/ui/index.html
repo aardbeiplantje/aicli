@@ -12,6 +12,11 @@
 
   * { box-sizing: border-box; }
   html, body { min-height: 100%; }
+  /* the page is at least as tall as the screen, and the chat fills what the log does not: the message box (the form)
+     is at the bottom of the screen in a new chat too, and at the end of a long one. A phone's keyboard lifts the form
+     by the part it covers (--kb, set by keyboardRise() from visualViewport). */
+  body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+  #page { flex: 1 0 auto; display: flex; flex-direction: column; }
   /* the chat's text size: --text, 17 px on a desktop, smaller on a phone (below), or the menu's choice (data-size) */
   html { --text: 17px; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: calc(var(--text, 17px) * var(--fscale, 1))/1.5 var(--sans); -webkit-text-size-adjust: 100%; }
@@ -92,7 +97,7 @@
   #session option { max-width: 40em; }
   @media (min-width: 700px) { #menu { left: auto; width: 680px; max-width: calc(100vw - 16px); border-left: 1px solid var(--line); } }
 
-  main { max-width: 960px; margin: 0; padding: 16px; } /* left: the text starts at the left edge */
+  main { max-width: 960px; margin: 0; padding: 16px; flex: 1 0 auto; display: flex; flex-direction: column; } /* left: the text starts at the left edge */
   /* the jobs of the chat: the running ones, then the archived (ok, exited badly, stopped). A row has its icon, tool, id and seconds,
      and a cancel for a running one; a click opens the job's detail (its input, its output, its stats and its file). On a phone the
      panel sits above the chat */
@@ -120,11 +125,11 @@
   #jobs .jdetail pre { margin: 0; padding: 6px 8px; max-height: 16em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
                        font-family: ui-monospace, monospace; font-size: 12px; color: var(--fg); background: var(--user-bg); border-radius: 4px; }
   @media (min-width: 900px) {
-    #page { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+    #page { display: grid; grid-template-columns: minmax(0, 1fr) 320px; align-items: stretch; }
     #page > main { grid-column: 1; grid-row: 1; }
-    #jobs { grid-column: 2; grid-row: 1; position: sticky; top: 52px; border-left: 1px solid var(--line); padding: 16px; max-height: calc(100vh - 60px); overflow: auto; }
+    #jobs { grid-column: 2; grid-row: 1; align-self: start; position: sticky; top: 52px; border-left: 1px solid var(--line); padding: 16px; max-height: calc(100vh - 60px); overflow: auto; }
   }
-  #log { overflow-wrap: anywhere; }
+  #log { overflow-wrap: anywhere; flex: 1 0 auto; }
   .msg { margin: 0 0 14px; white-space: pre-wrap; }
   /* an answer is markdown: the line breaks come from the markdown, not the source */
   .answer { white-space: normal; overflow-wrap: anywhere; }
@@ -209,7 +214,7 @@
   html[data-look="cards"] .user { background: var(--user-bg); padding: 8px 12px; border-radius: 8px; }
   html[data-look="cards"] .answer { padding: 0 2px; }
 
-  form { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; background: var(--bg); position: sticky; bottom: 0; }
+  form { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; background: var(--bg); position: sticky; bottom: var(--kb, 0px); }
   textarea { width: 100%; font: inherit; font-size: 16px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical; min-height: 44px; }
   button { font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); cursor: pointer; }
   button:disabled { opacity: .4; cursor: default; }
@@ -488,6 +493,19 @@
   try { savedFont = localStorage.getItem("aicli-font"); } catch (e) { /* no storage */ }
   setFont(savedFont || "default");
   font.addEventListener("change", function () { setFont(font.value); });
+
+  // a phone's keyboard covers the bottom of the screen: the form rises by the part it covers (--kb). The visual
+  // viewport tells how much is covered; a pinch zoom changes it too, but it is no keyboard, so it does not count.
+  function keyboardRise() {
+    var vv = window.visualViewport;
+    var covered = vv && vv.scale === 1 ? window.innerHeight - vv.height - vv.offsetTop : 0;
+    document.documentElement.style.setProperty("--kb", Math.max(0, Math.round(covered)) + "px");
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", keyboardRise);
+    window.visualViewport.addEventListener("scroll", keyboardRise);
+  }
+  keyboardRise();
 
   // Markdown of an answer, as DOM nodes: never HTML from the text. Blocks:
   // headings, paragraphs, lists, tables, quotes, rules, fenced code. Inline: code, bold,
