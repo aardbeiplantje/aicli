@@ -96,7 +96,7 @@ The rules and decisions the code follows are in AGENTS.md too.
   `think` events for both forms (`reasoning_content` and `<think>` tags) in
   tests, and the page has a thinking block now. Not reproduced in a browser.
   Check: `/thinking` (a session setting can turn it off), the browser console.
-- **The message box with a phone's keyboard open.** The form rises by the part of the screen the keyboard covers (`keyboardRise()`, from `visualViewport`). Checked with a stand-in for `visualViewport` (`tools/ui-check/input-bottom.js`). Not checked on a phone with its keyboard open: iOS and Android move the visual viewport differently, so the real behaviour is open.
+- **The message box with a phone's keyboard open.** The form rises by the part of the screen the keyboard covers, while the text box has the focus (`keyboardRise()`, from `visualViewport`). A tap on a button of the form keeps the focus in the text box (`keepFocus`), so the keyboard stays up and the form does not drop under the finger. Checked with a stand-in for `visualViewport` (`tools/ui-check/input-bottom.js`, `follow.js`). Not checked on a phone with its keyboard open: iOS and Android move the visual viewport differently, and whether a button tap keeps the focus on Android is not seen on a device, so the real behaviour is open.
 - **Not run in a real desktop browser:** the page in both looks, the microphone and the speech
   warnings, the TLS trust prompt for a self-signed certificate, and the desktop browser cookie with
   `SameSite=Lax` (the QR code and the page on a phone work, checked). The revert buttons, the menus,

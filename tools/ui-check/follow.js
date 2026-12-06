@@ -65,6 +65,8 @@ async function run(b, keyboard) {
   await p.fill('#text', 'slow please');
   await p.click('#send');
   if (keyboard) {
+    // the keyboard comes with the focus of the text box
+    await p.click('#text');
     await p.evaluate(kb => { window.__vv.height = window.innerHeight - kb; window.__vv.fire('resize'); }, 300);
   }
 
@@ -88,8 +90,15 @@ async function run(b, keyboard) {
     await p.screenshot({ path: path.join(process.env.AICLI_SHOTS, keyboard ? 'follow-keyboard.png' : 'follow.png') });
   }
 
-  // stop the answer, so the next case starts on a finished chat
+  // stop the answer, so the next case starts on a finished chat. With the keyboard up, the tap on stop keeps the focus in
+  // the text box, so the form does not move under the finger
+  const beforeStop = (await sample(p)).formTop;
   await p.click('#abort');
+  if (keyboard) {
+    const after = await sample(p);
+    const focused = await p.evaluate(() => document.activeElement.id);
+    check(focused === 'text' && Math.abs(after.formTop - beforeStop) < 2, `${name}: a tap on stop keeps the focus in the text box and the form in place (focus ${focused}, form top ${Math.round(beforeStop)} → ${Math.round(after.formTop)})`);
+  }
   await p.waitForFunction(() => document.getElementById('abort').disabled, null, { timeout: 15000 });
   check(p.errors.length === 0, `${name}: no page errors (${JSON.stringify(p.errors)})`);
   await ctx.close();

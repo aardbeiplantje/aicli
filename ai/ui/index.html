@@ -13,10 +13,11 @@
   * { box-sizing: border-box; }
   html, body { min-height: 100%; }
   /* the page is at least as tall as the screen, and the chat fills what the log does not: the message box (the form)
-     is at the bottom of the screen in a new chat too, and at the end of a long one. A phone's keyboard lifts the form
-     by the part it covers (--kb, set by keyboardRise() from visualViewport), and main's bottom padding grows to the
-     same height, so the end of the chat can be scrolled above the form and the keyboard (the newest lines are not
-     under them). */
+     sits flush at the bottom of the screen, in a new chat and at the end of a long one. While the text box has the
+     focus, a phone's keyboard covers the bottom: keyboardRise() sets --kb to the part it covers, the form rises by it
+     (sticky bottom), and main's bottom padding is the same height, so the end of the chat scrolls above the form and
+     the keyboard. Without the focus --kb is 0: a mobile browser's toolbar changes the visual viewport while the page
+     scrolls, and that is no keyboard. */
   body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
   #page { flex: 1 0 auto; display: flex; flex-direction: column; }
   /* the chat's text size: --text, 17 px on a desktop, smaller on a phone (below), or the menu's choice (data-size) */
@@ -99,7 +100,7 @@
   #session option { max-width: 40em; }
   @media (min-width: 700px) { #menu { left: auto; width: 680px; max-width: calc(100vw - 16px); border-left: 1px solid var(--line); } }
 
-  main { max-width: 960px; margin: 0; padding: 16px; padding-bottom: max(16px, var(--kb, 0px)); flex: 1 0 auto; display: flex; flex-direction: column; } /* left: the text starts at the left edge */
+  main { max-width: 960px; margin: 0; padding: 16px; padding-bottom: var(--kb, 0px); flex: 1 0 auto; display: flex; flex-direction: column; } /* left: the text starts at the left edge */
   /* the jobs of the chat: the running ones, then the archived (ok, exited badly, stopped). A row has its icon, tool, id and seconds,
      and a cancel for a running one; a click opens the job's detail (its input, its output, its stats and its file). On a phone the
      panel sits above the chat */
@@ -236,7 +237,7 @@
   .chip button { border: none; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 6px; cursor: pointer; }
   .chip.bad { border-color: var(--err); color: var(--err); }
   /* a phone: a smaller text (15 px; the simple look 14 px). The text box keeps 16 px: a smaller one zooms the page on iOS */
-  @media (max-width: 600px) { html { --text: 15px; } header { padding: 8px 12px; } main { padding: 12px; padding-bottom: max(12px, var(--kb, 0px)); } }
+  @media (max-width: 600px) { html { --text: 15px; } header { padding: 8px 12px; } main { padding: 12px; padding-bottom: var(--kb, 0px); } }
   /* the text size the menu chose (remembered in this browser); auto (no attribute) is the screen's size above */
   html[data-size="small"] { --text: 14px; }
   html[data-size="normal"] { --text: 17px; }
@@ -496,11 +497,14 @@
   setFont(savedFont || "default");
   font.addEventListener("change", function () { setFont(font.value); });
 
-  // a phone's keyboard covers the bottom of the screen: the form rises by the part it covers (--kb). The visual
-  // viewport tells how much is covered; a pinch zoom changes it too, but it is no keyboard, so it does not count.
+  // a phone's keyboard covers the bottom of the screen while a text box has the focus: the form rises by the part it
+  // covers (--kb). The visual viewport tells how much is covered. A pinch zoom changes it, and so does a toolbar that
+  // shows or hides while the page scrolls: neither is a keyboard, so without the focus nothing counts.
   function keyboardRise() {
     var vv = window.visualViewport;
-    var covered = vv && vv.scale === 1 ? window.innerHeight - vv.height - vv.offsetTop : 0;
+    var el = document.activeElement;
+    var typing = !!el && /^(TEXTAREA|INPUT)$/.test(el.tagName);
+    var covered = typing && vv && vv.scale === 1 ? window.innerHeight - vv.height - vv.offsetTop : 0;
     var kb = Math.max(0, Math.round(covered)) + "px";
     if (document.documentElement.style.getPropertyValue("--kb") === kb) { return; }
     // the bottom padding of the chat grows with the keyboard: a reader at the end of the chat stays at the end
@@ -512,7 +516,18 @@
     window.visualViewport.addEventListener("resize", keyboardRise);
     window.visualViewport.addEventListener("scroll", keyboardRise);
   }
+  // the keyboard comes and goes with the focus; on a blur the focus has moved by the next tick
+  document.addEventListener("focusin", keyboardRise);
+  document.addEventListener("focusout", function () { setTimeout(keyboardRise, 0); });
   keyboardRise();
+  // a tap on a button of the form keeps the focus in the text box: the keyboard stays up with it, and the form does not
+  // drop under the finger (a button would take the focus, the keyboard would go with it, and the form with it). The
+  // click still happens; only the focus change is kept off.
+  function keepFocus(ev) {
+    if (ev.target.closest && ev.target.closest("button")) { ev.preventDefault(); }
+  }
+  form.addEventListener("pointerdown", keepFocus);
+  form.addEventListener("mousedown", keepFocus);
 
   // Markdown of an answer, as DOM nodes: never HTML from the text. Blocks:
   // headings, paragraphs, lists, tables, quotes, rules, fenced code. Inline: code, bold,

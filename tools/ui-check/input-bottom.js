@@ -40,12 +40,10 @@ async function newPage(b, viewport) {
   return p;
 }
 
-// the form's bottom edge and the window's bottom edge, in CSS pixels
-// (the page's own padding under the form is main's bottom padding: the form's edge is that far from the screen's)
+// the form's bottom edge and the window's bottom edge, in CSS pixels: the form is flush with the bottom of the screen
 const formBottom = p => p.evaluate(() => {
   const f = document.getElementById('form').getBoundingClientRect();
-  const pad = parseFloat(getComputedStyle(document.querySelector('main')).paddingBottom);
-  return { bottom: f.bottom, inner: window.innerHeight, pad };
+  return { bottom: f.bottom, inner: window.innerHeight };
 });
 
 (async () => {
@@ -61,7 +59,7 @@ const formBottom = p => p.evaluate(() => {
     await p.click('#menu-btn'); // close the menu
     await p.waitForTimeout(300);
     let r = await formBottom(p);
-    check(Math.abs(r.bottom - (r.inner - r.pad)) < 2, `${name}, new chat: the form is at the bottom of the screen (bottom ${r.bottom.toFixed(1)}, screen ${r.inner}, padding ${r.pad})`);
+    check(Math.abs(r.bottom - r.inner) < 2, `${name}, new chat: the form is flush with the bottom of the screen (bottom ${r.bottom.toFixed(1)}, screen ${r.inner})`);
     if (dir) await p.screenshot({ path: path.join(dir, name + '-new-chat.png') });
 
     // a long chat: the form follows the end of the chat, and is at the bottom of the screen there
@@ -73,21 +71,44 @@ const formBottom = p => p.evaluate(() => {
     await p.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await p.waitForTimeout(300);
     r = await formBottom(p);
-    check(Math.abs(r.bottom - (r.inner - r.pad)) < 2, `${name}, long chat at its end: the form is at the bottom of the screen (bottom ${r.bottom.toFixed(1)}, screen ${r.inner}, padding ${r.pad})`);
+    check(Math.abs(r.bottom - r.inner) < 2, `${name}, long chat at its end: the form is flush with the bottom of the screen (bottom ${r.bottom.toFixed(1)}, screen ${r.inner})`);
 
     if (name === 'phone') {
-      // the keyboard: the bottom 300 px of the screen are covered; the form rises by them
+      // the keyboard: the text box has the focus, and the bottom 300 px of the screen are covered; the form rises by them
+      await p.click('#text');
       await p.evaluate(() => { window.__vv.height = window.innerHeight - 300; window.__vv.fire('resize'); });
       await p.waitForTimeout(200);
       r = await formBottom(p);
-      check(Math.abs(r.bottom - (r.inner - 300)) < 2, `phone, keyboard up (300 px covered): the form rises above it (bottom ${r.bottom.toFixed(1)}, keyboard at ${r.inner - 300})`);
+      check(Math.abs(r.bottom - (r.inner - 300)) < 2, `phone, keyboard up (300 px covered, text box focused): the form rises above it (bottom ${r.bottom.toFixed(1)}, keyboard at ${r.inner - 300})`);
       if (dir) await p.screenshot({ path: path.join(dir, 'phone-keyboard.png') });
 
+      // a tap on a button of the form keeps the focus in the text box: the keyboard stays up, and the form stays risen
+      // (an empty send is no message: the submit returns at once)
+      await p.click('#send');
+      await p.waitForTimeout(200);
+      r = await formBottom(p);
+      const focused = await p.evaluate(() => document.activeElement.id);
+      check(focused === 'text' && Math.abs(r.bottom - (r.inner - 300)) < 2, `phone, a tap on send keeps the focus in the text box (focus ${focused}, bottom ${r.bottom.toFixed(1)}, keyboard at ${r.inner - 300})`);
+
+      // the text box loses the focus: the keyboard is gone, and the form is back at the bottom
+      await p.evaluate(() => document.activeElement.blur());
+      await p.waitForTimeout(200);
+      r = await formBottom(p);
+      check(Math.abs(r.bottom - r.inner) < 2, `phone, keyboard gone (no focus): the form is back at the bottom (bottom ${r.bottom.toFixed(1)}, screen ${r.inner})`);
+
+      // a mobile browser's toolbar changes the visual viewport while the page scrolls: no focus, no keyboard, no rise
+      await p.evaluate(() => { window.__vv.height = window.innerHeight - 60; window.__vv.fire('resize'); });
+      await p.waitForTimeout(200);
+      r = await formBottom(p);
+      check(Math.abs(r.bottom - r.inner) < 2, `phone, toolbar shrinks the visual viewport (no focus): the form stays flush (bottom ${r.bottom.toFixed(1)}, screen ${r.inner})`);
+      await p.evaluate(() => { window.__vv.height = window.innerHeight; window.__vv.fire('resize'); });
+
       // a pinch zoom changes the visual viewport too, but it is no keyboard
+      await p.click('#text');
       await p.evaluate(() => { window.__vv.height = window.innerHeight / 2; window.__vv.scale = 2; window.__vv.fire('resize'); });
       await p.waitForTimeout(200);
       r = await formBottom(p);
-      check(Math.abs(r.bottom - (r.inner - r.pad)) < 2, `phone, pinch zoom: the form stays at the bottom (bottom ${r.bottom.toFixed(1)}, screen ${r.inner}, padding ${r.pad})`);
+      check(Math.abs(r.bottom - r.inner) < 2, `phone, pinch zoom: the form stays at the bottom (bottom ${r.bottom.toFixed(1)}, screen ${r.inner})`);
     }
 
     check(p.errors.length === 0, `${name}: no page errors (${JSON.stringify(p.errors)})`);
