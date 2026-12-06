@@ -24,8 +24,7 @@ The rules and decisions the code follows are in AGENTS.md too.
   Sans, 22 px) is transcribed line for line: 14 of 14 exact. Through aicli (`image` tool,
   `AI_VISION=1`) the picture is attached and the lines are read (`t/97_live.t`, the vision
   block; run with `AI_LIVE_SERVER` and `AI_LIVE_MODEL`). Found, not fixed:
-  - In `-p` mode the tool lines and the token line go to stdout, next to the answer
-    (AGENTS.md: `ai.pl -p` in a pipe gives the answer and nothing else).
+  - The `-p` output (see "Open: the terminal chat").
   - The 0.8B model called `write` on the picture instead of answering, and claimed the
     transcription was saved (the document page, one run). A bigger model is the test of
     that; the 4B has no mmproj here.
@@ -42,6 +41,15 @@ The rules and decisions the code follows are in AGENTS.md too.
   future program may need more. Every child gets the list (AGENTS.md).
 - **Terminals other than tmux 3.4** for the footer (kitty and others). Emoji
   and wide-character widths may differ.
+
+## Open: the terminal chat
+
+- **`-p` in a pipe prints more than the answer.** The token line (`[tokens: ...]`,
+  from `usage_line()`, printed after each answer when the footer is off) and the
+  colour codes go to stdout next to the answer. AGENTS.md says a piped `ai.pl -p`
+  gives the answer and nothing else, and `t/95_cli.t` does not check it. Check:
+  `ai.pl -p 'x' | cat -A`. Fix: no usage line and no colour when stdout is not a
+  terminal, and a test that a pipe gets the answer only.
 
 ## Open: the stack (registry, auth, deploy)
 
@@ -91,7 +99,7 @@ The rules and decisions the code follows are in AGENTS.md too.
 - **Not run in a real desktop browser:** the page in both looks, the microphone and the speech
   warnings, the TLS trust prompt for a self-signed certificate, and the desktop browser cookie with
   `SameSite=Lax` (the QR code and the page on a phone work, checked). The revert buttons, the menus,
-  the dark theme and the session select were checked in headless Firefox only (AGENTS.md, "Testing
+  the dark theme, the session select, the msx theme, the pixel font and the text size were checked in headless Firefox only (AGENTS.md, "Testing
   the page in a browser").
 - **TLS:** tested with a generated certificate and `openssl s_client`. Not
   yet: a certificate from a real CA, the key read after the privilege drop.
