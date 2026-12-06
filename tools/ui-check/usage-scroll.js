@@ -1,7 +1,8 @@
 // The chat's end stays at the end when the chat grows with no text to follow: the usage line of an answer comes in after
 // its last text, and the window can change its height. A desktop and a phone-sized view: eight exchanges, then the page is
 // read with no scrolling by the check. The last line must be above the message box and the page at its end. Then the
-// window gets shorter and taller, and the end is kept again.
+// window gets shorter and taller, and the end is kept again. Then a question the model answers late: its waiting line
+// must be above the box too.
 //   AICLI_URL=... AICLI_STATE=<state dir> NODE_PATH=$(npm root -g) node usage-scroll.js
 // Needs the fake services (fake-services.py) and a server started with AICLI_CHECK_LLM (see start-server.sh).
 const { firefox } = require('playwright');
@@ -67,6 +68,22 @@ async function run(b, name, viewport) {
   await p.waitForTimeout(400);
   const up = await state(p);
   check(up.scrollY < 20, `${name}: a reader at the top stays there when the window changes (scroll ${up.scrollY})`);
+
+  // a question the model answers late: the waiting line comes in after the question, below the chat, and must be above
+  // the box too. The reader is at the top here: the question goes to the end, and the line with it
+  await p.fill('#text', 'slow late please');
+  await p.click('#send');
+  await p.waitForFunction(() => !document.getElementById('wait').hidden, null, { timeout: 15000 });
+  await p.waitForTimeout(400);
+  const waiting = await p.evaluate(() => ({
+    waitBottom: document.getElementById('wait').getBoundingClientRect().bottom,
+    formTop: document.getElementById('form').getBoundingClientRect().top,
+    atMax: Math.abs(Math.round(window.scrollY) + window.innerHeight - document.documentElement.scrollHeight) <= 1,
+  }));
+  check(waiting.waitBottom <= waiting.formTop + 1 && waiting.atMax,
+    `${name}: a question the model waits for: the waiting line is above the box and the page is at its end (line bottom ${Math.round(waiting.waitBottom)}, box top ${Math.round(waiting.formTop)})`);
+  await p.click('#abort');
+  await p.waitForFunction(() => document.getElementById('abort').disabled, null, { timeout: 15000 });
 
   check(errors.length === 0, `${name}: no page errors (${JSON.stringify(errors)})`);
   await ctx.close();

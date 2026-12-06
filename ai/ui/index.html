@@ -1531,6 +1531,7 @@
     waitEl.hidden = false;
     if (!waitTimer) { waitTimer = setInterval(waitTick, 90); }
     waitTick();
+    scrollEnd(); // the line sits below the chat, above the box: it grows the page, so the page goes to the end with it
   }
   function waitHide() {
     if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
