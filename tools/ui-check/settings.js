@@ -25,20 +25,37 @@ const systemOf = name => chatOf(name).split('\n').filter(Boolean).map(l => JSON.
 
   await p.selectOption('#tempunit', 'fahrenheit');
   await p.selectOption('#measures', 'imperial');
+  await p.fill('#timezone', 'Europe/Amsterdam');
   await p.fill('#city', 'Utrecht');
   await p.fill('#lat', '52.0907');
   await p.fill('#lon', '5.1214');
   await p.click('#setsave');
   await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
   const kept = JSON.parse(fs.readFileSync(state + '/ai/locale/acme.json', 'utf8'));
-  check(kept.temperature === 'fahrenheit' && kept.measures === 'imperial' && kept.city === 'Utrecht' && kept.lat === '52.0907',
-    'saved, and kept for the account acme');
+  check(kept.temperature === 'fahrenheit' && kept.measures === 'imperial' && kept.city === 'Utrecht' && kept.lat === '52.0907'
+    && kept.timezone === 'Europe/Amsterdam', 'saved, and kept for the account acme (with its time zone)');
 
   await p.reload();
   await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('session'), null, { timeout: 15000 });
   await p.waitForFunction(() => document.getElementById('city').value === 'Utrecht', null, { timeout: 10000 });
-  check(await p.inputValue('#tempunit') === 'fahrenheit' && await p.inputValue('#lon') === '5.1214',
-    'after a reload the values are shown');
+  check(await p.inputValue('#tempunit') === 'fahrenheit' && await p.inputValue('#lon') === '5.1214'
+    && await p.inputValue('#timezone') === 'Europe/Amsterdam', 'after a reload the values are shown');
+
+  // the look-up: AI_GEO_URL names a closed port here, so the page says the service did not answer, and keeps the fields
+  if (!(await p.isVisible('#city'))) { await p.click('#menu-btn'); }
+  await p.fill('#city', 'Utrecht');
+  await p.click('#setlocate');
+  await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('the place service'), null, { timeout: 15000 });
+  check(await p.inputValue('#lat') === '52.0907' && await p.isEnabled('#setlocate'),
+    'look up: no answer from the geocoder is said, the position is kept, the button is back');
+
+  // a time zone the machine does not know: refused, the note says why, nothing is kept
+  await p.fill('#timezone', 'Mars/Olympus');
+  await p.click('#setsave');
+  await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('timezone:'), null, { timeout: 5000 });
+  check(JSON.parse(fs.readFileSync(state + '/ai/locale/acme.json', 'utf8')).timezone === 'Europe/Amsterdam',
+    'a time zone the machine does not know is refused and not kept');
+  await p.fill('#timezone', 'Europe/Amsterdam');
 
   // a city with marks outside the list: refused, the note says why, nothing is kept
   if (!(await p.isVisible('#city'))) { await p.click('#menu-btn'); }
@@ -55,7 +72,7 @@ const systemOf = name => chatOf(name).split('\n').filter(Boolean).map(l => JSON.
   await p.click('#newsessionbtn');
   for (let t = 0; t < 40 && !sessions().includes('loc-check'); t++) { await sleep(250); }
   check(sessions().includes('loc-check'), 'a new session is made in the project');
-  const line = "The user's locale: Fahrenheit temperatures, imperial measures. Location: Utrecht, lat 52.0907, lon 5.1214.\n";
+  const line = "The user's locale: Fahrenheit temperatures, imperial measures, time zone Europe/Amsterdam. Location: Utrecht, lat 52.0907, lon 5.1214.\n";
   check(systemOf('loc-check').endsWith(line), 'its system prompt ends with the locale line');
   check(!/Current date/.test(systemOf('loc-check')), 'and the prompt has no date');
 

@@ -6129,6 +6129,12 @@ EOb
         },
         required => [],
     },
+    location => {
+        description => "the location the user set in the page's settings: the place (a city and its position), the time zone and the units (temperatures, measures). Ask it when the user asks where they are or what their place or time zone is, and before an answer that depends on the place (the weather, the local time, the nearest shop). Nothing is looked up: it tells what the user set, and says so when they set nothing",
+        syntax => "///LOCATION_c7e1\nLOCATION_c7e1",
+        properties  => {},
+        required => [],
+    },
     };
 
     # derive from the syntax: the tag (BASH_7c48, also the name of the sub that
@@ -7946,6 +7952,25 @@ sub datetime_4b8e {
         my $out = length($to) ? $to : $home;
         push @lines, "$time in ".datetime_label($in)." is ".datetime_clock($epoch, $out)."; in UTC ".datetime_utc($epoch);
     }
+    return join("\n", @lines);
+}
+
+# the location the user set in the page's settings, for the account of the project: the place, the time zone and
+# the units, as they are now. The tool reads them on each call, so a session made before a change has them too
+# (its prompt keeps what it was made with). Nothing is looked up here: it tells what the user set.
+sub location_c7e1 {
+    my $s = ai::locale_settings(ai::locale_account());
+    my $city  = $s->{city} // '';
+    my $place = join(', ', grep {length} ($city, length($s->{lat} // '') ? "lat $s->{lat}, lon $s->{lon}" : ''));
+    my $zone  = $s->{timezone} // '';
+    my @lines = (
+        "place: ".(length($place) ? $place : 'none set'),
+        "time zone: ".(length($zone) ? $zone : "none set (this machine's)"),
+        "temperatures: ".($s->{temperature} eq 'fahrenheit' ? 'Fahrenheit' : 'Celsius')
+            ."; measures: ".($s->{measures} eq 'imperial' ? 'imperial' : 'metric'),
+    );
+    push @lines, "the user sets a city, a position and a time zone in the page's settings (the menu)"
+        unless length($place) and length($zone);
     return join("\n", @lines);
 }
 
