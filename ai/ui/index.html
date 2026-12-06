@@ -433,6 +433,9 @@
     window.scrollTo(0, document.documentElement.scrollHeight);
   }
   window.addEventListener("scroll", function () { stick = atEnd(); });
+  // the window can change its height with no text to follow: a reader at the end stays at the end (stick is kept by the
+  // scroll events; one that scrolled up keeps the place)
+  window.addEventListener("resize", function () { if (stick) { scrollEnd(); } });
   var status = document.getElementById("status");
   var model = document.getElementById("model");
   var session = document.getElementById("session");
@@ -1735,6 +1738,9 @@
     var answer = turnAnswer();
     if (!answer) { add("usage", text); return; }
     addTag(answer, text);
+    // the usage line comes after the answer's last text and grows the chat: the page follows it to the end, as it
+    // follows the text (the scroll events come a frame late, so stick is not used here)
+    scrollEnd();
   });
   // a tool line or its result is a block of its own: the next text starts a new one
   es.addEventListener("tool", function (e) {
@@ -1777,6 +1783,7 @@
     send.disabled = st === "start";
     abort.disabled = st !== "start";
     refreshReverts();
+    scrollEnd(); // the buttons of the last exchange can make its tag taller
     waitHide();
     thinkEnd();
     current = null;
