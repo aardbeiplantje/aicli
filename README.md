@@ -244,9 +244,9 @@ and retries, the thinking of the model (a spinner with the count of characters
 while it thinks; a click shows the text), and the stats line. Enter sends,
 Shift+Enter starts a new line, Stop ends the turn. Two looks (`simple`, like
 the terminal, and `cards`) and a theme (system, light, dark, amber, matrix, solarized, paper, neon, msx) are chosen in the
-header and remembered in the browser. The mic records in the browser and sends
+header and remembered in the browser. The mic records in the browser (a bright red disc while it does) and sends
 the recording to `AI_ASR_URL`; without a recognizer, or when it is not
-reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt) are in the ☰ menu (phones and desktops alike); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
+reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
 the chat as it does without the interface.
 

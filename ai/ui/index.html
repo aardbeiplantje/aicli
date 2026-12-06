@@ -36,8 +36,10 @@
   header select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; max-width: 100%; }
   #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   /* the menu: the model, the look and the theme, behind the ☰ button, on phones and desktops */
-  #menu-btn { padding: 4px 8px; font-size: 18px; line-height: 1; }
+  #menu-btn, #reload-btn { padding: 4px 8px; font-size: 18px; line-height: 1; }
   #menu-btn svg { width: 20px; height: 20px; fill: currentColor; display: block; }
+  #reload-btn { margin-left: auto; }
+  #reload-btn svg { width: 18px; height: 18px; display: block; }
   #menu { display: none; position: absolute; top: 100%; right: 0; left: 0; z-index: 3; background: var(--bg);
           border-bottom: 1px solid var(--line); padding: 12px 16px; flex-direction: column; gap: 10px; box-shadow: 0 6px 16px rgba(0,0,0,.15); }
   /* the menu is as high as the screen and scrolls itself: on a phone its last lines (the login on another
@@ -226,7 +228,12 @@
   button.icon { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: none; background: none; color: var(--muted); }
   button.icon:hover:not(:disabled) { color: var(--fg); background: var(--user-bg); }
   button.icon svg { width: 18px; height: 18px; fill: currentColor; display: block; }
-  button.icon.rec { color: var(--err); }
+  /* recording: a solid red disc with a white mic, and a ring that pulses (not with reduced motion). The hover and the
+     look's rules are beaten here by their selectors, so the disc stays red under the pointer too */
+  button.icon.rec, button.icon.rec:hover:not(:disabled), html[data-look] button.icon.rec, html[data-look] button.icon.rec:hover:not(:disabled) { color: #fff; background: #f0202c; }
+  button.icon.rec { animation: rec-pulse 1.4s ease-out infinite; }
+  @keyframes rec-pulse { 0% { box-shadow: 0 0 0 0 rgba(240, 32, 44, .6); } 70%, 100% { box-shadow: 0 0 0 9px rgba(240, 32, 44, 0); } }
+  @media (prefers-reduced-motion: reduce) { button.icon.rec { animation: none; } }
   html[data-look] button.icon { border: none; background: none; padding: 0 0; }
   html[data-look] button.icon:hover:not(:disabled) { background: var(--user-bg); }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
@@ -251,6 +258,9 @@
 <body>
 <header>
   <span id="status">connecting…</span>
+  <button id="reload-btn" type="button" title="reload the page" aria-label="reload the page">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12A7 7 0 1 1 16.95 7.05"/><path d="M18 4.6V8.1H14.5"/></svg>
+  </button>
   <button id="menu-btn" type="button" aria-expanded="false" aria-controls="menu" title="menu" aria-label="menu">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v2H3zM3 11h18v2H3zM3 16h18v2H3z"/></svg>
   </button>
@@ -1932,6 +1942,9 @@
     });
     return new Blob([buf], { type: "audio/wav" });
   }
+
+  // the refresh button loads the page again: the server keeps the sessions, so the chat comes back as it is
+  document.getElementById("reload-btn").addEventListener("click", function () { location.reload(); });
 
   // the menu: the ☰ button opens it; a click outside or Escape closes it
   var menuBtn = document.getElementById("menu-btn"), menu = document.getElementById("menu");
