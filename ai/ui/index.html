@@ -32,6 +32,7 @@
   #qrbox[hidden] { display: none; }
   #qrimg { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 6px; }
   #qrnote { font-size: 13px; color: var(--muted); }
+  #qrcount { font-size: 13px; color: var(--fg); font-variant-numeric: tabular-nums; }
   /* the menu in groups, each with a line above it: the select on its own full-width line, the name box
      and its buttons on the line below (never wrapped into the select's line); look and theme side by side */
   #menu .group { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -324,6 +325,7 @@
       <button id="qrnew" type="button">log in on another device</button>
       <div id="qrbox" hidden>
         <img id="qrimg" alt="QR code: scan it with the phone">
+        <div id="qrcount" role="timer" aria-live="off"></div>
         <div id="qrnote" role="status"></div>
         <button id="qrcopy" type="button" hidden>copy link</button>
         <button id="qrclose" type="button">close</button>
@@ -1873,9 +1875,21 @@
   // copied, never shown: pasted into the other device's browser, it logs in the same way. Errors are shown in this box, where the
   // menu is open (the chat log is under the menu on a phone).
   var qrbox = document.getElementById("qrbox"), qrimg = document.getElementById("qrimg"), qrnote = document.getElementById("qrnote");
-  var qrcopy = document.getElementById("qrcopy"), qrnew = document.getElementById("qrnew"), qrurl = "", qrttl = 0;
+  var qrcopy = document.getElementById("qrcopy"), qrnew = document.getElementById("qrnew"), qrurl = "";
+  var qrcount = document.getElementById("qrcount"), qrTimer = 0, qrExpires = 0;
   function qrShow(text) { qrnote.textContent = text; }
-  function qrClose() { qrbox.hidden = true; qrimg.removeAttribute("src"); qrnote.textContent = ""; qrcopy.hidden = true; qrurl = ""; }
+  // the box as it was before the request: no code, no link, no count; a new request starts over. Also when the ticket
+  // has run out (the server's validity, counted here): the person has to ask for a new code.
+  function qrClose() {
+    clearInterval(qrTimer); qrTimer = 0; qrExpires = 0; qrcount.textContent = "";
+    qrbox.hidden = true; qrimg.removeAttribute("src"); qrnote.textContent = ""; qrcopy.hidden = true; qrurl = "";
+  }
+  // the seconds the ticket has left, counted from the answer's arrival; at zero the box is reverted
+  function qrTick() {
+    var left = Math.ceil((qrExpires - Date.now()) / 1000);
+    if (left <= 0) { qrClose(); return; }
+    qrcount.textContent = "valid for " + left + " s";
+  }
   // a text to the clipboard: the clipboard API, else a hidden field and the copy command
   function copyText(s) {
     function fallback() {
@@ -1893,7 +1907,7 @@
   document.getElementById("qrclose").addEventListener("click", qrClose);
   qrcopy.addEventListener("click", function () {
     copyText(qrurl).then(function () {
-      qrShow("link copied: paste it into the other device's browser within " + qrttl + " seconds, then confirm there");
+      qrShow("link copied: paste it into the other device's browser, then confirm there");
     }, function () {
       qrShow("the link could not be copied here: scan the code with the phone instead");
     });
@@ -1901,6 +1915,7 @@
   qrnew.addEventListener("click", function () {
     var btn = this;
     btn.disabled = true;
+    clearInterval(qrTimer); qrTimer = 0; qrcount.textContent = "";
     qrimg.removeAttribute("src"); qrcopy.hidden = true; qrurl = "";
     qrShow("making the code...");
     qrbox.hidden = false;
@@ -1909,9 +1924,11 @@
       if (!r.ok) { return r.text().then(function (t) { qrShow(t.trim() || ("no code (" + r.status + ")")); }); }
       return r.json().then(function (d) {
         qrimg.src = "data:image/svg+xml;base64," + btoa(d.svg);
-        qrttl = d.ttl; qrurl = d.url || "";
-        qrShow("scan it with the phone within " + d.ttl + " seconds, then confirm there");
+        qrurl = d.url || "";
+        qrShow("scan it with the phone, then confirm there");
         qrcopy.hidden = !qrurl;
+        qrExpires = Date.now() + d.ttl * 1000;
+        clearInterval(qrTimer); qrTimer = setInterval(qrTick, 500); qrTick();
       });
     }).catch(function () { qrShow("the chat does not answer"); }).then(function () {
       btn.disabled = false;

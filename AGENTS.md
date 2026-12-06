@@ -385,7 +385,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   3 open per user (kept as hashes, in memory); the menu shows it as a QR code (qrencode, SVG) of
   `.../login.html#qr=TICKET` (a fragment: not sent to a server, not in a log); the answer is `svg`, `url` (the
   link itself) and `ttl`, and the menu's `copy link` copies the link (it is not shown). Without a code (no qrencode)
-  it is a 500 and no ticket is kept. Errors show in the menu's QR box, not in the chat. The menu is as high as the
+  it is a 500 and no ticket is kept. Errors show in the menu's QR box, not in the chat. Next to the code a count
+  (`valid for N s`, from `ttl`, counted in the page) runs down; at zero, or on close, the box is reverted (no code,
+  no link: the person asks for a new one; `qrTick`, `qrClose`, `tools/ui-check/qr-countdown.js`). The menu is as high as the
   screen and scrolls itself (a phone's page does not scroll as far as the menu's end: the box was cut off there);
   `tools/ui-check/qr-phone.js` checks the box on a phone-sized view. The phone
   `POST /auth/qr/peek` (the user, nothing used), then `POST /auth/qr/redeem` after the user's
@@ -927,6 +929,7 @@ The checks are in `tools/ui-check/`:
 - `qr-phone.js`: the login on another device on a phone-sized view and a desktop one: the menu's QR box is on
   the screen, its code can be tapped, `copy link` is on the screen, and an error (429) is shown in the box. The local
   interface has no auth service, so the check answers `/auth/qr/new` itself, with a real code (qrencode).
+- `qr-countdown.js`: the QR box's count next to the code ("valid for N s", a short ticket of 6 s from the check): at zero the box is reverted (no code, no link, the button asks again); a second request and close stop the count. Needs the fake route only (no qrencode).
 - `labels.js`: the project and session selects show a project by its name (`acme/lab` is `lab`, the session
   is `[lab]`), and the full names where two accounts have one name. The values keep `account/project`. Needs a fresh fixture.
 - `common.js`: the shared part (the address, the token, Firefox, the page errors).
