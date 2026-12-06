@@ -14,7 +14,9 @@
   html, body { min-height: 100%; }
   /* the page is at least as tall as the screen, and the chat fills what the log does not: the message box (the form)
      is at the bottom of the screen in a new chat too, and at the end of a long one. A phone's keyboard lifts the form
-     by the part it covers (--kb, set by keyboardRise() from visualViewport). */
+     by the part it covers (--kb, set by keyboardRise() from visualViewport), and main's bottom padding grows to the
+     same height, so the end of the chat can be scrolled above the form and the keyboard (the newest lines are not
+     under them). */
   body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
   #page { flex: 1 0 auto; display: flex; flex-direction: column; }
   /* the chat's text size: --text, 17 px on a desktop, smaller on a phone (below), or the menu's choice (data-size) */
@@ -97,7 +99,7 @@
   #session option { max-width: 40em; }
   @media (min-width: 700px) { #menu { left: auto; width: 680px; max-width: calc(100vw - 16px); border-left: 1px solid var(--line); } }
 
-  main { max-width: 960px; margin: 0; padding: 16px; flex: 1 0 auto; display: flex; flex-direction: column; } /* left: the text starts at the left edge */
+  main { max-width: 960px; margin: 0; padding: 16px; padding-bottom: max(16px, var(--kb, 0px)); flex: 1 0 auto; display: flex; flex-direction: column; } /* left: the text starts at the left edge */
   /* the jobs of the chat: the running ones, then the archived (ok, exited badly, stopped). A row has its icon, tool, id and seconds,
      and a cancel for a running one; a click opens the job's detail (its input, its output, its stats and its file). On a phone the
      panel sits above the chat */
@@ -234,7 +236,7 @@
   .chip button { border: none; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 6px; cursor: pointer; }
   .chip.bad { border-color: var(--err); color: var(--err); }
   /* a phone: a smaller text (15 px; the simple look 14 px). The text box keeps 16 px: a smaller one zooms the page on iOS */
-  @media (max-width: 600px) { html { --text: 15px; } header { padding: 8px 12px; } main { padding: 12px; } }
+  @media (max-width: 600px) { html { --text: 15px; } header { padding: 8px 12px; } main { padding: 12px; padding-bottom: max(12px, var(--kb, 0px)); } }
   /* the text size the menu chose (remembered in this browser); auto (no attribute) is the screen's size above */
   html[data-size="small"] { --text: 14px; }
   html[data-size="normal"] { --text: 17px; }
@@ -499,7 +501,12 @@
   function keyboardRise() {
     var vv = window.visualViewport;
     var covered = vv && vv.scale === 1 ? window.innerHeight - vv.height - vv.offsetTop : 0;
-    document.documentElement.style.setProperty("--kb", Math.max(0, Math.round(covered)) + "px");
+    var kb = Math.max(0, Math.round(covered)) + "px";
+    if (document.documentElement.style.getPropertyValue("--kb") === kb) { return; }
+    // the bottom padding of the chat grows with the keyboard: a reader at the end of the chat stays at the end
+    var atEnd = stick;
+    document.documentElement.style.setProperty("--kb", kb);
+    if (atEnd) { scrollEnd(); }
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", keyboardRise);
