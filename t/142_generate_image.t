@@ -410,12 +410,36 @@ my $edit_ws = workspace();
     like($err // '', qr/expand: the prompt expansion is for minimax-h3-image/, "expand is refused for another model than minimax-h3-image");
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', 'maybe']);
     like($err // '', qr/expand: 'true' or 'false'/, "expand takes true or false");
-    # minimax-h3-image: the user's prompt strictly (expand false, no size: the server sizes it), and a 2048 x 2048 picture
+    # minimax-h3-image: the user's prompt strictly (expand false, no size: the server sizes it), and a 2048 x 2048 picture. It is a job
+    # of the service: its POST answers the id, its state is completed at once (its options name the size: the one asked, else 1408 x 768
+    # as the aspect ratio's), its content is the PNG
+    my $saved_reply = $REPLY;
+    local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+    my $MM_SIZE;  # the size the job was posted with (undef: none asked)
+    $REPLY = sub {
+        my ($r) = @_;
+        if ($r->{method} eq 'post') {
+            $MM_SIZE = $J->decode($r->{data})->{size};
+            return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_mm_1', status => 'queued'})};
+        }
+        return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+        return {code => 200, error => undef, headers => {},
+            body => $J->encode({id => 'img_mm_1', status => 'completed', options => {size => $MM_SIZE // '1408x768', seed => 42, response_format => 'png'}})};
+    };
+    my $minimax_post = sub {  # the job's POST among the requests since $before
+        my ($before) = @_;
+        my ($post) = grep { $_->{method} eq 'post' } @REQ[$before .. $#REQ];
+        return $post;
+    };
     {
         my $before = scalar @REQ;
         my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a strict prompt', '', '', '', '', 'minimax-h3-image', '', 'false']);
-        is(scalar(@REQ), $before + 1, "a minimax request with expand false goes to the service");
-        my $b = $J->decode($REQ[-1]{data});
+        ok(!$err2, "a minimax picture with expand false is made") or diag($err2);
+        like($res // '', qr/: 1408x768, seed 42, \d+ bytes \(minimax-h3-image\)/, "with no size asked the size is the server's, from the job");
+        my $post = $minimax_post->($before);
+        ok($post, "a minimax request with expand false goes to the service as a job");
+        is($post->{url}, 'http://img.test:8000/rocm/v1/images/jobs', "the job is started on the jobs path");
+        my $b = $J->decode($post->{data});
         is($b->{prompt}, 'a strict prompt', "the prompt goes as written");
         ok(exists $b->{expand} && !$b->{expand}, "expand false is sent as false");
         ok(!exists $b->{size}, "without a size the server sizes it (the expansion's ratio)");
@@ -423,8 +447,9 @@ my $edit_ws = workspace();
     {
         my $before = scalar @REQ;
         my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '2048x2048', '', '', 'minimax-h3-image', '', 'true']);
-        is(scalar(@REQ), $before + 1, "a 2048 x 2048 minimax request goes to the service");
-        my $b = $J->decode($REQ[-1]{data});
+        my $post = $minimax_post->($before);
+        ok($post, "a 2048 x 2048 minimax request goes to the service as a job");
+        my $b = $J->decode($post->{data});
         is($b->{size}, '2048x2048', "the size as asked");
         ok($b->{expand}, "expand true is sent as true");
     }
@@ -438,23 +463,27 @@ my $edit_ws = workspace();
     {
         my $before = scalar @REQ;
         my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'minimax-h3-image', '', '', 'false']);
-        is(scalar(@REQ), $before + 1, "a minimax request with fast false goes to the service");
-        my $b = $J->decode($REQ[-1]{data});
+        my $post = $minimax_post->($before);
+        ok($post, "a minimax request with fast false goes to the service");
+        my $b = $J->decode($post->{data});
         ok(exists $b->{fast} && !$b->{fast}, "fast false is sent as false");
     }
     {
         my $before = scalar @REQ;
         my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'minimax-h3-image', '', '', 'true']);
-        is(scalar(@REQ), $before + 1, "a minimax request with fast true goes to the service");
-        my $b = $J->decode($REQ[-1]{data});
+        my $post = $minimax_post->($before);
+        ok($post, "a minimax request with fast true goes to the service");
+        my $b = $J->decode($post->{data});
         ok($b->{fast}, "fast true is sent as true");
     }
     {
         my $before = scalar @REQ;
         my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'minimax-h3-image', '', '', '']);
-        is(scalar(@REQ), $before + 1, "a minimax request without fast goes to the service");
-        ok(!exists $J->decode($REQ[-1]{data})->{fast}, "an empty fast is left out: the server's default");
+        my $post = $minimax_post->($before);
+        ok($post, "a minimax request without fast goes to the service");
+        ok(!exists $J->decode($post->{data})->{fast}, "an empty fast is left out: the server's default");
     }
+    $REPLY = $saved_reply;
 }
 {
     my $t = $tools::TOOLS->{generate_image};

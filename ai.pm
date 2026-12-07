@@ -6598,11 +6598,11 @@ sub generate_image_3a7c {
     my $data = JSON::XS->new->utf8->canonical->encode(\%body);
     my $proxy = $::ORIG_ENV{AI_IMAGE_PROXY} // '';   # the service is near: no proxy, unless AI_IMAGE_PROXY says so
     $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
-    # qwen-image-1 and the FLUX.2 models: a job of the service, followed until its PNG is there (see _image_job): its picture takes
+    # qwen-image-1, the FLUX.2 models and minimax-h3-image: a job of the service, followed until its PNG is there (see _image_job): its picture takes
     # minutes, and a request that waits that long is cut off by the web server in front of the service
     return _image_job(base => $base, data => JSON::XS->new->utf8->canonical->encode({%body, response_format => 'png'}), proxy => $proxy,
                     name => $name, size => $body{size}, seed => $body{seed}, model => $eff_model)
-        if ($eff_model eq 'qwen-image-1' or $eff_model =~ m/\Aflux2-/) and !defined $picture;
+        if ($eff_model eq 'qwen-image-1' or $eff_model =~ m/\Aflux2-/ or $eff_model eq 'minimax-h3-image') and !defined $picture;
     my $url = "$base/".(defined $picture ? 'v1/images/edits' : 'v1/images/generations');
     return _http(sub {
         my ($r) = @_;
@@ -6639,7 +6639,7 @@ sub generate_image_3a7c {
        headers => ["Content-Type: application/json", "Accept: application/json", "User-Agent: aicli"]);
 }
 
-# The image jobs (generate_image with qwen-image-1 or a FLUX.2 model): a job of the image service, not a request that waits for the picture.
+# The image jobs (generate_image with qwen-image-1, a FLUX.2 model or minimax-h3-image): a job of the image service, not a request that waits for the picture.
 # POST /v1/images/jobs answers the job's id; a timer asks its state every AI_IMAGE_POLL seconds (5 by default) until it is done, then its
 # PNG (the content) is written to the workspace. A qwen-image-1 picture takes about 17 minutes (20 steps, longer on a shared GPU), a
 # FLUX.2 one about 40 seconds. AI_IMAGE_TIMEOUT (3600 seconds by default) gives up on it: the service is asked to stop it too. The job's
@@ -6764,7 +6764,8 @@ sub _finish_qi1 {
     my $path = _path($to);
     die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
     _write_whole($path, $png, 'generate_image', $to);
-    return ai::to_bytes("wrote $to: $size, seed $seed, ".length($png)." bytes (".($model // 'qwen-image-1').")\n");
+    my $shown = $size // $r->{job}{options}{size} // '?';  # (a MiniMax picture with no size asked: the server's, from the job's state)
+    return ai::to_bytes("wrote $to: $shown, seed $seed, ".length($png)." bytes (".($model // 'qwen-image-1').")\n");
 }
 
 # the reply of an image service request as JSON, or the reason it is not one (an HTTP error with its message; 429: the service's open jobs
