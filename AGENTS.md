@@ -176,7 +176,9 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   more (`AI_PROMPT_DATE` is gone): the `datetime` tool gives it (`t/177`), so the start of a request does not change with the month.
 - December 2026, the speech model of the mic (`GET`/`POST /settings/speech`, the settings group's select, `t/182`): the
   default is `ai::asr_model()`: `AI_ASR_MODEL`, else `whisper-v3:turbo` (`$ai::ASR_MODEL`, what flm serves; it was
-  `whisper-large-v3-turbo` in the code, which flm does not serve, while compose sets the right one). The recognizer's list is
+  `whisper-large-v3-turbo` in the code, which flm does not serve, while compose sets the right one; flm ignores the name
+  it is sent, checked through the public route on 2026-12-07, and its `/v1/models` lists only chat models, so with flm
+  there is no choice). The recognizer's list is
   asked at its endpoint's `/v1/models` (`ui::_asr_list_url`, the endpoint's path with `/v1/models` for
   `/v1/audio/transcriptions`) when `check_voice` finds it reachable (`_load_asr_models`); the models of kind `transcription`
   (or with that capability) are `@ui::asr_models`, the page's choices. None listed: no choice, the row is hidden. A choice is kept

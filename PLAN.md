@@ -240,9 +240,11 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
   re-sent every few seconds. The page sends the whole recording only when the mic
   stops, so nobody sees what is heard while speaking. FastFlowLM has no streaming:
   each pass is a batch request over the audio since the last committed words. Plan:
-  1. Measure on the device first: whisper-v3:turbo on the NPU for 3, 10 and 25 s of
-     speech (the time of each request, verbose JSON). The preview's interval comes
-     from it.
+  1. Measure first: whisper-v3:turbo on the NPU for 3, 10 and 25 s of speech (the
+     time of each request, verbose JSON). The preview's interval comes from it.
+     Done with tones only, through the public route (2026-12-07): about 0.8 s a
+     request for 3, 10 and 25 s alike, and verbose JSON has the segments. Speech
+     may take longer (more tokens), so it still has to be measured.
   2. Server: `POST /voice/preview` on the master (no chat, no queue): the page's
      audio since its committed point, back as the recognizer's segments. One
      recognizer request at a time for the whole interface (the NPU takes one process):
@@ -257,6 +259,12 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
      known sentence, spoken, the line and the final text compared with it.
   5. Comparing models: after a recording, "try" sends it to each transcription model
      the recognizer lists and shows the texts side by side. No chat turn, nothing kept.
+  The speech model setting cannot pick a model on flm: its `/v1/models` lists only
+  chat models, and flm answers any requested `model` with the model it serves
+  (checked 2026-12-07: `qwen3:0.6b` got whisper's text back), so the choice stays
+  hidden there. Another recognizer whose list names its transcription models works
+  with the setting. To try another model on flm, flm would have to serve it
+  (`-a` in the flm service, `flm --help`; not tried).
   Open: the words go to a line above the form (proposed) or into the text box, where
   they can be edited before sending; the preview interval (from step 1); a model
   that streams could replace the re-sending (the speech model setting is where to
