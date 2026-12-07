@@ -262,7 +262,7 @@ sub input {
                 next;
             }
             return $item unless ref $item;
-            my $text = _recognize($item->{audio}, $item->{asr});
+            my $text = _recognize($item->{audio}, $item->{asr}, $item->{lang});
             next unless defined $text and length $text;
             ai::emit(heard => {text => $text});
             return $text;
@@ -271,7 +271,7 @@ sub input {
 }
 
 sub _recognize {
-    my ($wav, $asr) = @_; # $asr: the speech model the account chose (undef: the default)
+    my ($wav, $asr, $lang) = @_; # $asr: the speech model, $lang: the language, the account chose (undef: the defaults)
     # no sound (a click on the mic and off again): the recognizer would make up a word for it ("you")
     if(ai::wav_quiet($wav)){
         ai::emit(notice => {text => 'nothing heard'});
@@ -281,7 +281,7 @@ sub _recognize {
     open(my $fh, '>:raw', $file) or do { log::error("cannot write $file: $!"); return undef };
     print {$fh} $wav;
     close($fh);
-    my $text = ai::transcribe($file, $asr);
+    my $text = ai::transcribe($file, $asr, $lang);
     unlink($file);
     check_voice() unless defined $text and length $text;
     return $text;
@@ -377,11 +377,13 @@ sub _position_data {
     return {lat => $fix->{lat}, lon => $fix->{lon}, accuracy => $fix->{accuracy}, age => time() - $fix->{time}};
 }
 
-# the locale settings of that account, as kept (null when there is none to show)
+# the locale settings of that account, as kept (null when there is none to show), with the default the speech
+# language has (its placeholder on the page: en, or AI_ASR_LANGUAGE)
 sub _locale_data {
     my ($acct) = @_;
     my $owner = _locale_of($acct);
-    return defined $owner ? ai::locale_settings($owner) : undef;
+    return undef unless defined $owner;
+    return {%{ai::locale_settings($owner)}, speech_language_default => ai::asr_language()};
 }
 
 sub _master_state {
@@ -1225,7 +1227,7 @@ sub _load_asr_models {
 }
 
 # the speech model of the page: the account's choice (or none: the default), the default's name, and the models the
-# recognizer lists to choose from (none: the page offers no choice)
+# recognizer lists to choose from (none: the page offers no choice). The speech language is in the locale settings
 sub _speech_data {
     my ($acct) = @_;
     my $owner = _locale_of($acct);
@@ -1923,9 +1925,10 @@ sub _dispatch {
             unless $type =~ m{^audio/(?:wav|x-wav|wave)\b}i;
         return _json($cn, 400, {error => "an empty recording"}) unless length $body;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
-        # the speech model the account chose (none: the default), with the recording
+        # the speech model and language the account chose (none: the defaults), with the recording
         my $owner = _locale_of($acct);
-        my $q = _to_active({audio => MIME::Base64::encode_base64($body, ''), asr => (defined $owner ? ai::speech_of($owner) : undef)});
+        my $q = _to_active({audio => MIME::Base64::encode_base64($body, ''), asr => (defined $owner ? ai::speech_of($owner) : undef),
+            lang => (defined $owner ? ai::locale_settings($owner)->{speech_language} : undef)});
         return _json($cn, 503, {error => "no session to talk to"}) unless defined $q;
         return _json($cn, 429, {error => "too many messages waiting"}) if $q < 0;
         return _json($cn, 202, {queued => $q});
@@ -1984,7 +1987,7 @@ sub _dispatch {
     }
     if($p eq '/settings' and $m eq 'POST'){
         my $d = eval { $::JSON->decode($body // '') };
-        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, timezone, city, lat and lon'})
+        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, timezone, city, lat, lon and speech_language'})
             unless ref $d eq 'HASH';
         my $owner = _locale_of($acct);
         return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the settings for'})
@@ -1992,7 +1995,7 @@ sub _dispatch {
         my ($s, $err) = ai::locale_set($owner, $d);
         return _json($cn, 400, {error => $err}) unless $s;
         publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too
-        return _json($cn, 200, {locale => $s});
+        return _json($cn, 200, {locale => _locale_data($acct)});
     }
     # the speech model of the mic (the page's speech model): one the recognizer lists, or '' for the default. Kept for
     # the account; the recordings of the account's sessions go to it

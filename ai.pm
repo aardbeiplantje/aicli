@@ -2671,7 +2671,9 @@ sub system_prompt {
 # the settings are $BASE_DIR/locale/<account>.json. A session's system prompt has one line of them, made when
 # the session is (prompt_context): a change reaches the sessions made after it, and a /clear.
 
-our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '');
+# speech_language: '' for the default (asr_language: en, or AI_ASR_LANGUAGE), else a code such as nl, or auto
+our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '',
+    speech_language => '');
 
 # the zone database of this machine (the zone files; a name is one of them)
 our $ZONEINFO = '/usr/share/zoneinfo';
@@ -2754,7 +2756,13 @@ sub locale_clean {
         $lat = sprintf('%.4f', $lat);
         $lon = sprintf('%.4f', $lon);
     }
-    return {temperature => $unit, measures => $measures, timezone => $zone, city => $city, lat => $lat, lon => $lon};
+    # the speech language of the mic: '' for the default (asr_language), a code such as en or nl, or auto (none is sent)
+    my $speech = lc($in->{speech_language} // '');
+    $speech =~ s/\A\s+|\s+\z//g;
+    return (undef, "speech language: a code such as en or nl, auto (the recognizer detects it), or empty for the default")
+        unless $speech eq '' or $speech =~ m/\A(?:[a-z]{2,3}|auto)\z/;
+    return {temperature => $unit, measures => $measures, timezone => $zone, city => $city, lat => $lat, lon => $lon,
+        speech_language => $speech};
 }
 
 # keeps the settings of an account (the page's save): the settings kept, or undef and what is wrong
@@ -4585,11 +4593,26 @@ sub asr_model {
     return length($::ORIG_ENV{AI_ASR_MODEL} // '') ? $::ORIG_ENV{AI_ASR_MODEL} : $ASR_MODEL;
 }
 
-# the fields every recognizer request has: the model, and AI_ASR_PROMPT (words
-# the recognizer should spell as given, e.g. "Code me, Perl") when it is set
-sub asr_parts {
+# the language of the speech: a code such as en, nl or de, or auto (no language is sent and the recognizer detects
+# it). The default is en: with the language left to the recognizer, English was heard as Icelandic. The page's choice
+# for the account ($chosen) comes first, then AI_ASR_LANGUAGE (empty or auto: none), else en.
+our $ASR_LANGUAGE = 'en';
+sub asr_language {
     my ($chosen) = @_;
+    return $chosen if length($chosen // '') and $chosen =~ m/\A(?:[a-z]{2,3}|auto)\z/;
+    my $env = $::ORIG_ENV{AI_ASR_LANGUAGE};
+    return 'auto' if defined $env and $env eq '';
+    return $env if defined $env and $env =~ m/\A(?:[a-z]{2,3}|auto)\z/;
+    return $ASR_LANGUAGE;
+}
+
+# the fields every recognizer request has: the model, the language (none for auto), and AI_ASR_PROMPT (words
+# the recognizer should spell as given, e.g. "Code me, Perl") when it is set. $language: undef for the default
+sub asr_parts {
+    my ($chosen, $language) = @_;
     my @parts = (['model', asr_model($chosen)]);
+    my $lang = asr_language($language);
+    push @parts, ['language', $lang] unless $lang eq 'auto';
     push @parts, ['prompt', $::ORIG_ENV{AI_ASR_PROMPT}] if length($::ORIG_ENV{AI_ASR_PROMPT} // '');
     return @parts;
 }
@@ -4602,44 +4625,65 @@ sub speech_file {
     return $file;
 }
 
+# the settings kept for an account, the valid ones only: the model (the speech language is in the locale settings)
+sub speech_read {
+    my ($account) = @_;
+    my $file = speech_file($account) // return {};
+    my $data = slurp($file) // return {};
+    my $in = eval {$::JSON->decode($data)};
+    return {} unless ref $in eq 'HASH';
+    my %out;
+    my $model = $in->{model};
+    $out{model} = $model if defined $model and !ref $model and $model =~ m/\A[A-Za-z0-9_.:\/-]{1,120}\z/;
+    return \%out;
+}
+
+# writes the settings of an account; none left removes the file. Returns (1) or (undef, what is wrong)
+sub speech_write {
+    my ($account, $data) = @_;
+    my $file = speech_file($account) // return (undef, "no account to keep the speech settings for");
+    if (!%$data) {
+        unlink($file) if -e $file;
+        return (1, undef);
+    }
+    my $dir = "$BASE_DIR/locale";
+    if (!-d $dir) { mkdir($dir) or return (undef, "cannot make $dir: $!") }
+    eval {spew($file, $::JSON->encode($data)."\n"); 1}
+        or return (undef, "cannot keep the speech settings: ".($@ =~ s/\s+\z//r));
+    return (1, undef);
+}
+
 sub speech_of {
     my ($account) = @_;
-    my $file = speech_file($account) // return undef;
-    my $data = slurp($file) // return undef;
-    my $in = eval {$::JSON->decode($data)};
-    return undef unless ref $in eq 'HASH' and defined $in->{model} and !ref $in->{model};
-    return $in->{model} =~ m/\A[A-Za-z0-9_.:\/-]{1,120}\z/ ? $in->{model} : undef;
+    return speech_read($account)->{model};
 }
 
 # keeps the speech model of an account; '' takes the choice back (the default). Returns the model kept, or undef
 # and what is wrong with it. The caller checks that the model is one the recognizer lists.
 sub speech_set {
     my ($account, $model) = @_;
-    my $file = speech_file($account) // return (undef, "no account to keep the speech model for");
+    speech_file($account) // return (undef, "no account to keep the speech model for");
     $model //= '';
-    if (!length $model) {
-        unlink($file) if -e $file;
-        return ('', undef);
-    }
-    return (undef, "speech model: letters, digits and . : / - (up to 120)") unless $model =~ m/\A[A-Za-z0-9_.:\/-]{1,120}\z/;
-    my $dir = "$BASE_DIR/locale";
-    if (!-d $dir) { mkdir($dir) or return (undef, "cannot make $dir: $!") }
-    eval {spew($file, $::JSON->encode({model => $model})."\n"); 1}
-        or return (undef, "cannot keep the speech model: ".($@ =~ s/\s+\z//r));
+    return (undef, "speech model: letters, digits and . : / - (up to 120)")
+        if length $model and $model !~ m/\A[A-Za-z0-9_.:\/-]{1,120}\z/;
+    my $data = speech_read($account);
+    if (length $model) { $data->{model} = $model } else { delete $data->{model} }
+    my ($ok, $err) = speech_write($account, $data);
+    return (undef, $err) unless $ok;
     return ($model, undef);
 }
 
 # the text of a recording, from the speech recognizer; undef when it failed. $chosen: the model the page
-# chose (undef: the default, see asr_model)
+# chose (undef: the default, see asr_model); $lang: the language the page chose (undef: the default, see asr_language)
 sub transcribe {
-    my ($file, $chosen) = @_;
+    my ($file, $chosen, $lang) = @_;
     my $url = $::ORIG_ENV{AI_ASR_URL}
         or do { log::error("no speech recognizer set: AI_ASR_URL (e.g. http://localhost:52625/v1/audio/transcriptions)"); return };
     open(my $fh, '<:raw', $file) or do { log::error("cannot read $file: $!"); return };
     my $wav = do { local $/; <$fh> };
     close($fh);
     my $boundary = 'aicli'.int(rand(1e9)).'x'.int(rand(1e9));
-    my $body = multipart_body($boundary, asr_parts($chosen), ['response_format', 'json'], ['file', $wav, 'voice.wav', 'audio/wav']);
+    my $body = multipart_body($boundary, asr_parts($chosen, $lang), ['response_format', 'json'], ['file', $wav, 'voice.wav', 'audio/wav']);
     my $resp = '';
     utils::http('post', $url, $body, undef, sub {
         my ($ch, $raw) = @_;
@@ -7246,7 +7290,8 @@ sub transcribe_6b2d {
     (my $file = $input) =~ s{\A.*/}{};
     $file =~ s/["\r\n\\]/_/g;
     my $boundary = 'aicli'.int(rand(1e9)).'x'.int(rand(1e9));
-    my $data = ai::multipart_body($boundary, ai::asr_parts(), ['response_format', 'json'],
+    # the tool sends its own language (en by default), so the default language of asr_parts is left out here
+    my $data = ai::multipart_body($boundary, ai::asr_parts(undef, 'auto'), ['response_format', 'json'],
         ['language', length $lang ? $lang : 'en'], (($task // '') eq 'translate' ? (['task', 'translate']) : ()),
         ['file', $sound, $file, _sound_type($file)]);
     return _http(sub {

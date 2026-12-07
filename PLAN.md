@@ -6,6 +6,12 @@ The rules and decisions the code follows are in AGENTS.md too.
 
 ## Open: needs a real run
 
+- **Speech language on the page.** On 2026-12-07 the page's English was heard as Icelandic: the request
+  had no language, so flm's detection guessed. The default is now en (`AI_ASR_LANGUAGE`, the settings
+  field per account; `auto` leaves the detection to the recognizer). Not checked: a real English sentence
+  and one in another language through the page with the flm service, and whether flm honours the
+  `language` field at all (it answers the `model` field with its own model, so it may ignore this one too).
+  The check: a sentence in English, with the field on en and on auto, in the chat's text.
 - **Voice with a real microphone.** Checked: a 16 s recording of real speech
   was recognized correctly with `AI_ASR_PROMPT`, and the pause send and the
   footer words ran in a pseudo-terminal. Not checked: Esc cancel and the level

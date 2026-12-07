@@ -1,7 +1,8 @@
 #!/usr/bin/perl
 # the speech model of the mic: the default (AI_ASR_MODEL, else whisper-v3:turbo, what flm serves), the models the
 # recognizer lists that transcribe (its /v1/models), the account's choice on the page (kept per account, /settings/speech),
-# and the model a recording is recognized with: the page's queue item, the worker, the recognizer's request.
+# the speech language (en by default, AI_ASR_LANGUAGE, auto for none; kept in the account's settings, t/176), and the
+# model and language a recording is recognized with: the page's queue item, the worker, the recognizer's request.
 use strict; use warnings;
 
 use Test::More;
@@ -31,7 +32,9 @@ $ui::OUTBOX = [];
 $ui::active = undef;
 $ui::gate = 'gate-secret';
 $::ORIG_ENV{AI_PROJECT_FILE} = '';
-delete $::ORIG_ENV{AI_ASR_MODEL}; # the default is the one this test expects
+delete $::ORIG_ENV{AI_ASR_MODEL}; # the defaults are the ones this test expects
+delete $::ORIG_ENV{AI_ASR_LANGUAGE};
+delete $::ORIG_ENV{AI_ASR_PROMPT};
 
 my $JSON = JSON::XS->new->utf8->canonical;
 my $AAA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -62,6 +65,30 @@ my $LOUD = wav_of([map {$_ % 2 ? 8000 : -8000} 1 .. 8000]);
     is((ai::asr_parts('parakeet-v3'))[0][1], 'parakeet-v3', 'the request names the chosen model');
     is((ai::asr_parts())[0][1], 'whisper-v3:turbo', 'and the default with none');
 
+    # the language: en by default (with the language left to the recognizer it heard English as Icelandic)
+    is(ai::asr_language(), 'en', 'the speech language: en by default');
+    is(ai::asr_language('nl'), 'nl', 'a chosen language is the one asked for');
+    is(ai::asr_language('auto'), 'auto', 'auto is kept as auto: no language is sent');
+    is(ai::asr_language(''), 'en', 'an empty choice is the default');
+    is(ai::asr_language('English'), 'en', 'a choice that is not a code is the default');
+    {
+        local $::ORIG_ENV{AI_ASR_LANGUAGE} = 'de';
+        is(ai::asr_language(), 'de', 'AI_ASR_LANGUAGE names the default');
+        is(ai::asr_language('nl'), 'nl', 'and the page\'s choice comes before it');
+    }
+    {
+        local $::ORIG_ENV{AI_ASR_LANGUAGE} = '';
+        is(ai::asr_language(), 'auto', 'an empty AI_ASR_LANGUAGE is auto: no language is sent');
+    }
+    {
+        local $::ORIG_ENV{AI_ASR_LANGUAGE} = 'English';
+        is(ai::asr_language(), 'en', 'an AI_ASR_LANGUAGE that is not a code is the default');
+    }
+    is_deeply([map {$_->[0]} ai::asr_parts('parakeet-v3')], ['model', 'language'], 'the request: the model, then the language');
+    is((ai::asr_parts('parakeet-v3'))[1][1], 'en', '...and the default language');
+    is_deeply([map {$_->[0]} ai::asr_parts(undef, 'auto')], ['model'], 'auto: no language field');
+    is((ai::asr_parts(undef, 'nl'))[1][1], 'nl', 'a chosen language is named');
+
     my $f = "$tmp/speech.wav";
     ai::spew($f, "RIFFfake");
     TestAI::setup(AI_ASR_URL => 'http://127.0.0.1:52625/v1/audio/transcriptions');
@@ -71,6 +98,13 @@ my $LOUD = wav_of([map {$_ % 2 ? 8000 : -8000} 1 .. 8000]);
     TestAI::mock_http(['{"text":"hi"}']);
     ai::transcribe($f);
     like($TestAI::REQUESTS[-1]{data}, qr/name="model"\r\n\r\nwhisper-v3:turbo\r\n/, 'transcribe: with none, the default');
+    like($TestAI::REQUESTS[-1]{data}, qr/name="language"\r\n\r\nen\r\n/, 'transcribe: with no language chosen, en is sent');
+    TestAI::mock_http(['{"text":"hi"}']);
+    ai::transcribe($f, undef, 'nl');
+    like($TestAI::REQUESTS[-1]{data}, qr/name="language"\r\n\r\nnl\r\n/, 'transcribe: the chosen language is sent');
+    TestAI::mock_http(['{"text":"hi"}']);
+    ai::transcribe($f, undef, 'auto');
+    unlike($TestAI::REQUESTS[-1]{data}, qr/name="language"/, 'transcribe: auto sends no language field');
 }
 
 # --- what is kept per account: beside the settings -----------------------------------------------
@@ -230,11 +264,18 @@ my $bbb = {'x-aicli-account' => $BBB};
 {
     @ui::asr_models = ('whisper-v3:turbo', 'parakeet-v3');
     ai::speech_set($AAA, 'parakeet-v3');
+    ai::locale_set($AAA, {speech_language => 'nl'}); # the speech language is in the account's settings
     $ui::OUTBOX = [];
     my ($s) = call('POST', '/voice', {%$aaa, 'content-type' => 'audio/wav'}, $LOUD);
     is($s, 202, 'a recording is queued');
     my (undef, $item) = @{$ui::OUTBOX->[-1]};
     is($item->{asr}, 'parakeet-v3', 'with the speech model of its account');
+    is($item->{lang}, 'nl', 'and its language');
+    ai::locale_set($AAA, {speech_language => 'auto'});
+    ($s) = call('POST', '/voice', {%$aaa, 'content-type' => 'audio/wav'}, $LOUD);
+    (undef, $item) = @{$ui::OUTBOX->[-1]};
+    is($item->{lang}, 'auto', 'auto is the account\'s language too: the recording goes with it, and no language is sent');
+    ai::locale_set($AAA, {});
 
     ai::speech_set($AAA, '');
     ($s) = call('POST', '/voice', {%$aaa, 'content-type' => 'audio/wav'}, $LOUD);
@@ -252,14 +293,17 @@ my $bbb = {'x-aicli-account' => $BBB};
     local *ai::transcribe = sub { push @asked, [@_]; 'words' };
     local $::LOOP = 1;
 
-    worker::_message({audio => MIME::Base64::encode_base64($LOUD, ''), asr => 'parakeet-v3'});
+    worker::_message({audio => MIME::Base64::encode_base64($LOUD, ''), asr => 'parakeet-v3', lang => 'nl'});
     is($ui::queue[-1]{asr}, 'parakeet-v3', 'the worker queues the recording with its model');
-    @ui::queue = ({audio => $LOUD, asr => 'parakeet-v3'}, {audio => $LOUD});
+    is($ui::queue[-1]{lang}, 'nl', '...and its language');
+    @ui::queue = ({audio => $LOUD, asr => 'parakeet-v3', lang => 'nl'}, {audio => $LOUD});
     my $input = ui::input();
     is($input->(), 'words', 'the recording comes out as its text');
     is($asked[0][1], 'parakeet-v3', 'recognized with the chosen model');
+    is($asked[0][2], 'nl', 'and the chosen language');
     is($input->(), 'words', 'the next one too');
     is($asked[1][1], undef, 'and one with no model is recognized with the default');
+    is($asked[1][2], undef, 'and with no language, the default');
     @ui::queue = ();
 }
 

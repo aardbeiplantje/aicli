@@ -5,7 +5,7 @@ package worker;
 # comes from the socket instead of the HTTP routes, its events go back over it.
 #
 # The socket carries one JSON object per line:
-#   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model"}, {"model": "provider/id"},
+#   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model", "lang": "code"}, {"model": "provider/id"},
 #                     {"models": 1}, {"state": 1}, {"abort": 1}, {"rewind": N}
 #   worker -> master: {"event": "text", "data": {"text": "..."}}, ...
 # The events are the ones of the web page (ui::publish). The worker ends when
@@ -106,7 +106,7 @@ sub _message {
         push @ui::queue, {models => 1};
     } elsif (exists $m->{audio}) {
         require MIME::Base64;
-        push @ui::queue, {audio => MIME::Base64::decode_base64($m->{audio}), asr => $m->{asr}};
+        push @ui::queue, {audio => MIME::Base64::decode_base64($m->{audio}), asr => $m->{asr}, lang => $m->{lang}};
     } elsif ($m->{state}) {
         ui::publish(state => ui::_state());
     } elsif ($m->{abort}) {

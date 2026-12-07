@@ -317,7 +317,7 @@
       </select></label>
     </div>
     <div id="settings" class="group">
-      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session, the speech model of the mic <span id="setnote"></span></div>
+      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session, the speech language of the mic <span id="setnote"></span></div>
       <div class="row">
         <label>temperature <select id="tempunit" aria-label="temperature unit">
           <option value="celsius">Celsius</option>
@@ -329,6 +329,8 @@
         </select></label>
         <input id="timezone" list="zones" maxlength="40" placeholder="time zone, e.g. Europe/Amsterdam" aria-label="time zone" autocomplete="off">
         <datalist id="zones"></datalist>
+        <input id="speechlang" list="speechlangs" maxlength="8" autocomplete="off" aria-label="speech language" title="the language of the mic's speech: a code such as en or nl, or auto (the recognizer detects it; it heard English as Icelandic when it did)">
+        <datalist id="speechlangs"><option value="en"></option><option value="nl"></option><option value="de"></option><option value="fr"></option><option value="es"></option><option value="it"></option><option value="auto" label="auto: the recognizer detects the language"></option></datalist>
       </div>
       <div class="row">
         <input id="city" maxlength="80" placeholder="city, e.g. Utrecht" aria-label="city" autocomplete="off">
@@ -1318,7 +1320,7 @@
   var setNote = document.getElementById("setnote");
   var setLoaded = null;
   var setOn = false;
-  var setFields = ["tempunit", "measures", "timezone", "city", "setlocate", "lat", "lon", "setsave"];
+  var setFields = ["tempunit", "measures", "timezone", "speechlang", "city", "setlocate", "lat", "lon", "setsave"];
   // the time zones of the browser's list (the server checks the name: the zone database of the machine)
   var zoneList = document.getElementById("zones");
   if (window.Intl && Intl.supportedValuesOf) {
@@ -1340,6 +1342,8 @@
     document.getElementById("tempunit").value = loc.temperature;
     document.getElementById("measures").value = loc.measures;
     document.getElementById("timezone").value = loc.timezone;
+    document.getElementById("speechlang").value = loc.speech_language || "";
+    document.getElementById("speechlang").placeholder = "speech language, default: " + loc.speech_language_default;
     document.getElementById("city").value = loc.city;
     document.getElementById("lat").value = loc.lat;
     document.getElementById("lon").value = loc.lon;
@@ -1365,6 +1369,7 @@
       temperature: document.getElementById("tempunit").value,
       measures: document.getElementById("measures").value,
       timezone: document.getElementById("timezone").value,
+      speech_language: document.getElementById("speechlang").value,
       city: document.getElementById("city").value,
       lat: document.getElementById("lat").value,
       lon: document.getElementById("lon").value
@@ -1422,6 +1427,7 @@
         if (speechNow) { speechSel.value = speechNow.chosen || ""; } // the choice the server still has
       }).then(function () { speechSel.disabled = !setOn; });
   });
+
 
   // the device's position: the browser's fix (the phone's GPS, or the laptop's Wi-Fi), kept for the account's location
   // tool while it is fresh. The fix is not in the prompt and not in the chat.

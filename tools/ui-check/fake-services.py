@@ -247,7 +247,11 @@ class Asr(BaseHTTPRequestHandler):
         marker = b'name="model"\r\n\r\n'
         at = body.find(marker)
         model = body[at + len(marker):].split(b'\r\n', 1)[0].decode('utf-8', 'replace') if at >= 0 else 'none'
-        send(self, 200, 'application/json', json.dumps({'text': 'fake words from ' + model}).encode())
+        # the language the request named ("in LANG"; no language field: "in auto", the recognizer detects it)
+        marker = b'name="language"\r\n\r\n'
+        at = body.find(marker)
+        lang = body[at + len(marker):].split(b'\r\n', 1)[0].decode('utf-8', 'replace') if at >= 0 else 'auto'
+        send(self, 200, 'application/json', json.dumps({'text': 'fake words from %s in %s' % (model, lang)}).encode())
 
     def log_message(self, *a):
         pass

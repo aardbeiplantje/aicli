@@ -21,7 +21,7 @@ printf '%s\n' '{"role":"system","content":"sys"}' '{"role":"user","content":"hel
   '{"role":"assistant","content":"second answer"}' > "$state/ai/sessions/s1/chat"
 echo sys > "$state/ai/sessions/s1/prompt"
 cd "$state/root"
-unset AI_IMAGE_URL AI_AUDIO_URL AI_ASR_URL AI_ASR_MODEL
+unset AI_IMAGE_URL AI_AUDIO_URL AI_ASR_URL AI_ASR_MODEL AI_ASR_LANGUAGE
 if [ -n "$AICLI_CHECK_IMAGE" ]; then export AI_IMAGE_URL="$AICLI_CHECK_IMAGE"; fi
 if [ -n "$AICLI_CHECK_AUDIO" ]; then export AI_AUDIO_URL="$AICLI_CHECK_AUDIO"; fi
 if [ -n "$AICLI_CHECK_ASR" ]; then export AI_ASR_URL="$AICLI_CHECK_ASR"; fi

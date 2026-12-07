@@ -30,14 +30,15 @@ $ui::OUTBOX = [];
 $ui::active = undef;
 $ui::gate = 'gate-secret';
 $::ORIG_ENV{AI_PROJECT_FILE} = '';
+delete $::ORIG_ENV{AI_ASR_LANGUAGE}; # the speech language's default is en, unless this says otherwise
 
 my $JSON = JSON::XS->new->utf8->canonical;
 
 # --- what is kept: defaults, the rules ------------------------------------------------
 {
     my ($s) = ai::locale_clean({});
-    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
-        'the defaults: Celsius, metric, no time zone, no place');
+    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
+        'the defaults: Celsius, metric, no time zone, no place, the speech language by default');
     my ($f) = ai::locale_clean({temperature => 'Fahrenheit', measures => 'IMPERIAL'});
     is($f->{temperature}, 'fahrenheit', 'the unit is kept in lower case');
     is($f->{measures}, 'imperial', 'and so are the measures');
@@ -59,6 +60,15 @@ my $JSON = JSON::XS->new->utf8->canonical;
     is_deeply([$pl->{lat}, $pl->{lon}], ['52.0907', '5.1214'], 'a place: the coordinates to four decimals');
     my ($num) = ai::locale_clean({lat => 52.0907, lon => 5.1214});
     is($num->{lat}, '52.0907', 'a latitude given as a JSON number is read the same');
+    # the speech language of the mic: a code, auto, or '' for the default
+    my ($sl) = ai::locale_clean({speech_language => 'NL'});
+    is($sl->{speech_language}, 'nl', 'the speech language is kept in lower case');
+    my ($sa) = ai::locale_clean({speech_language => ' auto '});
+    is($sa->{speech_language}, 'auto', 'auto is kept too');
+    my (undef, $esl) = ai::locale_clean({speech_language => 'English'});
+    like($esl, qr/speech language: a code/, 'a speech language that is not a code: refused');
+    my (undef, $esl2) = ai::locale_clean({speech_language => ['nl']});
+    like($esl2, qr/speech language: a code/, 'a speech language that is a list: refused');
     my (undef, $e5) = ai::locale_clean({lat => '52.0907'});
     like($e5, qr/go together/, 'a latitude with no longitude: refused');
     my (undef, $e6) = ai::locale_clean({lat => '91', lon => '0'});
@@ -110,17 +120,17 @@ my $JSON = JSON::XS->new->utf8->canonical;
 
 # --- what is stored, per account ----------------------------------------------------
 {
-    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
+    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
         'an account with no settings has the defaults');
     my ($s) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214'});
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl'});
     ok($s, 'a valid setting is kept');
     ok(-f "$ai::BASE_DIR/locale/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json", 'in the state dir, one file per account');
     is_deeply(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
-        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214'},
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl'},
         'and read back as they were kept');
     is_deeply(ai::locale_settings('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
-        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
+        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
         'the other account is not changed');
 
     my (undef, $bad) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {temperature => 'kelvin'});
@@ -133,7 +143,7 @@ my $JSON = JSON::XS->new->utf8->canonical;
     ok(!-e "$ai::BASE_DIR/escape.json" && !-e "$ai::BASE_DIR/../escape.json", 'and no file is written outside the locale dir');
 
     ai::spew("$ai::BASE_DIR/locale/junk.json", "{not json");
-    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => ''},
+    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
         'a file that is not JSON gives the defaults');
 }
 
@@ -249,6 +259,24 @@ my $local = {'x-aicli-gate' => undef, authorization => "Bearer $ui::token"};
     is($d->{locale}{timezone}, 'Europe/Amsterdam', 'a time zone is saved with the rest, and comes back');
     ($code) = call('POST', '/settings', $aaa, 'not json');
     is($code, 400, 'a body that is not an object: 400');
+
+    # the speech language is one of the settings: saved with the rest (the whole object, as the page sends it)
+    my $place = '"temperature":"celsius","timezone":"Europe/Amsterdam","city":"Utrecht","lat":"52.0907","lon":"5.1214"';
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"NL\"}");
+    is($code, 200, 'the speech language is saved with the rest: 200');
+    is($d->{locale}{speech_language}, 'nl', 'in lower case, and it comes back');
+    is($d->{locale}{speech_language_default}, 'en', 'with the default, en, for the page\'s placeholder');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"auto\"}");
+    is($d->{locale}{speech_language}, 'auto', 'auto is a choice too');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"English\"}");
+    is($code, 400, 'a language that is not a code: 400');
+    like($d->{error}, qr/speech language: a code/, '...with the reason');
+    ($code, $d) = call('GET', '/state', $aaa);
+    is($d->{locale}{speech_language}, 'auto', 'the state carries the choice, and the refused one changed nothing');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"\"}");
+    is($d->{locale}{speech_language}, '', 'an empty one is the default');
+    is(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')->{city}, 'Utrecht', 'and the other settings stay');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\"}");
 
     ($code, $d) = call('GET', '/state', $aaa);
     is($d->{locale}{city}, 'Utrecht', 'the page state carries the account\'s settings');

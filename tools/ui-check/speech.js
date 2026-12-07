@@ -1,5 +1,6 @@
 // The speech model of the mic: with a recognizer that lists transcription models, the settings group offers them and the
 // default (whisper-v3:turbo), keeps the choice for the account, and the account's next recording goes to the chosen model.
+// The speech language (en by default) is the same kind of choice: a code such as nl is kept, and a recording goes in it.
 // The check makes the project acme/speech (the page switches to it), sees the choices, picks parakeet-v3, reloads to see it
 // kept, sends a silent recording (said to be nothing heard) and a sound one (the fake recognizer answers with the model's
 // name: "fake words from parakeet-v3"), then takes the choice back to the default and sends one more.
@@ -14,7 +15,10 @@ const { open, state } = require('./common');
 let failed = 0;
 const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed++; };
 const speechFile = state + '/ai/locale/acme.speech.json';
-const kept = () => (fs.existsSync(speechFile) ? JSON.parse(fs.readFileSync(speechFile, 'utf8')).model : '');
+const kept = () => (fs.existsSync(speechFile) ? JSON.parse(fs.readFileSync(speechFile, 'utf8')).model || '' : '');
+// the speech language is one of the account's settings (locale/acme.json, with the units and the place)
+const localeFile = state + '/ai/locale/acme.json';
+const keptLang = () => (fs.existsSync(localeFile) ? JSON.parse(fs.readFileSync(localeFile, 'utf8')).speech_language || '' : '');
 
 // a recording of one second, made in the page: a tone (speech-like) or silence, sent to /voice as the mic sends it
 const sendRecording = (p, loud) => p.evaluate(async (loud) => {
@@ -50,6 +54,8 @@ const sendRecording = (p, loud) => p.evaluate(async (loud) => {
   await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('session'), null, { timeout: 15000 });
   await p.waitForFunction(() => document.getElementById('speechmodel').value === 'parakeet-v3', null, { timeout: 10000 });
   check(true, 'after a reload the choice is selected');
+  check(await p.inputValue('#speechlang') === '' && await p.getAttribute('#speechlang', 'placeholder') === 'speech language, default: en',
+    'the language: no choice kept, so the field is empty and its placeholder names the default, en');
 
   // a click on the mic and off again: nothing is said, and the recognizer is not asked for it
   const before = await p.$$eval('#log .user', els => els.length);
@@ -57,19 +63,43 @@ const sendRecording = (p, loud) => p.evaluate(async (loud) => {
   await p.waitForFunction(() => document.getElementById('log').textContent.includes('nothing heard'), null, { timeout: 10000 });
   check((await p.$$eval('#log .user', els => els.length)) === before, 'a silent recording is said to be nothing heard, and no words come of it');
 
-  // a sound one: the recognizer answers with the model it was asked for
+  // a sound one: the recognizer answers with the model it was asked for, and the language (en by default)
   check(await sendRecording(p, true) === 202, 'a sound recording is queued');
-  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from parakeet-v3'), null, { timeout: 15000 });
-  check(true, 'the recording is recognized with the chosen model (the text says which: fake words from parakeet-v3)');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from parakeet-v3 in en'), null, { timeout: 15000 });
+  check(true, 'the recording is recognized with the chosen model and the default language (fake words from parakeet-v3 in en)');
 
-  // the choice taken back: the default, and the file is removed (the select is in the menu: open it again)
+  // the language is one of the settings: a choice for the account, kept by the settings' save, and the next recording
+  // is recognized in it (the field is in the menu)
+  if (!(await p.isVisible('#speechlang'))) { await p.click('#menu-btn'); }
+  await p.fill('#speechlang', 'NL');
+  await p.click('#setsave');
+  await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
+  check(keptLang() === 'nl', 'the language is saved with the settings, in lower case (nl)');
+  check(await sendRecording(p, true) === 202, 'a sound recording in the chosen language is queued');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from parakeet-v3 in nl'), null, { timeout: 15000 });
+  check(true, 'the recording is recognized in the chosen language (fake words from parakeet-v3 in nl)');
+
+  // auto: no language is sent, and the recognizer detects it (the fake one says "in auto" then)
+  await p.fill('#speechlang', 'auto');
+  await p.click('#setsave');
+  await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
+  check(keptLang() === 'auto', 'auto is a choice like a code, and kept');
+  check(await sendRecording(p, true) === 202, 'a sound recording with auto is queued');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from parakeet-v3 in auto'), null, { timeout: 15000 });
+  check(true, 'with auto, no language is sent and the recognizer detects it (fake words from parakeet-v3 in auto)');
+
+  // the choices taken back: the default model and the default language, and the files keep nothing
   if (!(await p.isVisible('#speechmodel'))) { await p.click('#menu-btn'); }
   await p.selectOption('#speechmodel', '');
   await p.waitForFunction(() => document.getElementById('speechnote').textContent.startsWith('saved'), null, { timeout: 5000 });
   check(kept() === '', 'the default takes the choice back: nothing is kept');
+  await p.fill('#speechlang', '');
+  await p.click('#setsave');
+  await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
+  check(keptLang() === '', 'an empty language takes its choice back: the default, en');
   check(await sendRecording(p, true) === 202, 'another sound recording is queued');
-  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from whisper-v3:turbo'), null, { timeout: 15000 });
-  check(true, 'with the default, the recording goes to whisper-v3:turbo');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from whisper-v3:turbo in en'), null, { timeout: 15000 });
+  check(true, 'with the defaults, the recording goes to whisper-v3:turbo in en');
 
   check(errors.filter(e => !/ERR_|NetworkError|Failed to fetch|Load failed|401/.test(e)).length === 0,
     'no page errors (' + JSON.stringify(errors) + ')');

@@ -84,6 +84,8 @@ services:
       # the shell or in .env (compose reads those, not .agent.env)
       AI_ASR_URL: ${AI_ASR_URL:-http://flm:52625/v1/audio/transcriptions}
       AI_ASR_MODEL: ${AI_ASR_MODEL:-whisper-v3:turbo}
+      # the language of the speech: en unless set; an empty value is auto (the recognizer detects it). ${VAR-en}, not :-
+      AI_ASR_LANGUAGE: ${AI_ASR_LANGUAGE-en}
       AI_SEARXNG_PROXY: ""
       # the image service of the generate_image tool (its base address; empty: no tool). Compose reads
       # it from the shell or .env (deploy.sh moves it there from .agent.env), see deploy.sh
