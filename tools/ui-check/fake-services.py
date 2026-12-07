@@ -4,7 +4,8 @@
 # image service (AI_IMAGE_URL) that
 # answers with a 256 x 256 picture, a gradient, as PNG. Both are for the files check (files.js).
 #   python3 tools/ui-check/fake-services.py LLM_PORT IMAGE_PORT [AUDIO_PORT]
-# and an audio service (AI_AUDIO_URL, the generate_audio tool) that answers with a short WAV clip. Point the
+# and an audio service (AI_AUDIO_URL, the generate_audio tool) that makes a short WAV clip as a job (POST /v1/audio/jobs,
+# its state, then its WAV at .../content, as the service has them). Point the
 # server at them with start-server.sh (AICLI_CHECK_LLM, AICLI_CHECK_IMAGE, AICLI_CHECK_AUDIO).
 import base64, json, math, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -190,9 +191,37 @@ class Llm(BaseHTTPRequestHandler):
 
 
 class Audio(BaseHTTPRequestHandler):
+    # the clip is a job (POST /v1/audio/jobs, as the service has it): its first state is in progress, the next one completed,
+    # and its WAV is at .../content
+    jobs = {}   # id -> the state asks it has had
+    count = 0
+
     def do_POST(self):
         self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if self.path.split('?')[0].rstrip('/').endswith('/v1/audio/jobs'):
+            Audio.count += 1
+            jid = 'aud_fake_%d' % Audio.count
+            Audio.jobs[jid] = 0
+            send(self, 202, 'application/json', json.dumps({'object': 'audio.job', 'id': jid, 'status': 'queued'}).encode())
+            return
         send(self, 200, 'audio/wav', wav(1))
+
+    def do_GET(self):
+        path = self.path.split('?')[0].rstrip('/')
+        if '/v1/audio/jobs/' not in path:
+            send(self, 404, 'application/json', b'{"error":{"message":"not found"}}')
+            return
+        rest = path.split('/v1/audio/jobs/', 1)[1]
+        if rest.endswith('/content'):
+            send(self, 200, 'audio/wav', wav(1))
+            return
+        Audio.jobs[rest] = Audio.jobs.get(rest, 0) + 1
+        if Audio.jobs[rest] == 1:
+            state = {'object': 'audio.job', 'id': rest, 'status': 'in_progress',
+                     'progress': {'step': 1, 'steps': 2, 'stage': 'steps', 'percent': 50}}
+        else:
+            state = {'object': 'audio.job', 'id': rest, 'status': 'completed'}
+        send(self, 200, 'application/json', json.dumps(state).encode())
 
     def log_message(self, *a):
         pass

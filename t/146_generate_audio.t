@@ -1,7 +1,8 @@
 #!/usr/bin/perl
 # generate_audio: the WAV of the audio service (AudioLDM 2) is written to the workspace whole (the old file goes to
 # the undo journal first, a failed write leaves nothing behind), its name as the tool works it out, the arguments
-# checked, and the file offered to the page after the call
+# checked, and the file offered to the page after the call. The clip is a job of the service: POST /v1/audio/jobs,
+# its state asked until it is completed, then its WAV at .../content
 use strict; use warnings;
 
 use Test::More;
@@ -23,20 +24,36 @@ my $WAV = "RIFF\x24\x00\x00\x00WAVEfmt " . ("\0" x 40);
 sub slurp { my ($f) = @_; open(my $h, '<:raw', $f) or return undef; local $/; my $d = <$h>; close $h; return $d }
 sub spew  { my ($f, $d) = @_; open(my $h, '>:raw', $f) or die "$f: $!"; print {$h} $d; close $h; return }
 
-# the audio service: loop::http answers at once with what $REPLY gives for the request
-my (@REQ, $REPLY);
+# the audio service: loop::http answers at once with what $REPLY gives for the request; @REQ has them
+my (@REQ, $REPLY, @STATES, $CONTENT);
 {
     no warnings 'redefine';
     *loop::http = sub {
         my (%r) = @_;
         push @REQ, \%r;
-        $r{on_done}->($REPLY->(\%r));
+        my $res = $REPLY->(\%r);
+        # as loop::http does (utils.pm, _http_done): an answer that is not a 200 has an error too, a 202 included
+        $res->{error} //= ($res->{code} // 0) == 200 ? undef : "HTTP status $res->{code}";
+        $r{on_done}->($res);
         return;
     };
 }
-$REPLY = sub { {code => 200, error => undef, headers => {}, body => $WAV} };
+# the job: its POST answers the id (202); its state is asked until it is completed (the @STATES in turn, then completed); its
+# content is the WAV ($CONTENT)
+sub reply_job {
+    my ($r) = @_;
+    return {code => 202, error => undef, headers => {}, body => $J->encode({object => 'audio.job', id => 'aud_1_1', status => 'queued'})}
+        if $r->{method} eq 'post';
+    return {code => 200, error => undef, headers => {}, body => $CONTENT} if $r->{url} =~ m{/content\z};
+    my $s = @STATES > 1 ? shift @STATES : ($STATES[0] // {status => 'completed'});
+    return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'aud_1_1', %$s})};
+}
+$REPLY = \&reply_job;
+$CONTENT = $WAV;
+@STATES = ();
 
 TestAI::setup(AI_TOOL_CALLS => 'native', AI_AUDIO => 1, AI_AUDIO_URL => 'http://audio.test:8000/rocm/');
+local $::ORIG_ENV{AI_AUDIO_POLL} = 0.01;  # the job's state is asked again at once (a timer)
 my $ws = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
 $ai::WORKSPACE = $ws;
 chdir($ws);
@@ -47,16 +64,19 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
     ok(!tools::available('generate_audio'), "not available without AI_AUDIO_URL");
 }
 
-# the WAV, its request, its change in the journal
+# the WAV: a job on the jobs path, its state asked, its WAV fetched, the change in the journal
 {
+    @REQ = ();
     my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['ocean waves on a shore', 'waves.wav', '5', '100', '3']);
     ok(!$err, "a WAV is made") or diag($err);
     like($res, qr/wrote waves\.wav: \d+ bytes of WAV \(seconds 5, seed 3\)/, "the result names the file, the length and the seed");
     is(slurp("$ws/waves.wav"), $WAV, "the file is the WAV the service sent");
-    is($REQ[-1]{url}, 'http://audio.test:8000/rocm/v1/audio/generations', "the URL: the base (its slash taken off) and the generations path");
-    is_deeply($J->decode($REQ[-1]{data}),
+    my ($post) = grep { $_->{method} eq 'post' } @REQ;
+    is($post->{url}, 'http://audio.test:8000/rocm/v1/audio/jobs', "the clip is a job: started on the jobs path");
+    is_deeply($J->decode($post->{data}),
         {model => 'audioldm2', prompt => 'ocean waves on a shore', seconds => 5, steps => 100, seed => 3},
         "the request: the model, the prompt, the length, the steps and the seed");
+    is($REQ[-1]{url}, 'http://audio.test:8000/rocm/v1/audio/jobs/aud_1_1/content', "then its WAV is fetched");
     ok(!glob("$ws/.aicli-*"), "no temp file is left");
 
     my $last = $tools::CHANGES[-1];
@@ -66,12 +86,29 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
     @tools::CHANGES = ();
 }
 
+# the job's states: queued, then in progress (with its step), then completed: each is asked, and the WAV comes when it is done
+{
+    @REQ = ();
+    @STATES = ({status => 'queued'},
+               {status => 'in_progress', progress => {step => 3, steps => 10, stage => 'steps', percent => 35}},
+               {status => 'completed'});
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['rain', 'rain.wav', '2', '10', '4']);
+    ok(!$err, "a clip whose job has states to pass") or diag($err);
+    my @polls = grep { $_->{method} eq 'get' and $_->{url} !~ m{/content\z} } @REQ;
+    is(scalar @polls, 3, "its state is asked until it is completed");
+    is(slurp("$ws/rain.wav"), $WAV, "and the file is the WAV");
+    @STATES = ();
+    @tools::CHANGES = ();
+}
+
 # the defaults: the length, the steps and the seed are the server's (5 s, 100 steps, seed 0); the name is audio_<seed>.wav
 {
+    @REQ = ();
     my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['rain on a roof']);
     ok(!$err, "a prompt alone is enough") or diag($err);
     like($res, qr/wrote audio_0\.wav: \d+ bytes of WAV \(seconds 5, seed 0\)/, "no output name: audio_<seed>.wav, the defaults named");
-    is_deeply($J->decode($REQ[-1]{data}), {model => 'audioldm2', prompt => 'rain on a roof', seed => 0},
+    my ($post) = grep { $_->{method} eq 'post' } @REQ;
+    is_deeply($J->decode($post->{data}), {model => 'audioldm2', prompt => 'rain on a roof', seed => 0},
         "the request leaves out what is not given");
     ok(-f "$ws/audio_0.wav", "the file is there");
     @tools::CHANGES = ();
@@ -121,13 +158,32 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
     is(scalar(@REQ), $asked, "nothing is asked of the service");
 }
 
+# a job the service refuses as busy: the reason says so, and no file is written
+{
+    my $saved = $REPLY;
+    $REPLY = sub { {code => 429, error => 'HTTP 429', headers => {}, body => $J->encode({error => {message => '2 audio jobs are open'}})} };
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'busy.wav']);
+    like($err // '', qr/busy with other clips: try again.*2 audio jobs are open/, "a clip refused as busy says so");
+    ok(!-e "$ws/busy.wav", "no file for a clip that was refused");
+    $REPLY = $saved;
+}
+
+# a job that fails: its reason is the error, and no file is written
+{
+    @STATES = ({status => 'failed', error => 'the sampler stopped'});
+    my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'failed.wav']);
+    like($err // '', qr/failed: the sampler stopped/, "a clip whose job fails says why");
+    ok(!-e "$ws/failed.wav", "no file for it");
+    @STATES = ();
+}
+
 # an answer that is not a WAV is an error, and leaves no file
 {
-    $REPLY = sub { {code => 200, error => undef, headers => {}, body => '{"error":"busy"}'} };
+    $CONTENT = '{"error":"busy"}';
     my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['hi', 'bad.wav']);
     like($err // '', qr/the audio service sent no WAV/, "an answer that is not a WAV is an error");
     ok(!-e "$ws/bad.wav" && !glob("$ws/.aicli-*"), "and leaves no file or temp file");
-    $REPLY = sub { {code => 200, error => undef, headers => {}, body => $WAV} };
+    $CONTENT = $WAV;
 }
 
 # the file a call made is offered: the name the result gives (a name taken gets another)

@@ -1074,7 +1074,8 @@ AudioLDM 2): the WAV file is written to the output name in the workspace; a file
 already there is kept, and the sound goes to the first free name (C<name-2.wav>, ...). Arguments:
 the prompt, the output (default C<audio_<seed>.wav>), the length in seconds (1 to 10, default 5),
 the steps (1 to 200, default 100) and the seed (default 0). The same prompt, length, steps and seed
-give the same sound. Only with B<AI_AUDIO_URL> set.
+give the same sound. The clip is a job of the audio service (C<POST /v1/audio/jobs>), followed until its WAV is there, as a
+picture job is (B<AI_AUDIO_POLL>, B<AI_AUDIO_TIMEOUT>). Only with B<AI_AUDIO_URL> set.
 
 =item B<AI_AUDIO_URL>
 
@@ -1083,7 +1084,12 @@ example C<http://host:8000>, the same host as B<AI_SPEECH_URL>). The tool is onl
 
 =item B<AI_AUDIO_TIMEOUT>
 
-Seconds to wait for a sound (default 3600: the service makes one clip at a time).
+Seconds to wait for a sound (default 3600: the service makes one clip at a time). A clip is a job of the service: after this many
+seconds the service is asked to stop it too.
+
+=item B<AI_AUDIO_POLL>
+
+Seconds between the state polls of a clip (default 5); its WAV is written when the job is done.
 
 =item B<AI_AUDIO_PROXY>
 
