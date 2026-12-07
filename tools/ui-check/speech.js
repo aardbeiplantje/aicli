@@ -1,0 +1,78 @@
+// The speech model of the mic: with a recognizer that lists transcription models, the settings group offers them and the
+// default (whisper-v3:turbo), keeps the choice for the account, and the account's next recording goes to the chosen model.
+// The check makes the project acme/speech (the page switches to it), sees the choices, picks parakeet-v3, reloads to see it
+// kept, sends a silent recording (said to be nothing heard) and a sound one (the fake recognizer answers with the model's
+// name: "fake words from parakeet-v3"), then takes the choice back to the default and sends one more.
+// Needs a fresh fixture with the fake recognizer (fake-services.py serves it at 8783):
+//   python3 tools/ui-check/fake-services.py 8780 8781 8782 8783 &
+//   AICLI_CHECK_LLM=http://127.0.0.1:8780 AICLI_CHECK_ASR=http://127.0.0.1:8783/v1/audio/transcriptions \
+//     AICLI_CHECK_STATE=$(mktemp -d) sh tools/ui-check/start-server.sh
+//   AICLI_URL=... AICLI_STATE=<state dir> NODE_PATH=$(npm root -g) node tools/ui-check/speech.js
+const fs = require('fs');
+const { open, state } = require('./common');
+
+let failed = 0;
+const check = (ok, what) => { console.log((ok ? 'ok   ' : 'FAIL ') + what); if (!ok) failed++; };
+const speechFile = state + '/ai/locale/acme.speech.json';
+const kept = () => (fs.existsSync(speechFile) ? JSON.parse(fs.readFileSync(speechFile, 'utf8')).model : '');
+
+// a recording of one second, made in the page: a tone (speech-like) or silence, sent to /voice as the mic sends it
+const sendRecording = (p, loud) => p.evaluate(async (loud) => {
+  const n = 16000, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) { v.setUint8(o + i, s.charCodeAt(i)); } };
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+  v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { v.setInt16(44 + i * 2, loud ? Math.round(8000 * Math.sin(i / 10)) : 0, true); }
+  const r = await fetch('/voice', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: new Blob([buf], { type: 'audio/wav' }) });
+  return r.status;
+}, loud);
+
+(async () => {
+  const { b, p, errors } = await open();
+  if (!(await p.isVisible('#newproject'))) { await p.click('#menu-btn'); }
+
+  await p.fill('#newproject', 'acme/speech');
+  await p.click('#projcreate');
+  await p.waitForFunction(() => !document.getElementById('speechrow').hidden, null, { timeout: 15000 });
+  check(true, 'in the project of an account, the speech model is offered (the recognizer lists transcription models)');
+
+  const opts = await p.$$eval('#speechmodel option', os => os.map(o => [o.value, o.textContent]));
+  check(JSON.stringify(opts) === JSON.stringify([['', 'default: whisper-v3:turbo'], ['whisper-v3:turbo', 'whisper-v3:turbo'],
+    ['parakeet-v3', 'parakeet-v3']]), 'the choices: the default, then the models that transcribe (the chat model is left out)');
+  check(await p.inputValue('#speechmodel') === '', 'with no choice kept, the default is selected');
+
+  await p.selectOption('#speechmodel', 'parakeet-v3');
+  await p.waitForFunction(() => document.getElementById('speechnote').textContent.startsWith('saved'), null, { timeout: 5000 });
+  check(kept() === 'parakeet-v3', 'the choice is saved for the account (acme.speech.json)');
+
+  await p.reload();
+  await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('session'), null, { timeout: 15000 });
+  await p.waitForFunction(() => document.getElementById('speechmodel').value === 'parakeet-v3', null, { timeout: 10000 });
+  check(true, 'after a reload the choice is selected');
+
+  // a click on the mic and off again: nothing is said, and the recognizer is not asked for it
+  const before = await p.$$eval('#log .user', els => els.length);
+  check(await sendRecording(p, false) === 202, 'a silent recording is queued');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('nothing heard'), null, { timeout: 10000 });
+  check((await p.$$eval('#log .user', els => els.length)) === before, 'a silent recording is said to be nothing heard, and no words come of it');
+
+  // a sound one: the recognizer answers with the model it was asked for
+  check(await sendRecording(p, true) === 202, 'a sound recording is queued');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from parakeet-v3'), null, { timeout: 15000 });
+  check(true, 'the recording is recognized with the chosen model (the text says which: fake words from parakeet-v3)');
+
+  // the choice taken back: the default, and the file is removed (the select is in the menu: open it again)
+  if (!(await p.isVisible('#speechmodel'))) { await p.click('#menu-btn'); }
+  await p.selectOption('#speechmodel', '');
+  await p.waitForFunction(() => document.getElementById('speechnote').textContent.startsWith('saved'), null, { timeout: 5000 });
+  check(kept() === '', 'the default takes the choice back: nothing is kept');
+  check(await sendRecording(p, true) === 202, 'another sound recording is queued');
+  await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from whisper-v3:turbo'), null, { timeout: 15000 });
+  check(true, 'with the default, the recording goes to whisper-v3:turbo');
+
+  check(errors.filter(e => !/ERR_|NetworkError|Failed to fetch|Load failed|401/.test(e)).length === 0,
+    'no page errors (' + JSON.stringify(errors) + ')');
+  await b.close();
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.log('FAILED', e.message); process.exit(1); });

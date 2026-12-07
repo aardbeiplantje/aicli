@@ -24,6 +24,7 @@ use MIME::Base64 ();
 our ($listen, $token, $port, $bind, $html_file, $theme_file, $highlight_file, $gate);
 our $tls_ctx;  # the TLS context, when the interface is https (--tls-cert and --tls-key)
 our $voice;     # the speech recognizer: undef (not checked yet), 'ok', 'none' (AI_ASR_URL unset), 'unreachable'
+our @asr_models; # the speech models the recognizer lists (the page's choices for the mic), see _load_asr_models
 our %conn;      # fileno => connection
 our @clients;   # connections that read the event stream
 our @queue;     # messages waiting for chat_loop
@@ -261,7 +262,7 @@ sub input {
                 next;
             }
             return $item unless ref $item;
-            my $text = _recognize($item->{audio});
+            my $text = _recognize($item->{audio}, $item->{asr});
             next unless defined $text and length $text;
             ai::emit(heard => {text => $text});
             return $text;
@@ -270,7 +271,7 @@ sub input {
 }
 
 sub _recognize {
-    my ($wav) = @_;
+    my ($wav, $asr) = @_; # $asr: the speech model the account chose (undef: the default)
     # no sound (a click on the mic and off again): the recognizer would make up a word for it ("you")
     if(ai::wav_quiet($wav)){
         ai::emit(notice => {text => 'nothing heard'});
@@ -280,7 +281,7 @@ sub _recognize {
     open(my $fh, '>:raw', $file) or do { log::error("cannot write $file: $!"); return undef };
     print {$fh} $wav;
     close($fh);
-    my $text = ai::transcribe($file);
+    my $text = ai::transcribe($file, $asr);
     unlink($file);
     check_voice() unless defined $text and length $text;
     return $text;
@@ -396,6 +397,7 @@ sub _master_state {
         project => (length($name) ? (ai::session_project($name) // '') : ''), # account/project, for the page's line
         locale  => _locale_data($acct), # the units and the place of the account (the page's settings)
         position => _position_data($acct), # the device's position, while it is fresh (the page's "use my position")
+        speech  => _speech_data($acct), # the mic's speech model: the account's choice, the default, the recognizer's list
         model   => $model_of{$name} // '',
         tools   => _tool_totals($name), # the session's tool calls and their time (the page's header)
         busy    => ($w && $w->{busy}) ? \1 : \0,
@@ -1163,6 +1165,7 @@ sub check_voice {
     my $url = $::ORIG_ENV{AI_ASR_URL};
     if(!length($url // '')){
         $voice = 'none';
+        @asr_models = ();
         publish(state => _state());
         print STDERR "aicli speech: AI_ASR_URL is not set, the mic is not available\n";
         return;
@@ -1174,8 +1177,10 @@ sub check_voice {
             my ($req) = @_;
             if($req->{code} > 0){
                 $voice = 'ok';
+                _load_asr_models();
             } else {
                 $voice = 'unreachable';
+                @asr_models = ();
                 print STDERR "aicli speech: the recognizer endpoint $url is not reachable: ".($req->{error} // 'no answer')."\n";
                 _voice_retry();
             }
@@ -1183,6 +1188,49 @@ sub check_voice {
         },
     );
     return;
+}
+
+# The speech models the recognizer lists (its /v1/models, the models that transcribe): the page's choices for the
+# mic. The default (ai::asr_model) is always there; a recognizer that lists none offers no choice.
+sub _asr_list_url {
+    my $url = $::ORIG_ENV{AI_ASR_URL} // return undef;
+    $url =~ s{/v1/audio/transcriptions\z}{/v1/models} or return undef;
+    return $url;
+}
+
+# a model of a list that transcribes: its kind is transcription, or it has that capability
+sub _transcribes {
+    my ($m) = @_;
+    return 0 unless ref $m eq 'HASH' and defined $m->{id} and !ref $m->{id} and length $m->{id};
+    return 1 if defined $m->{kind} and !ref $m->{kind} and $m->{kind} eq 'transcription';
+    return 0 unless ref $m->{capabilities} eq 'ARRAY';
+    return scalar(grep {defined and !ref and $_ eq 'transcription'} @{$m->{capabilities}}) ? 1 : 0;
+}
+
+sub _load_asr_models {
+    my $list = _asr_list_url() or return;
+    loop::http(
+        method => 'get', url => $list, timeout => 5, connect_timeout => 3,
+        proxy => '',
+        on_done => sub {
+            my ($req) = @_;
+            my $d = ($req->{code} // 0) == 200 ? eval {$::JSON->decode($req->{body} // '')} : undef;
+            my @models = ref $d eq 'HASH' && ref $d->{data} eq 'ARRAY' ? @{$d->{data}}
+                       : ref $d eq 'ARRAY' ? @$d : ();
+            @asr_models = map {$_->{id}} grep {_transcribes($_)} @models;
+            publish_each(state => sub { _master_state($_[0]) }); # the page's speech model choices
+        },
+    );
+    return;
+}
+
+# the speech model of the page: the account's choice (or none: the default), the default's name, and the models the
+# recognizer lists to choose from (none: the page offers no choice)
+sub _speech_data {
+    my ($acct) = @_;
+    my $owner = _locale_of($acct);
+    my $chosen = defined $owner ? ai::speech_of($owner) : undef;
+    return {default => ai::asr_model(), chosen => $chosen // '', choices => [@asr_models]};
 }
 
 # the recognizer may start after the agent (flm loads its model first): while it is unreachable,
@@ -1875,7 +1923,9 @@ sub _dispatch {
             unless $type =~ m{^audio/(?:wav|x-wav|wave)\b}i;
         return _json($cn, 400, {error => "an empty recording"}) unless length $body;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
-        my $q = _to_active({audio => MIME::Base64::encode_base64($body, '')});
+        # the speech model the account chose (none: the default), with the recording
+        my $owner = _locale_of($acct);
+        my $q = _to_active({audio => MIME::Base64::encode_base64($body, ''), asr => (defined $owner ? ai::speech_of($owner) : undef)});
         return _json($cn, 503, {error => "no session to talk to"}) unless defined $q;
         return _json($cn, 429, {error => "too many messages waiting"}) if $q < 0;
         return _json($cn, 202, {queued => $q});
@@ -1944,6 +1994,25 @@ sub _dispatch {
         publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too
         return _json($cn, 200, {locale => $s});
     }
+    # the speech model of the mic (the page's speech model): one the recognizer lists, or '' for the default. Kept for
+    # the account; the recordings of the account's sessions go to it
+    if($p eq '/settings/speech' and $m eq 'POST'){
+        my $d = eval { $::JSON->decode($body // '') };
+        return _json($cn, 400, {error => 'speech: a JSON object with model (one of the recognizer\'s models, or empty for the default)'})
+            unless ref $d eq 'HASH';
+        return _json($cn, 400, {error => 'speech: model is a name'}) if ref $d->{model};
+        my $model = $d->{model} // '';
+        $model =~ s/\A\s+|\s+\z//g;
+        return _json($cn, 400, {error => "no speech model '$model' in the recognizer's list"})
+            if length $model and !grep {$_ eq $model} @asr_models;
+        my $owner = _locale_of($acct);
+        return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the speech model for'})
+            unless defined $owner;
+        my ($kept, $err) = ai::speech_set($owner, $model);
+        return _json($cn, 400, {error => $err}) unless defined $kept;
+        publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see it too
+        return _json($cn, 200, {speech => _speech_data($acct)});
+    }
     # the device's position (the page's "use my position"): the browser's fix, kept for the account while it is fresh;
     # the location tool reports it, the prompt and the chat do not have it
     if($p eq '/settings/position' and $m eq 'POST'){
@@ -1992,7 +2061,7 @@ sub _dispatch {
         close($ffh);
         return _respond($cn, 200, 'font/woff2', $font);
     }
-    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|settings/position|rewind|restart|file)$};
+    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|settings/position|settings/speech|rewind|restart|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }
 

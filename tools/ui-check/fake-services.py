@@ -3,7 +3,9 @@
 # the generate_image tool for each new message of the user, and answers in text after a tool result, and an
 # image service (AI_IMAGE_URL) that
 # answers with a 256 x 256 picture, a gradient, as PNG. Both are for the files check (files.js).
-#   python3 tools/ui-check/fake-services.py LLM_PORT IMAGE_PORT [AUDIO_PORT]
+#   python3 tools/ui-check/fake-services.py LLM_PORT IMAGE_PORT [AUDIO_PORT [ASR_PORT]]
+# and a speech recognizer (AI_ASR_URL, the mic: speech.js) at ASR_PORT (8783): its model list and the text
+# "fake words from MODEL" for each recording.
 # and an audio service (AI_AUDIO_URL, the generate_audio tool) that makes a short WAV clip as a job (POST /v1/audio/jobs,
 # its state, then its WAV at .../content, as the service has them). Point the
 # server at them with start-server.sh (AICLI_CHECK_LLM, AICLI_CHECK_IMAGE, AICLI_CHECK_AUDIO).
@@ -227,6 +229,30 @@ class Audio(BaseHTTPRequestHandler):
         pass
 
 
+class Asr(BaseHTTPRequestHandler):
+    # the speech recognizer (AI_ASR_URL, the mic): its list (GET /v1/models: the two models that transcribe, and a chat
+    # model), and for a recording (POST, the endpoint) the text "fake words from MODEL", the model the request named, so a
+    # check sees which model answered. Any answer to a GET of the endpoint itself means it is there (405 here).
+    def do_GET(self):
+        path = self.path.split('?')[0].rstrip('/')
+        if path.endswith('/v1/models'):
+            models = [{'id': 'whisper-v3:turbo', 'kind': 'transcription'}, {'id': 'parakeet-v3', 'kind': 'transcription'},
+                      {'id': 'fake-chat', 'kind': 'chat'}]
+            send(self, 200, 'application/json', json.dumps({'object': 'list', 'data': models}).encode())
+            return
+        send(self, 405, 'application/json', b'{"error":"use POST"}')
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        marker = b'name="model"\r\n\r\n'
+        at = body.find(marker)
+        model = body[at + len(marker):].split(b'\r\n', 1)[0].decode('utf-8', 'replace') if at >= 0 else 'none'
+        send(self, 200, 'application/json', json.dumps({'text': 'fake words from ' + model}).encode())
+
+    def log_message(self, *a):
+        pass
+
+
 class Image(BaseHTTPRequestHandler):
     count = 0  # each picture has its own blue, so two pictures can be told apart
 
@@ -255,6 +281,8 @@ def serve(port, handler):
 if __name__ == '__main__':
     llm_port, image_port = int(sys.argv[1]), int(sys.argv[2])
     audio_port = int(sys.argv[3]) if len(sys.argv) > 3 else 8782
+    asr_port = int(sys.argv[4]) if len(sys.argv) > 4 else 8783
     threading.Thread(target=serve, args=(image_port, Image), daemon=True).start()
     threading.Thread(target=serve, args=(audio_port, Audio), daemon=True).start()
+    threading.Thread(target=serve, args=(asr_port, Asr), daemon=True).start()
     serve(llm_port, Llm)

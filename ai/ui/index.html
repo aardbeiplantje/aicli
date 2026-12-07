@@ -90,6 +90,7 @@
   #agents .job #jobcmd { flex: 2 1 12em; font-family: monospace; }
   #settings .agenthead { margin-bottom: 4px; }
   #settings .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+  #settings .row[hidden] { display: none; }
   #settings .row select, #settings .row input { min-width: 0; font-size: 13px; }
   #settings .row input { flex: 1 1 8em; }
   #agents #joboutput { flex: 1 1 100%; width: 100%; margin: 0; max-height: 16em; overflow: auto; white-space: pre-wrap; font-size: 12px; border: 1px solid var(--line); padding: 6px; }
@@ -316,7 +317,7 @@
       </select></label>
     </div>
     <div id="settings" class="group">
-      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session <span id="setnote"></span></div>
+      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session, the speech model of the mic <span id="setnote"></span></div>
       <div class="row">
         <label>temperature <select id="tempunit" aria-label="temperature unit">
           <option value="celsius">Celsius</option>
@@ -339,6 +340,10 @@
       <div class="row">
         <button type="button" id="setpos" title="the position of this device (the phone's GPS, or the laptop's Wi-Fi): the location tool has it for an hour; not in the prompt, not in the chat">use my position</button>
         <span id="posnote">no device position</span>
+      </div>
+      <div class="row" id="speechrow" hidden>
+        <label>speech model <select id="speechmodel" aria-label="speech model" title="the model that turns the mic's speech into text: the recognizer's transcription models"></select></label>
+        <span id="speechnote"></span>
       </div>
     </div>
     <div id="agents" class="group">
@@ -1305,6 +1310,7 @@
     refreshReverts();
     if (s.locale !== undefined) { setLocale(s.locale); }
     if (s.position !== undefined) { showPosition(s.position); }
+    if (s.speech !== undefined) { showSpeech(s.speech); }
   }
 
   // the settings of the account (the units and the place): a new session's prompt has them. A state with the
@@ -1370,6 +1376,51 @@
         setLocale(j.locale);
         setNote.textContent = "saved: a new session takes it";
       }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); });
+  });
+
+  // the speech model of the mic: the models the recognizer lists that transcribe, and the default (whisper-v3:turbo, or
+  // AI_ASR_MODEL). The choice is kept for the account and used by its next recording. Hidden when the recognizer lists none.
+  var speechRow = document.getElementById("speechrow");
+  var speechSel = document.getElementById("speechmodel");
+  var speechNote = document.getElementById("speechnote");
+  var speechLoaded = null;
+  var speechNow = null; // the last state of the speech model from the server: a save that fails goes back to it
+  function showSpeech(sp) {
+    var choices = (sp && sp.choices) || [];
+    speechRow.hidden = choices.length === 0;
+    speechSel.disabled = !setOn;
+    speechNow = sp || null;
+    var key = JSON.stringify(sp || null);
+    if (key === speechLoaded) { return; }
+    speechLoaded = key;
+    while (speechSel.firstChild) { speechSel.removeChild(speechSel.firstChild); }
+    if (!choices.length) { return; }
+    function option(value, text) {
+      var o = document.createElement("option");
+      o.value = value;
+      o.textContent = text;
+      speechSel.appendChild(o);
+    }
+    option("", "default: " + sp.default);
+    choices.forEach(function (id) { option(id, id); });
+    // a choice the recognizer does not list any more is still the one in use: it stays in the list, marked
+    if (sp.chosen && choices.indexOf(sp.chosen) < 0) { option(sp.chosen, sp.chosen + " (not listed any more)"); }
+    speechSel.value = sp.chosen || "";
+  }
+  speechSel.addEventListener("change", function () {
+    speechSel.disabled = true;
+    speechNote.textContent = "saving…";
+    fetch("/settings/speech", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: speechSel.value }) }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
+      }).then(function (j) {
+        speechLoaded = null;
+        showSpeech(j.speech);
+        speechNote.textContent = "saved: the next recording uses it";
+      }).catch(function (err) {
+        speechNote.textContent = String(err && err.message ? err.message : err);
+        if (speechNow) { speechSel.value = speechNow.chosen || ""; } // the choice the server still has
+      }).then(function () { speechSel.disabled = !setOn; });
   });
 
   // the device's position: the browser's fix (the phone's GPS, or the laptop's Wi-Fi), kept for the account's location

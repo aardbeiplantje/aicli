@@ -4576,24 +4576,70 @@ sub multipart_body {
     return $body."--$boundary--\r\n";
 }
 
+# the speech model when none is chosen: AI_ASR_MODEL, else the model flm serves (the flm service of
+# docker-compose.yaml runs it). A chosen model (the page's speech model) is the one asked for.
+our $ASR_MODEL = 'whisper-v3:turbo';
+sub asr_model {
+    my ($chosen) = @_;
+    return $chosen if length($chosen // '');
+    return length($::ORIG_ENV{AI_ASR_MODEL} // '') ? $::ORIG_ENV{AI_ASR_MODEL} : $ASR_MODEL;
+}
+
 # the fields every recognizer request has: the model, and AI_ASR_PROMPT (words
 # the recognizer should spell as given, e.g. "Code me, Perl") when it is set
 sub asr_parts {
-    my @parts = (['model', $::ORIG_ENV{AI_ASR_MODEL} // 'whisper-large-v3-turbo']);
+    my ($chosen) = @_;
+    my @parts = (['model', asr_model($chosen)]);
     push @parts, ['prompt', $::ORIG_ENV{AI_ASR_PROMPT}] if length($::ORIG_ENV{AI_ASR_PROMPT} // '');
     return @parts;
 }
 
-# the text of a recording, from the speech recognizer; undef when it failed
+# the speech model an account chose on the page, kept in $BASE_DIR/locale/<account>.speech.json; undef for the default
+sub speech_file {
+    my ($account) = @_;
+    my $file = locale_file($account) // return undef;
+    $file =~ s/\.json\z/.speech.json/;
+    return $file;
+}
+
+sub speech_of {
+    my ($account) = @_;
+    my $file = speech_file($account) // return undef;
+    my $data = slurp($file) // return undef;
+    my $in = eval {$::JSON->decode($data)};
+    return undef unless ref $in eq 'HASH' and defined $in->{model} and !ref $in->{model};
+    return $in->{model} =~ m/\A[A-Za-z0-9_.:\/-]{1,120}\z/ ? $in->{model} : undef;
+}
+
+# keeps the speech model of an account; '' takes the choice back (the default). Returns the model kept, or undef
+# and what is wrong with it. The caller checks that the model is one the recognizer lists.
+sub speech_set {
+    my ($account, $model) = @_;
+    my $file = speech_file($account) // return (undef, "no account to keep the speech model for");
+    $model //= '';
+    if (!length $model) {
+        unlink($file) if -e $file;
+        return ('', undef);
+    }
+    return (undef, "speech model: letters, digits and . : / - (up to 120)") unless $model =~ m/\A[A-Za-z0-9_.:\/-]{1,120}\z/;
+    my $dir = "$BASE_DIR/locale";
+    if (!-d $dir) { mkdir($dir) or return (undef, "cannot make $dir: $!") }
+    eval {spew($file, $::JSON->encode({model => $model})."\n"); 1}
+        or return (undef, "cannot keep the speech model: ".($@ =~ s/\s+\z//r));
+    return ($model, undef);
+}
+
+# the text of a recording, from the speech recognizer; undef when it failed. $chosen: the model the page
+# chose (undef: the default, see asr_model)
 sub transcribe {
-    my ($file) = @_;
+    my ($file, $chosen) = @_;
     my $url = $::ORIG_ENV{AI_ASR_URL}
         or do { log::error("no speech recognizer set: AI_ASR_URL (e.g. http://localhost:52625/v1/audio/transcriptions)"); return };
     open(my $fh, '<:raw', $file) or do { log::error("cannot read $file: $!"); return };
     my $wav = do { local $/; <$fh> };
     close($fh);
     my $boundary = 'aicli'.int(rand(1e9)).'x'.int(rand(1e9));
-    my $body = multipart_body($boundary, asr_parts(), ['response_format', 'json'], ['file', $wav, 'voice.wav', 'audio/wav']);
+    my $body = multipart_body($boundary, asr_parts($chosen), ['response_format', 'json'], ['file', $wav, 'voice.wav', 'audio/wav']);
     my $resp = '';
     utils::http('post', $url, $body, undef, sub {
         my ($ch, $raw) = @_;

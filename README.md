@@ -246,7 +246,7 @@ Shift+Enter starts a new line, Stop ends the turn. Two looks (`simple`, like
 the terminal, and `cards`) and a theme (system, light, dark, amber, matrix, solarized, paper, neon, msx) are chosen in the
 header and remembered in the browser. The mic records in the browser (a bright red disc while it does) and sends
 the recording to `AI_ASR_URL`; without a recognizer, or when it is not
-reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
+reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech model of the mic, when the recognizer lists transcription models) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
 the chat as it does without the interface.
 
@@ -715,7 +715,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_SUMMARY_CHUNKS` | most pieces the older part is summarized in, one request each | 8 |
 | `AI_RECORDER` | recorder program for `/voice` (pw-record, PipeWire) | pw-record |
 | `AI_ASR_URL` | OpenAI compatible transcription endpoint for `/voice` (FastFlowLM: `http://localhost:52625/v1/audio/transcriptions`) | none: no voice |
-| `AI_ASR_MODEL` | model name sent to the transcription endpoint | whisper-large-v3-turbo |
+| `AI_ASR_MODEL` | model name sent to the transcription endpoint (on the page, the speech model chosen in the settings wins over it) | whisper-v3:turbo |
 | `AI_ASR_PROMPT` | words for the recognizer to spell as given, e.g. `Code me, Perl` (sent with every recognition) | none |
 | `AI_VOICE_SECONDS` | length of a timed `/voice` recording, in seconds (no terminal, or `/voice <seconds>`) | 5 |
 | `AI_VOICE_PAUSE` | silence after speech that ends a push-to-talk recording, in seconds | 1.2 |

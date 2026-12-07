@@ -8,6 +8,8 @@
 #   AICLI_CHECK_LLM    the chat's model server (default: none, 127.0.0.1:9); fake-services.py serves one
 #   AICLI_CHECK_IMAGE  the image service (AI_IMAGE_URL, the generate_image tool); unset: no tool
 #   AICLI_CHECK_AUDIO  the audio service (AI_AUDIO_URL, the generate_audio tool); unset: no tool
+#   AICLI_CHECK_ASR    the speech recognizer (AI_ASR_URL, the mic and the speech model); unset: no mic. fake-services.py
+#                      serves one at http://127.0.0.1:8783/v1/audio/transcriptions (speech.js)
 set -e
 here=$(cd "$(dirname "$0")/../.." && pwd)
 port=${AICLI_CHECK_PORT:-8770}
@@ -19,9 +21,10 @@ printf '%s\n' '{"role":"system","content":"sys"}' '{"role":"user","content":"hel
   '{"role":"assistant","content":"second answer"}' > "$state/ai/sessions/s1/chat"
 echo sys > "$state/ai/sessions/s1/prompt"
 cd "$state/root"
-unset AI_IMAGE_URL AI_AUDIO_URL
+unset AI_IMAGE_URL AI_AUDIO_URL AI_ASR_URL AI_ASR_MODEL
 if [ -n "$AICLI_CHECK_IMAGE" ]; then export AI_IMAGE_URL="$AICLI_CHECK_IMAGE"; fi
 if [ -n "$AICLI_CHECK_AUDIO" ]; then export AI_AUDIO_URL="$AICLI_CHECK_AUDIO"; fi
+if [ -n "$AICLI_CHECK_ASR" ]; then export AI_ASR_URL="$AICLI_CHECK_ASR"; fi
 AI_SESSION=s1 AI_DIR="$state/ai" AI_UI_TOKEN="$token" AI_LOCAL_SERVER="${AICLI_CHECK_LLM:-http://127.0.0.1:9}" \
   AI_WORKSPACE="$state/root" nohup perl "$here/ai.pl" --ui "$port" > "$state/server.log" 2>&1 &
 echo $! > "$state/server.pid"

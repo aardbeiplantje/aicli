@@ -1216,8 +1216,11 @@ B<-p>. Set to 0 to compact only before a request that needs it. Default: 1
 Speech for B</voice>: the recorder program (C<pw-record>: PipeWire, its socket is
 shared with the container), the OpenAI compatible transcription endpoint (for
 FastFlowLM on the NPU: C<http://localhost:52625/v1/audio/transcriptions>, no
-default), the model name it expects (C<whisper-large-v3-turbo>), and the default
-length of a recording in seconds (5). B<AI_ASR_PROMPT> is sent with every
+default), the model name it expects (C<whisper-v3:turbo>, what flm serves; the
+default when B<AI_ASR_MODEL> is not set), and the default length of a recording in
+seconds (5). On the web page the speech model can be chosen in the settings, from the
+models the recognizer lists as transcription models (its C</v1/models>); with none
+listed the default is used. B<AI_ASR_PROMPT> is sent with every
 recognition as the prompt of the recognizer: words it should spell as given
 (names, C<Code me>, C<Perl>), it biases the spelling and does not change the
 rest.

@@ -235,10 +235,32 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
 - **Questions and plans:** the model asks a clarifying question when unsure,
   and can outline a plan before it acts.
 - **Tools:** a side-by-side diff.
-- **Live voice.** The footer preview re-sends the audio every few seconds and
-  shows the words that two passes agree on (LocalAgreement), so it is not word
-  by word as you speak. A recognizer with real streaming would do that;
-  FastFlowLM only does batch transcription.
+- **Live voice on the page (planned, not built).** The terminal's footer preview
+  (`voice_preview_start`, `heard_agree`) shows the words that two passes agree on,
+  re-sent every few seconds. The page sends the whole recording only when the mic
+  stops, so nobody sees what is heard while speaking. FastFlowLM has no streaming:
+  each pass is a batch request over the audio since the last committed words. Plan:
+  1. Measure on the device first: whisper-v3:turbo on the NPU for 3, 10 and 25 s of
+     speech (the time of each request, verbose JSON). The preview's interval comes
+     from it.
+  2. Server: `POST /voice/preview` on the master (no chat, no queue): the page's
+     audio since its committed point, back as the recognizer's segments. One
+     recognizer request at a time for the whole interface (the NPU takes one process):
+     a preview is dropped when a final recording waits. The audio is kept in memory.
+  3. Page: while the mic records, a line above the form shows the committed words
+     (normal) and the rest of the last pass (grey). The agreement is `heard_agree`
+     ported to `index.html`, checked against `ai::heard_agree` with node (as t/160
+     does for the highlighter). On stop the whole recording goes to `/voice` as now,
+     and its text replaces the line in the chat.
+  4. Tests: the fake recognizer gives segments for verbose JSON, so `speech.js` sees
+     the line grow while a tone plays and the final text on stop. A real check: a
+     known sentence, spoken, the line and the final text compared with it.
+  5. Comparing models: after a recording, "try" sends it to each transcription model
+     the recognizer lists and shows the texts side by side. No chat turn, nothing kept.
+  Open: the words go to a line above the form (proposed) or into the text box, where
+  they can be edited before sending; the preview interval (from step 1); a model
+  that streams could replace the re-sending (the speech model setting is where to
+  choose it).
 - **Anthropic native tool calls.** Anthropic uses the text protocol for now.
 - **Performance:** cache model listings; faster session I/O for long histories.
 

@@ -195,7 +195,7 @@ PL
     TestAI::mock_http(['{"text":"Code me"}']);
     is(ai::transcribe($f), "Code me", "prompt: the text");
     like($TestAI::REQUESTS[0]{data}, qr/name="prompt"\r\n\r\nCode me, Perl\.\r\n/, "prompt: sent with the request");
-    like($TestAI::REQUESTS[0]{data}, qr/name="model"\r\n\r\nwhisper-large-v3-turbo\r\n/, "prompt: the model is still there");
+    like($TestAI::REQUESTS[0]{data}, qr/name="model"\r\n\r\nwhisper-v3:turbo\r\n/, "prompt: the model is still there");
     TestAI::setup(AI_ASR_URL => 'http://127.0.0.1:52625/v1/audio/transcriptions');
     TestAI::mock_http(['{"text":"hi"}']);
     ai::transcribe($f);
@@ -256,7 +256,7 @@ PL
     my ($ct) = grep {/^Content-Type: multipart/} @{$req->{headers} // []};
     like($ct // '', qr/^Content-Type: multipart\/form-data; boundary=\S+$/, "asr: sent as multipart");
     like($req->{data}, qr/name="file"; filename="voice\.wav"\r\nContent-Type: audio\/wav\r\n\r\nRIFFfake\r\n/, "asr: the recording is the file part");
-    like($req->{data}, qr/name="model"\r\n\r\nwhisper-large-v3-turbo\r\n/, "asr: the default model");
+    like($req->{data}, qr/name="model"\r\n\r\nwhisper-v3:turbo\r\n/, "asr: the default model");
 }
 
 # nothing configured, or nothing said
