@@ -271,6 +271,11 @@ sub input {
 
 sub _recognize {
     my ($wav) = @_;
+    # no sound (a click on the mic and off again): the recognizer would make up a word for it ("you")
+    if(ai::wav_quiet($wav)){
+        ai::emit(notice => {text => 'nothing heard'});
+        return undef;
+    }
     my $file = "$ai::AI_SESSION_DIR/voice-web.wav";
     open(my $fh, '>:raw', $file) or do { log::error("cannot write $file: $!"); return undef };
     print {$fh} $wav;

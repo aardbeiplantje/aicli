@@ -202,6 +202,37 @@ is(status_of($r), 413, "a body too big is refused");
     $ai::EVENT_SINK = $old_sink;
 }
 
+# a recording with no sound is not sent to the recognizer: it makes up a word for silence ("you"), as the
+# terminal's /voice already knows. The page's mic (a click on and off) sends such a recording
+{
+    no warnings 'redefine';
+    local $ai::AI_SESSION_DIR = File::Temp::tempdir(CLEANUP => 1);
+    my $asked = 0;
+    local *ai::transcribe = sub { $asked++; "spoken words" };
+    my $wav = sub {
+        my $pcm = pack('s<*', @{$_[0]});
+        return 'RIFF'.pack('V', 36 + length $pcm).'WAVE'.'fmt '.pack('V', 16)
+            .pack('vvVVvv', 1, 1, 16000, 32000, 2, 16).'data'.pack('V', length $pcm).$pcm;
+    };
+    my @got;
+    local $ai::EVENT_SINK = sub { push @got, [@_] };
+    local $::LOOP = 1;
+    @ui::queue = (
+        {audio => $wav->([(0) x 8000])},                            # digital silence
+        {audio => $wav->([map {int(rand(41)) - 20} 1 .. 8000])},    # a quiet room: peaks at 20
+        {audio => $wav->([map {$_ % 2 ? 8000 : -8000} 1 .. 8000])}, # speech
+        "typed next",
+    );
+    my $input = ui::input();
+    is($input->(), "spoken words", "the recording with sound comes out as its text");
+    is($asked, 1, "only that recording goes to the recognizer");
+    my @notes = grep {$_->[0] eq 'notice'} @got;
+    is(scalar(@notes), 2, "each silent recording is said to be nothing heard");
+    is($notes[0][1]{text}, 'nothing heard', "the note says nothing was heard");
+    is($input->(), "typed next", "text after them comes as it is");
+    $ai::EVENT_SINK = undef;
+}
+
 # the event stream: the hello, then what is published
 {
     my ($cn, $b) = conn();

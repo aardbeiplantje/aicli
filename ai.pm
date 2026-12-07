@@ -4629,12 +4629,19 @@ sub transcribe {
 
 # one utterance: record, transcribe. Returns the text, undef when there is none
 # true when a recording has no sound in it: the recognizer makes up a word
-# for silence ("you"), so it is not sent. The loudest sample of the 16-bit PCM
-# data must reach at least 100 (about -50 dBFS). A file that is not a WAV
-# with data counts as sound.
+# for silence ("you"), so it is not sent. The terminal's file and the page's
+# recording (the WAV bytes) are checked the same way.
 sub voice_quiet {
     my ($file) = @_;
     my $d = slurp($file) // return 0;
+    return wav_quiet($d);
+}
+
+# the WAV bytes of a recording with no sound: the loudest sample of the 16-bit
+# PCM data must reach at least 100 (about -50 dBFS). Bytes that are not a WAV
+# with data count as sound.
+sub wav_quiet {
+    my ($d) = @_;
     my $at = index($d, 'data');
     return 0 if $at < 0 or length($d) < $at + 8;
     my $pcm = substr($d, $at + 8, unpack('V', substr($d, $at + 4, 4)));
