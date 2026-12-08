@@ -459,6 +459,7 @@
   var look = document.getElementById("look");
   var mic = document.getElementById("mic");
   var rec = null; // the recording in progress: {stream, ctx, src, proc, chunks}
+  var liveCur = null; // the live speech session on, or still giving its last words (see startRec)
   var current = null;  // the element the answer streams into
 
   // the look is a per-browser choice, remembered when the browser allows it
@@ -1857,6 +1858,7 @@
 
   form.addEventListener("submit", function (ev) {
     ev.preventDefault();
+    if (liveCur) { add("error", "the mic is on: click it to stop, and let its last words come"); return; }
     if (pending.some(function (p) { return !p.path && !p.error; })) { add("error", "wait for the upload to finish"); return; }
     var files = pending.filter(function (p) { return p.path; }).map(function (p) { return p.path; });
     var s = text.value.trim();
@@ -1951,26 +1953,45 @@
       .then(renderChips);
   }
 
-  // speech: the browser records 16 kHz mono and sends it as WAV; the server
-  // recognizes it and the text goes to the chat as soon as it is ready
+  // speech: the browser records 16 kHz mono. With a recognizer that streams (the live routes of the server: rocm-inference
+  // --nemotron), the words go into the message box as they are said, and the box is read-only while the mic is on; the
+  // message is sent with Enter as usual, once the mic is off and its last words are in. Without one, the recording is sent
+  // as WAV when the mic stops and the server's text goes to the chat, as it did before.
+  var LIVE_PIECE = 5120; // bytes a request carries: 160 ms of 16 kHz, 16-bit mono
+
   function startRec() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       add("error", "no microphone here: the page must be on localhost or https");
       return;
     }
+    // the context is made by the click (a browser runs a context made on a user's gesture; one made after the permission stays
+    // suspended), at the device's own rate: Firefox does not connect a stream to a context of another rate (resampled here)
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ctx = new AC();
+    ctx.resume();
     navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } }).then(function (stream) {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      var ctx = new AC({ sampleRate: 16000 });
       var src = ctx.createMediaStreamSource(stream);
       var proc = ctx.createScriptProcessor(4096, 1, 1);
-      var chunks = [];
-      proc.onaudioprocess = function (ev) { chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+      var r = {
+        stream: stream, ctx: ctx, src: src, proc: proc, rate: ctx.sampleRate,
+        chunks: [],                // the audio until the stream is open; the whole recording when there is no live stream
+        pending: [], bytes: new Uint8Array(0), // live: the audio not yet converted, and the PCM not yet sent
+        live: null,                // null: opening; true: a live stream; false: none
+        id: null, chain: Promise.resolve(), failed: false, stopping: false,
+        prefix: "", words: "", timer: 0, busy: false, done: false, stopAt: 0
+      };
+      proc.onaudioprocess = function (ev) {
+        var data = new Float32Array(ev.inputBuffer.getChannelData(0));
+        if (r.live) { r.pending.push(data); liveFlush(r, false); } else { r.chunks.push(data); }
+      };
       src.connect(proc);
       proc.connect(ctx.destination);
-      rec = { stream: stream, ctx: ctx, src: src, proc: proc, chunks: chunks };
+      rec = r;
+      liveCur = r;
       mic.classList.add("rec");
       mic.setAttribute("aria-pressed", "true");
-    }).catch(function (err) { add("error", "microphone: " + err.message); });
+      liveOpen(r);
+    }).catch(function (err) { ctx.close(); add("error", "microphone: " + err.message); });
   }
 
   function stopRec() {
@@ -1981,12 +2002,150 @@
     r.proc.disconnect();
     r.src.disconnect();
     r.stream.getTracks().forEach(function (t) { t.stop(); });
-    var rate = r.ctx.sampleRate;
     r.ctx.close();
-    var wav = encodeWav(r.chunks, rate);
+    if (r.live === false) { legacySend(r); return; }
+    r.stopping = true;
+    r.stopAt = Date.now();
+    if (r.live === true) { liveFlush(r, true); }  // (while opening, the open answer does it)
+  }
+
+  // the whole recording, as WAV, to the server (the path without a live stream)
+  function legacySend(r) {
+    if (liveCur === r) { liveCur = null; }
+    var wav = encodeWav(r.chunks.map(function (c) { return resample(c, r.rate); }), 16000);
+    r.chunks = [];
     fetch("/voice", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav }).then(function (resp) {
       if (!resp.ok) { return resp.json().then(function (j) { add("error", j.error || resp.statusText); }); }
     }).catch(function (err) { add("error", String(err)); });
+  }
+
+  // the live stream: opened for this recording; the answer decides between it and the whole recording
+  function liveOpen(r) {
+    fetch("/voice/live", { method: "POST" }).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (j) {
+        if (!resp.ok || !j.id) {
+          r.live = false;
+          if (resp.status !== 501) { add("error", "live speech: " + (j.error || resp.statusText)); }
+          if (r.stopping) { legacySend(r); }
+          return;
+        }
+        r.id = j.id;
+        r.live = true;
+        r.pending = r.chunks;
+        r.chunks = [];
+        if (liveCur === r) { r.prefix = text.value; text.readOnly = true; }
+        liveFlush(r, r.stopping);
+        r.timer = setInterval(function () { livePoll(r); }, 250);
+      });
+    }).catch(function (err) {
+      r.live = false;
+      if (liveCur === r) { liveCur = null; }
+      add("error", "live speech: " + String(err));
+      if (r.stopping) { legacySend(r); }
+    });
+  }
+
+  // the converted audio, in pieces of LIVE_PIECE, one request at a time (the order matters); the end says so
+  function liveFlush(r, final) {
+    while (r.pending.length) { var d = r.pending.shift(); r.bytes = joinBytes(r.bytes, pcm16(resample(d, r.rate))); }
+    while (r.bytes.length >= LIVE_PIECE || (final && r.bytes.length)) {
+      var n = Math.min(LIVE_PIECE, r.bytes.length);
+      var piece = r.bytes.slice(0, n);
+      r.bytes = r.bytes.slice(n);
+      liveSend(r, "/audio", piece);
+    }
+    if (final && !r.endSent) { r.endSent = true; liveSend(r, "/end", null); }
+  }
+
+  function liveSend(r, what, body) {
+    r.chain = r.chain.then(function () {
+      if (r.failed) { return; }
+      return fetch("/voice/live/" + r.id + what, {
+        method: "POST",
+        headers: body ? { "Content-Type": "application/octet-stream" } : {},
+        body: body || undefined
+      }).then(function (resp) {
+        if (!resp.ok) {
+          return resp.json().catch(function () { return {}; }).then(function (j) { liveEnd(r, j.error || resp.statusText); });
+        }
+      });
+    }).catch(function (err) { liveEnd(r, String(err)); });
+  }
+
+  // the words so far, as the message box has them: what the box had when the mic came on, then the words
+  function livePoll(r) {
+    if (r.busy || r.done) { return; }
+    if (r.stopping && Date.now() - r.stopAt > 20000) { liveEnd(r, "the last words did not come"); return; }
+    r.busy = true;
+    fetch("/voice/live/" + r.id).then(function (resp) {
+      return resp.json().then(function (j) {
+        if (!resp.ok) { liveEnd(r, j.error || resp.statusText); return; }
+        r.words = j.text || "";
+        if (liveCur === r) { setMessage(r); }
+        if (j.error) { liveEnd(r, j.error); } else if (j.done) { liveEnd(r, null); }
+      });
+    }).catch(function (err) { liveEnd(r, String(err)); }).then(function () { r.busy = false; });
+  }
+
+  function setMessage(r) {
+    var sep = r.prefix && !/\s$/.test(r.prefix) && r.words ? " " : "";
+    var next = r.prefix + sep + r.words;
+    if (text.value === next) { return; }
+    text.value = next;
+    text.dispatchEvent(new Event("input"));
+  }
+
+  // the session is over: the box is editable again, the stream is closed on the server (an error is said here)
+  function liveEnd(r, err) {
+    if (r.done) { return; }
+    r.done = true;
+    clearInterval(r.timer);
+    if (err) { r.failed = true; add("error", "live speech: " + err); }
+    if (liveCur === r) { liveCur = null; text.readOnly = false; }
+    if (rec === r) { stopRec(); }
+    if (r.id) { fetch("/voice/live/" + r.id, { method: "DELETE" }).catch(function () {}); }
+  }
+
+  // to 16 kHz, per block: a whole-number ratio (48 kHz) averages each group of samples, a low-pass before the cut; another ratio is
+  // interpolated linearly
+  function resample(d, from) {
+    if (from === 16000) { return d; }
+    var k = from / 16000, i, j;
+    if (Number.isInteger(k)) {
+      var m = Math.floor(d.length / k), o = new Float32Array(m);
+      for (i = 0; i < m; i++) {
+        var s = 0;
+        for (j = 0; j < k; j++) { s += d[i * k + j]; }
+        o[i] = s / k;
+      }
+      return o;
+    }
+    var n = Math.floor(d.length / k), out = new Float32Array(n);
+    for (i = 0; i < n; i++) {
+      var x = i * k;
+      j = Math.floor(x);
+      var f = x - j;
+      var b = j + 1 < d.length ? d[j + 1] : d[j];
+      out[i] = d[j] * (1 - f) + b * f;
+    }
+    return out;
+  }
+
+  // 16-bit little-endian PCM of floats
+  function pcm16(f) {
+    var buf = new ArrayBuffer(f.length * 2), v = new DataView(buf);
+    for (var i = 0; i < f.length; i++) {
+      var x = Math.max(-1, Math.min(1, f[i]));
+      v.setInt16(i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    return new Uint8Array(buf);
+  }
+
+  function joinBytes(a, b) {
+    var out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
   }
 
   // 16-bit PCM WAV, mono

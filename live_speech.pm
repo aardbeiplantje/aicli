@@ -120,6 +120,8 @@ sub _finish {
         _request($job, method => 'delete', url => "$base/v1/audio/streams/$id", timeout => 15, on_done => sub {})
             if defined $id and defined $base;
     });
+    # a stream that never opened: the open callback hears why (the code tells a server with no live streams, 404)
+    $job->{cb}{open}->($job, $err // 'cancelled', $job->{code} // 0) if !$job->{opened} and $job->{cb}{open};
     $job->{cb}{done}->($text // $job->{text} // text_of($job->{words}), $err) if $job->{cb}{done};
     return;
 }
@@ -175,21 +177,25 @@ sub _listen {
     return;
 }
 
-# the next piece goes out when the one before is answered; the last one says so (?final=1)
+# The pending audio goes out in pieces of $PIECE, one request at a time: the next one goes when the one before is answered. While the
+# audio is still coming, a piece goes only when more than one is pending, so the last piece is held back. At the end the rest goes
+# out in one piece that says so (?final=1). Nothing goes before the stream is open.
 sub _push {
     my ($job) = @_;
-    return if $job->{finished};
-    my $pos = $job->{pos};
-    my $piece = substr($job->{pcm}, $pos, $PIECE);
-    my $final = $pos + length($piece) >= length($job->{pcm}) ? 1 : 0;
+    return if $job->{finished} or $job->{busy} or !defined $job->{id};
+    my $len = length $job->{pending};
+    my $final = $job->{ending} && $len <= $PIECE ? 1 : 0;
+    return unless $len > $PIECE or ($final and $len > 0);
+    my $piece = substr($job->{pending}, 0, $final ? $len : $PIECE, '');
+    $job->{busy} = 1;
     $job->{reqs}{push} = _request($job, method => 'post',
         url => "$job->{base}/v1/audio/streams/$job->{id}/audio".($final ? '?final=1' : ''),
         data => $piece, headers => _headers('Content-Type: application/octet-stream'), timeout => 120,
         on_done => sub {
             my ($r) = @_;
+            $job->{busy} = 0;
             return if $job->{finished};
             return _finish($job, undef, _why($r, 'a piece of audio')) if _failed($r);
-            $job->{pos} = $pos + length $piece;
             _push($job) unless $final;
         },
     );
@@ -215,30 +221,85 @@ sub text_of {
     return join(' ', map {$_->{text}} @{$words // []});
 }
 
-# Starts the transcription of PCM (16-bit mono, 16 kHz). $cb{update}->($words) when a word event changed them, $cb{done}->($text, $why)
-# when it is over ($why undef when the server finished the stream). Callbacks may run before this returns (an error at once).
-# Returns the job, for cancel().
-sub transcribe {
-    my ($pcm, %cb) = @_;
-    my $base = base_url();
-    my $job = {pcm => $pcm, base => $base, cb => \%cb, words => [], pos => 0, reqs => {}, finished => 0, buf => ''};
-    return _finish($job, undef, "no speech server is set (AI_ASR_URL)") unless defined $base;
-    return _finish($job, undef, "no audio to recognize") unless length $pcm;
-    $job->{reqs}{open} = _request($job, method => 'post', url => "$base/v1/audio/streams",
+# A job: the stream's state. Its callbacks are given once: open ($job, $why, $code) when the stream is open ($why undef) or refused
+# ($code: the HTTP status, 404 for a server with no live streams), update ($words) when a word event changed them, done ($text,
+# $why) when it is over ($why undef when the server finished the stream). Callbacks may run before the caller gets the job back.
+sub _new_job {
+    my (%cb) = @_;
+    return {base => base_url(), cb => \%cb, words => [], reqs => {}, finished => 0, opened => 0, buf => '',
+            pending => '', busy => 0, ending => 0, total => 0};
+}
+
+# Opens a live stream (its audio comes in with push_audio, and ends with end_audio). Returns the job, for cancel().
+sub open_stream {
+    my (%cb) = @_;
+    my $job = _new_job(%cb);
+    if(!defined $job->{base}){
+        _finish($job, undef, "no speech server is set (AI_ASR_URL)");
+        return $job;
+    }
+    _open($job);
+    return $job;
+}
+
+sub _open {
+    my ($job) = @_;
+    $job->{reqs}{open} = _request($job, method => 'post', url => "$job->{base}/v1/audio/streams",
         data => _json()->encode({lookahead => $LOOKAHEAD, revise => $REVISE}),
         headers => _headers('Content-Type: application/json', 'Accept: application/json'), timeout => 30,
         on_done => sub {
             my ($r) = @_;
             return if $job->{finished};
+            $job->{code} = $r->{code} // 0;
             return _finish($job, undef, _why($r, 'opening the stream')) if _failed($r);
             my $d = eval {_json()->decode($r->{body} // '')};
             return _finish($job, undef, "the speech server opened no stream")
                 unless ref $d eq 'HASH' and defined $d->{id} and $d->{id} =~ m/\Astr_[0-9a-f]+\z/;
             $job->{id} = $d->{id};
+            $job->{opened} = 1;
+            $job->{cb}{open}->($job, undef, $job->{code}) if $job->{cb}{open};
+            return if $job->{finished};  # the caller may have cancelled it
             _listen($job);
             _push($job);
         },
     );
+    return;
+}
+
+# Adds audio (16-bit mono PCM at 16 kHz) to the stream: it goes out in pieces as they fill. Returns 0 when the stream is over or ending.
+sub push_audio {
+    my ($job, $pcm) = @_;
+    return 0 if $job->{finished} or $job->{ending};
+    $job->{pending} .= $pcm;
+    $job->{total} += length $pcm;
+    _push($job);
+    return 1;
+}
+
+# No more audio: the rest goes out with the final flag, and the stream ends when the server has the whole of it. A stream that got no
+# audio is closed at once, with no text.
+sub end_audio {
+    my ($job) = @_;
+    return 0 if $job->{finished} or $job->{ending};
+    $job->{ending} = 1;
+    return _finish($job, '', undef) unless $job->{total};
+    _push($job);
+    return 1;
+}
+
+# A whole recording in one go: a stream with its audio pushed and ended. The errors are given at once, as done's reason.
+sub transcribe {
+    my ($pcm, %cb) = @_;
+    my $job = _new_job(%cb);
+    if(!defined $job->{base}){
+        _finish($job, undef, "no speech server is set (AI_ASR_URL)");
+    } elsif(!length $pcm){
+        _finish($job, undef, "no audio to recognize");
+    } else {
+        _open($job);
+        push_audio($job, $pcm);
+        end_audio($job);
+    }
     return $job;
 }
 

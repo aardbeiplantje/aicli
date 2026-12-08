@@ -20,6 +20,7 @@ use Errno ();
 use Socket ();
 use IO::Socket::UNIX ();
 use MIME::Base64 ();
+use live_speech;
 
 our ($listen, $token, $port, $bind, $html_file, $theme_file, $highlight_file, $gate);
 our $tls_ctx;  # the TLS context, when the interface is https (--tls-cert and --tls-key)
@@ -1506,6 +1507,100 @@ sub _locate {
     return;
 }
 
+# The live mic: the page opens a stream of the recognizer for each recording (POST /voice/live), sends its audio in pieces (POST
+# /voice/live/ID/audio, 16-bit mono PCM at 16 kHz), ends it (POST .../end), and reads the words as they are committed (GET
+# /voice/live/ID). The words go into the page's message box; the page sends them as a message as before. A stream the page does
+# not use for $LIVE_IDLE seconds is closed, and a finished one is kept that long for the page to read its text.
+our %LIVE;                      # id => {acct, job, at, words, done, text, err, bytes}
+our $LIVE_SEQ = 0;
+our $LIVE_IDLE = 120;           # seconds without a request
+our $LIVE_MAX_BYTES = 120 * 32000; # 120 seconds of 16-bit mono PCM at 16 kHz
+
+sub _live_sweep {
+    my $now = Time::HiRes::time();
+    for my $id (keys %LIVE) {
+        next if $now - $LIVE{$id}{at} < $LIVE_IDLE;
+        live_speech::cancel($LIVE{$id}{job}) if $LIVE{$id}{job};
+        delete $LIVE{$id};
+    }
+    return;
+}
+
+# the stream of an id, when it belongs to the account (undef otherwise); a request keeps it alive
+sub _live_mine {
+    my ($acct, $id) = @_;
+    my $l = $LIVE{$id // ''} or return undef;
+    return undef unless ($l->{acct} // '') eq ($acct // '');
+    $l->{at} = Time::HiRes::time();
+    return $l;
+}
+
+sub _live_open {
+    my ($cn, $acct) = @_;
+    return _json($cn, 503, {error => 'the mic is not available: no speech recognizer is set (AI_ASR_URL)'})
+        unless defined live_speech::base_url();
+    _live_sweep();
+    my $id = 'l'.(++$LIVE_SEQ).'_'.sprintf('%06x', int rand 0xffffff);
+    my $l = $LIVE{$id} = {acct => $acct, at => Time::HiRes::time(), words => [], done => 0, bytes => 0};
+    my $job = live_speech::open_stream(
+        open => sub {
+            my ($job, $why, $code) = @_;
+            if(defined $why){
+                delete $LIVE{$id};
+                return $code == 404
+                    ? _json($cn, 501, {error => 'the speech server has no live streams (rocm-inference with --nemotron)', live => \0})
+                    : _json($cn, 502, {error => $why, live => \0});
+            }
+            $l->{job} = $job;
+            if($cn->{closed}){
+                live_speech::cancel($job);
+                delete $LIVE{$id};
+                return;
+            }
+            return _json($cn, 201, {id => $id, live => \1});
+        },
+        update => sub { $l->{words} = $_[0] },
+        done   => sub { my ($text, $err) = @_; $l->{done} = 1; $l->{text} = $text; $l->{err} = $err; },
+    );
+    $l->{job} //= $job;
+    return;
+}
+
+sub _live_audio {
+    my ($cn, $acct, $id, $body) = @_;
+    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
+    return _json($cn, 400, {error => 'the audio is 16-bit mono PCM: a whole number of samples'}) if length($body) % 2;
+    return _json($cn, 413, {error => 'the stream is longer than 120 seconds'}) if $l->{bytes} + length($body) > $LIVE_MAX_BYTES;
+    return _json($cn, 409, {error => 'the stream is over'}) unless $l->{job} and live_speech::push_audio($l->{job}, $body);
+    $l->{bytes} += length $body;
+    return _json($cn, 202, {queued => length $body});
+}
+
+sub _live_end {
+    my ($cn, $acct, $id) = @_;
+    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
+    live_speech::end_audio($l->{job}) if $l->{job};
+    return _json($cn, 202, {ok => \1});
+}
+
+sub _live_get {
+    my ($cn, $acct, $id) = @_;
+    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
+    return _json($cn, 200, {
+        text  => $l->{done} ? ($l->{text} // '') : live_speech::text_of($l->{words}),
+        done  => $l->{done} ? \1 : \0,
+        error => $l->{err},
+    });
+}
+
+sub _live_delete {
+    my ($cn, $acct, $id) = @_;
+    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
+    live_speech::cancel($l->{job}) if $l->{job};
+    delete $LIVE{$id};
+    return _json($cn, 200, {ok => \1});
+}
+
 sub _cookie {
     my ($h, $name) = @_;
     return undef unless defined $h;
@@ -1922,6 +2017,16 @@ sub _dispatch {
         return _json($cn, 403, {error => "there is no project '$rel' of yours"}) unless _owns($acct, $rel);
         return _json($cn, 400, {error => ($last_error || 'the project cannot be used')}) unless _project($rel);
         return _json($cn, 200, {session => _shown_active($acct)});
+    }
+    # the live mic (see _live_open)
+    if($p eq '/voice/live' and $m eq 'POST'){ return _live_open($cn, $acct) }
+    if($p =~ m{\A/voice/live/(l\d+_[0-9a-f]+)(/audio|/end)?\z}){
+        my ($id, $what) = ($1, $2 // '');
+        return _live_audio($cn, $acct, $id, $body) if $what eq '/audio' and $m eq 'POST';
+        return _live_end($cn, $acct, $id) if $what eq '/end' and $m eq 'POST';
+        return _live_get($cn, $acct, $id) if $what eq '' and $m eq 'GET';
+        return _live_delete($cn, $acct, $id) if $what eq '' and $m eq 'DELETE';
+        return _json($cn, 405, {error => 'not for this method'});
     }
     if($p eq '/voice' and $m eq 'POST'){
         my $type = $h->{'content-type'} // '';

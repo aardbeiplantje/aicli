@@ -18,7 +18,7 @@ my $pid;
 # start(log => FILE, events => [...], no_streams => 0|1). Returns the AI_ASR_URL the speech server answers to (its transcriptions route).
 sub start {
     my (%o) = @_;
-    my $srv = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => 0, ReuseAddr => 1)
+    my $srv = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => $o{port} // 0, ReuseAddr => 1)
         or die "cannot listen: $!\n";
     my $port = $srv->sockport();
     $pid = fork() // die "fork: $!\n";
@@ -84,10 +84,47 @@ sub _wait_final {
     return 0;
 }
 
+sub _lines {
+    my ($file) = @_;
+    return () unless defined $file;
+    open(my $fh, '<', $file) or return ();
+    my @lines = <$fh>;
+    close($fh);
+    chomp @lines;
+    return @lines;
+}
+
+# live (the option): a word event for each piece of this stream the log has, as the piece comes in (the words are w1, w2, ...),
+# and the done event with the words when the final piece is in. The log is read as it grows; the stream ends when it is closed
+# (its "closed" line), or after two minutes.
+sub _live_events {
+    my ($c, $log, $id) = @_;
+    return unless defined $log;
+    my ($seen, @words) = (0);
+    for (1 .. 6000) {
+        my @pushes = grep {m/^push .* stream=\Q$id\E$/} _lines($log);
+        while($seen < @pushes){
+            my $n = ++$seen;
+            my $word = {word => $n, text => "w$n", status => 'final', start_ms => ($n - 1) * 80, end_ms => $n * 80,
+                        replaces => undef, after => $n > 1 ? $n - 1 : undef};
+            push @words, $word;
+            print {$c} _block('transcript.word', $word);
+            if($pushes[$n - 1] =~ m/final=1/){
+                print {$c} _block('transcript.done', {text => join(' ', map {$_->{text}} @words)});
+                return;
+            }
+        }
+        return if grep {$_ eq "closed $id"} _lines($log);
+        Time::HiRes::sleep(0.02);
+    }
+    return;
+}
+
 sub serve {
     my ($c, $o) = @_;
     $c->autoflush(1);
     my ($request, %h) = (scalar <$c>);
+    return unless defined $request;  # a client that went away before its request
     while(defined(my $l = <$c>)){
         $l =~ s/\r?\n\z//;
         last unless length($l);
@@ -103,14 +140,19 @@ sub serve {
     if($method eq 'POST' and $path eq '/v1/audio/streams'){
         return _reply($c, 404, '{"error":{"message":"no such endpoint: /v1/audio/streams"}}') if $o->{no_streams};
         _log($log, 'open') if $log;
-        return _reply($c, 201, qq({"id":"$id","object":"audio.stream","lookahead":1,"revise":32}));
+        my $new = sprintf('str_%012x', int rand 2**40);  # each stream has its own id: the log is shared by the streams of a server
+        return _reply($c, 201, qq({"id":"$new","object":"audio.stream","lookahead":1,"revise":32}));
     }
     if($method eq 'POST' and $path =~ m{\A/v1/audio/streams/(str_\w+)/audio(\?final=1)?\z}){
         my $final = defined $2 ? 1 : 0;
-        _log($log, "push len=".length($body)." final=$final") if $log;
+        _log($log, "push len=".length($body)." final=$final stream=$1") if $log;
         return _reply($c, 200, qq({"id":"$1","object":"audio.stream.piece","frames":1,"decoded":1,"ended":).($final ? 'true' : 'false').'}');
     }
     if($method eq 'GET' and $path =~ m{\A/v1/audio/streams/(str_\w+)/events\z}){
+        if($o->{live}){
+            print {$c} "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            return _live_events($c, $log, $1);
+        }
         _wait_final($log) if $log;
         print {$c} "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
         my @events = @{ $o->{events} // [] };
@@ -127,7 +169,9 @@ sub serve {
         return;
     }
     if($method eq 'DELETE' and $path =~ m{\A/v1/audio/streams/(str_\w+)\z}){
+        my $closed = $1;
         _log($log, 'deleted') if $log;
+        _log($log, "closed $closed") if $log;
         return _reply($c, 200, qq({"id":"$1","object":"audio.stream","deleted":true}));
     }
     return _reply($c, 404, '{"error":{"message":"no such endpoint '.$path.'"}}');

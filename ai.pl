@@ -340,7 +340,8 @@ environment sets the token. Routes: C</events> (the stream), C<POST /message>,
 C<POST /abort>, C</state>, C<GET /file> (a file of the session's project: a
 picture or a sound inline, a model (C<glb>, C<stl>) with a button for its 3D view, anything else a download), C<POST /voice> (a WAV
 recording, recognized
-by C<AI_ASR_URL> and sent to the chat as soon as it is ready), C<POST /session>
+by C<AI_ASR_URL> and sent to the chat as soon as it is ready), C<POST /voice/live> (the web mic's
+live stream: its audio, then C<.../end>; the words by C<GET>, and C<DELETE> closes it), C<POST /session>
 (switch to another session by its name, or C<{"new": true}> for a new one).
 The session last used in this directory is continued, as with C<-c>, unless
 C<--new> or C<AI_SESSION> says otherwise. The page shows the conversation of
@@ -808,8 +809,9 @@ B<AI_ASR_URL>, rocm-inference with C<--nemotron>) in pieces of 80 ms, one push a
 time, and the footer shows the words as the server makes them: the tentative ones
 grey, a replaced word in its place, until they are final. At the end the text is
 printed, as B</voice> prints what it heard. A file in another format is refused with
-the reason. The microphone is not live yet: its recorder writes the file only when
-it stops.
+the reason. The CLI's microphone (B</voice>) is not live yet: its recorder writes the
+file only when it stops. The web page's mic is live (its words come into the message
+box while it records).
 
 =item B</context> [summary]
 

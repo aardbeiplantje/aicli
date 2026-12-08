@@ -177,4 +177,71 @@ my @events = (
     like($out, qr/2 channel/, '/live: a file in the wrong format says why');
 }
 
+# the stream in parts (the web page's mic): the open callback, the audio pushed as it comes (a full piece goes when more than one is
+# pending, the rest waits), the end with the rest as the final piece
+{
+    unlink $log;
+    my ($opened, $why, $done, $text, $err);
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
+    my $job = live_speech::open_stream(
+        open => sub { ($opened, $why) = (1, $_[1]) },
+        done => sub { ($text, $err) = @_; $done = 1 });
+    loop::run(sub {$opened});
+    is($why, undef, 'open_stream: the stream opens with no reason');
+    live_speech::push_audio($job, "\x01\x00" x 1000);  # 2000 bytes: not more than a piece, nothing goes
+    my $waited = 0;
+    loop::timer(0.3, sub {$waited = 1});
+    loop::run(sub {$waited});
+    is(scalar(grep {m/^push /} log_lines()), 0, 'push_audio: a part of a piece waits for the rest');
+    live_speech::push_audio($job, "\x01\x00" x 1500);  # 5000 bytes: one piece goes, 2440 are held
+    loop::run(sub {scalar(grep {m/^push /} log_lines())});
+    is_deeply([map {m/len=(\d+)/ && $1} grep {m/^push /} log_lines()], [2560], 'push_audio: a full piece goes, the rest is held');
+    live_speech::end_audio($job);
+    loop::run(sub {$done});
+    is($text, 'hello word', 'end_audio: the done text of the stream');
+    my @pushes = grep {m/^push /} log_lines();
+    is_deeply([map {m/len=(\d+)/ && $1} @pushes], [2560, 2440], 'end_audio: the rest goes as the last piece');
+    is_deeply([map {m/final=(\d)/ && $1} @pushes], [0, 1], 'end_audio: only the last piece is final');
+    is(live_speech::push_audio($job, "\x01\x00"), 0, 'push_audio: no audio after the end');
+    FakeStreams::stop();
+}
+
+# an end with no audio closes the stream at once, with no text
+{
+    unlink $log;
+    my ($opened, $done, $text, $err);
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
+    my $job = live_speech::open_stream(open => sub {$opened = 1}, done => sub { ($text, $err) = @_; $done = 1 });
+    loop::run(sub {$opened});
+    live_speech::end_audio($job);
+    ok($done, 'end_audio with no audio: done at once');
+    is($text, '', 'end_audio with no audio: no text');
+    is($err, undef, 'end_audio with no audio: no reason');
+    my $t0 = time;
+    loop::run(sub {(grep {$_ eq 'deleted'} log_lines()) or time - $t0 > 5});
+    ok((grep {$_ eq 'deleted'} log_lines()), 'end_audio with no audio: the stream is closed on the server');
+    FakeStreams::stop();
+}
+
+# a stream that does not open: the open callback gets the reason and the HTTP status (404: no live streams), done gets it too
+{
+    unlink $log;
+    my ($opened, $why, $code, $done, $err);
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, no_streams => 1);
+    my $job = live_speech::open_stream(
+        open => sub { ($opened, $why, $code) = (1, $_[1], $_[2]) },
+        done => sub { ($done, $err) = (1, $_[1]) });
+    loop::run(sub {$opened});
+    like($why, qr/no live streams/, 'open_stream refused: the open callback says the server has no live streams');
+    is($code, 404, 'open_stream refused: the HTTP status is given');
+    ok($done && $err eq $why, 'open_stream refused: done gets the same reason');
+    FakeStreams::stop();
+    {
+        local $::ORIG_ENV{AI_ASR_URL} = undef;
+        my $w;
+        live_speech::open_stream(open => sub { $w = $_[1] });
+        like($w, qr/no speech server is set/, 'open_stream with no AI_ASR_URL: the open callback says so at once');
+    }
+}
+
 done_testing();

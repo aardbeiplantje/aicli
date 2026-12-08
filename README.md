@@ -214,7 +214,7 @@ output streams over server-sent events, the input comes in by POST. The default
 port is 8080, on `127.0.0.1`. The address is printed with a token; open that
 address once and the browser keeps the token in a cookie (`aicli_token`,
 HttpOnly, SameSite=Lax: Strict is not sent after a link from another app, such as the QR code scan on a phone). The API of the page is `GET /events` (the stream),
-`POST /message`, `POST /voice` (a WAV recording), `POST /abort`, `GET /state`,
+`POST /message`, `POST /voice` (a WAV recording), `POST /voice/live` (the web mic's live stream: its audio, `/end`, the words by `GET`, `DELETE`), `POST /abort`, `GET /state`,
 `POST /session` (`{"name": ...}` to switch, `{"new": true}` for a new session;
 the session select in the menu lists the sessions of every directory, newest
 first). It continues the last session used in this directory, as `-c` does,
@@ -245,9 +245,12 @@ and retries, the thinking of the model (a spinner with the count of characters
 while it thinks; a click shows the text), and the stats line. Enter sends,
 Shift+Enter starts a new line, Stop ends the turn. Two looks (`simple`, like
 the terminal, and `cards`) and a theme (system, light, dark, amber, matrix, solarized, paper, neon, msx) are chosen in the
-header and remembered in the browser. The mic records in the browser (a bright red disc while it does) and sends
-the recording to `AI_ASR_URL`; without a recognizer, or when it is not
-reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
+header and remembered in the browser. The mic records in the browser (a bright red disc while it does). With a speech
+server that has live streams (rocm-inference `--nemotron`), the words come into
+the message box while you speak: the box is read-only while the mic is on, a
+click on the mic stops it, the last words come, and Enter sends. Without live
+streams the recording goes to `AI_ASR_URL` when the mic stops. Without a
+recognizer, or when it is not reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
 the chat as it does without the interface.
 
@@ -759,7 +762,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_CONTEXT_SUMMARY` | 0: drop old messages instead of summarizing them | 1 |
 | `AI_SUMMARY_CHUNKS` | most pieces the older part is summarized in, one request each | 8 |
 | `AI_RECORDER` | recorder program for `/voice` (pw-record, PipeWire) | pw-record |
-| `AI_ASR_URL` | OpenAI compatible transcription endpoint for `/voice` (FastFlowLM: `http://localhost:52625/v1/audio/transcriptions`) | none: no voice |
+| `AI_ASR_URL` | OpenAI compatible transcription endpoint for `/voice` and the web page's mic (FastFlowLM: `http://localhost:52625/v1/audio/transcriptions`) | none: no voice |
 | `AI_ASR_MODEL` | model name sent to the transcription endpoint (on the page, the speech model chosen in the settings wins over it) | whisper-v3:turbo |
 | `AI_ASR_LANGUAGE` | language of the speech sent to the transcription endpoint, a code such as `en` or `nl`; `auto` (or empty) sends none and the recognizer detects it (on the page, the language chosen in the settings wins over it) | en |
 | `AI_ASR_PROMPT` | words for the recognizer to spell as given, e.g. `Code me, Perl` (sent with every recognition) | none |
