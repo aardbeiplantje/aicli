@@ -28,7 +28,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 {
     no warnings 'once';
     require Getopt::Long;
-    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags);
+    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags, $tools_file);
     my $ok = Getopt::Long::GetOptions(
         'help|h|?'    => \$help,
         'man'         => \$man,
@@ -47,6 +47,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         'work=s'     => \$work,
         'token=s'    => \$token,
         'pin=s'      => \$pin,
+        'tools=s'    => \$tools_file,
         'enroll=s'   => \$enroll,
         'tags=s'     => \$tags,
     );
@@ -102,10 +103,21 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         die "--agent is a mode of its own: not with --ui, -p, -c or --new\n"
             if defined $ui or defined $::PROMPT or $continue or $new;
         die "--agent needs --programs LIST (what it may run)\n" unless length($programs // '');
+        # the typed tools (remote_tools.pm): a JSON list in a file, read here
+        my $tools = [];
+        if (defined $tools_file) {
+            open(my $tfh, '<', $tools_file) or die "--tools: cannot read $tools_file: $!\n";
+            my $text = do { local $/; <$tfh> };
+            close($tfh);
+            require JSON::XS;
+            $tools = eval { JSON::XS->new->utf8->decode($text) };
+            die "--tools: $tools_file is a JSON list of tools ($@)\n" unless ref($tools) eq 'ARRAY';
+        }
         $::AGENT = {url => $broker, name => $agent_name, programs => [split /,/, $programs], work => $work,
-            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin};
-    } elsif(defined $broker or defined $agent_name or defined $programs or defined $work or defined $token or defined $pin) {
-        die "--broker, --name, --programs, --work, --token and --pin are for --agent or --enroll\n"
+            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools};
+    } elsif(defined $broker or defined $agent_name or defined $programs or defined $work or defined $token or defined $pin
+            or defined $tools_file) {
+        die "--broker, --name, --programs, --work, --token, --pin and --tools are for --agent or --enroll\n"
             unless $enroll;
     }
     die "--new and -c do not go together\n" if $new and $continue;
@@ -227,7 +239,7 @@ if($::AGENT){
     die "--agent needs its token (an enrollment, --token or AI_AGENT_TOKEN)\n" unless length($token // '');
     my $agent = remote_agent->new(url => $url, name => $name,
         programs => $::AGENT->{programs}, work => $::AGENT->{work} // "$BASE_DIR/work", token => $token,
-        pin => $::AGENT->{pin});
+        pin => $::AGENT->{pin}, tools => $::AGENT->{tools});
     local $SIG{INT}  = sub { $::LOOP = 0 };
     local $SIG{TERM} = sub { $::LOOP = 0 };
     $::LOOP = 1;
@@ -396,7 +408,9 @@ it by) and C<--programs> (a comma list: the only programs it runs, whatever the
 broker sends). C<--token> (or C<AI_AGENT_TOKEN>) is the agent's credential, from
 its enrollment; it is sent with every request, over HTTPS. C<--pin> (optional) is
 C<sha256//BASE64> of the broker's public key: the request fails for another key, on top
-of the normal check of the certificate. No model and no key: only the broker is talked to.
+of the normal check of the certificate. C<--tools FILE> (optional) is a JSON list of typed tools the
+chat of the agent's account may call: a program of C<--programs> with fixed arguments and typed
+parameters (see README.md, "Typed tools"). No model and no key: only the broker is talked to.
 
 =back
 

@@ -293,8 +293,12 @@ sub queued { return scalar @queue }
 # The master asks the broker over its socket, in a child of the loop (the request waits for
 # the broker's answer: the loop must not). The answer comes to a callback.
 
+# is there a broker to ask (the socket, or the tests' stand-in)
+sub broker_configured { return ($BROKER_ASK or length($BROKER_SOCKET // '')) ? 1 : 0 }
+
+# $wait: the seconds the answer may take (a call of a tool may queue for an agent, then run)
 sub _broker_ask {
-    my ($req, $cb) = @_;
+    my ($req, $cb, %o) = @_;
     return $BROKER_ASK->($req, $cb) if $BROKER_ASK; # tests
     my $socket = $BROKER_SOCKET;
     return $cb->({ok => JSON::XS::false(), error => "no broker: the web interface was started without one (aicli.sh --broker)"})
@@ -316,7 +320,7 @@ sub _broker_ask {
             $why =~ s/\s+\z//;
             print $::JSON->encode({ok => JSON::XS::false(), error => $why});
         }
-    }, timeout => 120, on_done => sub {
+    }, timeout => $o{wait} // 120, on_done => sub {
         my ($out) = @_;
         my $r = eval {$::JSON->decode($out // '')};
         $r = {ok => JSON::XS::false(), error => "the broker answered nothing usable"} unless ref($r) eq 'HASH';

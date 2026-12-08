@@ -10,6 +10,9 @@
 #   {"op":"enroll_token","user":"<account>"}        a user's enrollment token (shown once)
 #   {"op":"agents","user":"<account>"}              the user's agents
 #   {"op":"agent_revoke","user":"<account>","name":"pi"}
+#   {"op":"call","project":"acme/alpha","agent":"strix","tool":"runner_list","arguments":{},"session":"s1"}
+#                                                   a typed tool of one agent (remote_tools.pm)
+#   {"op":"remote_tools","user":"<account>"}        the account's agents, connected or not, and their tools
 # The agents call in on the listener (AI_BROKER_AGENT_LISTEN, behind nginx's /agents/ route):
 # GET /agents/poll, POST /agents/result/<id>, POST /agents/enroll (remote_hub.pm).
 #
@@ -31,6 +34,7 @@ use MIME::Base64 ();
 use FindBin ();
 use lib $FindBin::Bin;
 use remote_hub ();
+use remote_tools ();
 
 package broker;
 
@@ -92,7 +96,14 @@ sub _dispatch {
             unless defined $req->{name} and !ref($req->{name});
         return $self->{hub}->revoke($user, $req->{name});
     }
-    return {ok => JSON::XS::false(), error => "unknown request '$op' (exec, enroll_token, agents or agent_revoke)"};
+    return $self->_call($req, $send) if $op eq 'call';
+    if ($op eq 'remote_tools') {
+        my $user = $req->{user};
+        return {ok => JSON::XS::false(), error => "a user (an account name) is wanted"}
+            unless defined $user and !ref($user) and $user =~ m/\A$ACCOUNT_RE\z/;
+        return {ok => JSON::XS::true(), agents => $self->{hub}->tools_of($user)};
+    }
+    return {ok => JSON::XS::false(), error => "unknown request '$op' (exec, call, remote_tools, enroll_token, agents or agent_revoke)"};
 }
 
 # a project's name: account/project, both parts of the shape the page uses (the directories
@@ -108,6 +119,42 @@ sub project_name {
 sub account_of { my ($name) = @_; return undef unless defined $name; my ($a) = $name =~ m{\A([^/]+)/}; return $a }
 
 our $AGENT_EXEC_TIMEOUT = 120;   # the most a job may take, the agent's own limit comes on top
+
+# a call of a typed tool of one agent of the project's account: the arguments are checked against the
+# agent's tools here (remote_tools.pm, the same check as the agent's), then the job goes to that agent
+# and its answer comes back. The session that asked is in the log.
+sub _call {
+    my ($self, $req, $send) = @_;
+    my $name = $self->project_name($req->{project})
+        or return {ok => JSON::XS::false(), error => "no such project (account/project)"};
+    my $account = account_of($name);
+    my ($agent, $tool) = ($req->{agent}, $req->{tool});
+    return {ok => JSON::XS::false(), error => "a name of an agent is wanted"}
+        unless defined $agent and !ref($agent) and $agent =~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/;
+    return {ok => JSON::XS::false(), error => "a name of a tool is wanted"}
+        unless defined $tool and !ref($tool) and $tool =~ m/\A[a-z][a-z0-9_]{0,31}\z/;
+    my $args = $req->{arguments} // {};
+    return {ok => JSON::XS::false(), error => "the arguments are a JSON object"} unless ref($args) eq 'HASH';
+    my ($spec, $why) = $self->{hub}->tool_of($account, $agent, $tool);
+    return {ok => JSON::XS::false(), error => $why} unless $spec;
+    my $err = remote_tools::check_args($spec, $args);
+    return {ok => JSON::XS::false(), error => ($err =~ s/\n//r)} if defined $err;
+    my $timeout = $req->{timeout} // 60;
+    return {ok => JSON::XS::false(), error => "a timeout (seconds) is wanted, at most $AGENT_EXEC_TIMEOUT"}
+        unless defined $timeout and !ref($timeout) and $timeout =~ m/\A\d+\z/ and $timeout >= 1 and $timeout <= $AGENT_EXEC_TIMEOUT;
+    return {ok => JSON::XS::false(), error => "the call needs a connection to answer on"} unless $send;
+    my $session = $req->{session} // '-';
+    $session = '-' unless !ref($session) and $session =~ m/\A[A-Za-z0-9_.-]{1,64}\z/;
+    $self->{hub}->submit(project => $name, account => $account, agent => $agent, tool => $tool, arguments => $args,
+        timeout => $timeout + 0, done => sub {
+            my ($r) = @_;
+            _log("call project=$name agent=$agent tool=$tool session=$session -> "
+                .($r->{ok} ? "exit $r->{exit}" : "refused: $r->{error}"));
+            $r->{output} = MIME::Base64::encode_base64($r->{output} // '', '') if $r->{ok};
+            $send->($r);
+        });
+    return undef; # answered through $send
+}
 our $ARGV_MAX = 256 * 1024;      # the bytes of a command
 
 # a job for an agent: the project, the tags the agent must have, the program and its arguments

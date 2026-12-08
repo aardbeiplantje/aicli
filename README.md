@@ -330,6 +330,8 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
 | `voices` | the voices of the speech service, the names `speech` takes, each with the words of its recording; an optional name filter. Only offered where `AI_SPEECH_URL` is set | the speech service over HTTP, no process |
 | `create_voice` | a new voice for `speech` from a recording in the workspace (WAV, 0.5 to 60 seconds) and the words said in it, under a new name. Only offered where `AI_SPEECH_URL` is set | the speech service over HTTP, no process |
 | `transcribe` | the text of the speech in a sound file of the workspace (WAV), with the language (a code, `en` by default) and `translate` for English; the recognizer of `/voice` (`AI_ASR_URL`). Only offered where `AI_ASR_URL` is set | the recognizer over HTTP, no process |
+| `remote_list` | the remote agents of the project's account (the devices that call in to the broker): connected or not, and the tools each one offers, with their arguments. Only in the web interface, for a project of an account, with a broker | the broker over its socket, no process |
+| `remote_call` | one tool of a remote agent, with the agent, the tool and its arguments (a JSON object); the tool runs on that machine (see "Typed tools" under Remote agents). Only in the web interface, for a project of an account, with a broker | the broker over its socket, the agent's own process |
 | `generate_3d` | a 3D model from a picture of one object in the workspace with the 3D service (`AI_3D_URL`, TRELLIS.2): a textured binary glTF (`glb`, the default), the mesh alone as a `.glb` (`mesh`, faster) or an STL of the mesh for a 3D printer (`stl`: z up, its largest side `size_mm` millimetres, 100 by default; a closed solid, or hollow with `hollow_mm` walls and a drain hole `drain_mm` wide, 3 by default, 0 for none); the object cut out by the picture's transparency or its background removed (`background`: `auto`, `remove`, `keep`); the resolution (512 or 1024), the seed, the faces and the texture size. The model goes to the output name (default the picture's name with `.glb` or `.stl`; a name already taken gets the next free one). It takes minutes: the call answers at once with the job's id, and the chat goes on; the model is written to the output name when the job is done (its state is asked every `AI_3D_POLL` seconds on the event loop, and `job` shows its stage and step). A state that gets no answer (a timeout, or a 502 to 504) is asked again: only `AI_3D_TIMEOUT` ends a watch like that. A stop during the start cancels the job; a stop of the turn after it does not stop the job, and the end of the chat cancels a running one in the service. A start that gets no answer (a timeout, or a 502 to 504 of the web server in front of the service) is an error that says the job may be running there, with no job id here to watch or cancel it by: it is not called a refusal. A job over `AI_3D_TIMEOUT` says whether the service cancelled it. Only offered where `AI_3D_URL` is set | the 3D service over HTTP, timers of the event loop, no process |
 | `job` | the jobs of this chat: the list, one job's state and result, or its cancel; a slow tool's call answers its job's id at once and the result comes into the chat when it is done | in-process, no process |
 | `agent` | give a task to a sub-agent | a second conversation in the event loop |
@@ -578,6 +580,12 @@ one JSON line per request:
 - `exec`: a job for an agent: `project` (`account/project`), `tags` (the agent must have all
   of them), `argv` (a program and its arguments, no shell) and `timeout` (seconds, at most 120).
   The answer comes when the agent has run it: `exit` and `output` (base64).
+- `call`: a typed tool of one named agent of the project's account (`agent`, `tool`, `arguments`:
+  a JSON object, `session` for the log). The broker checks the arguments against the agent's tools
+  and sends the job to that agent; the answer is the tool's `exit` and `output` (base64). See
+  "Typed tools" below.
+- `remote_tools`: the account's agents, connected or not, with their tools (what the chat's
+  `remote_list` shows).
 - `enroll_token`, `agents` and `agent_revoke`: a user's enrollment token, the user's agents, a
   revocation. The web interface's agents page uses them through `aicli.sh --broker`.
 
@@ -608,6 +616,7 @@ ai.pl --agent --broker https://PUBLIC_DOMAIN/ --name strix --programs arduino-cl
   `Authorization: Bearer`. The broker keeps only its SHA-256 (`token_sha256`).
 - `--pin sha256//BASE64` (optional): the broker's public key must be this one, on top of the
   normal check of the certificate. A renewal with a new key then needs a new pin.
+- `--tools FILE` (optional): the typed tools this agent offers to the chat (see "Typed tools").
 
 The broker side is in `broker.json` (`token_sha256` is `sha256sum` of the token):
 
@@ -642,8 +651,43 @@ The broker's state file (`AI_BROKER_STATE`, in its own volume) keeps the enrollm
 nginx sends `/agents/` to the broker without a login: the agent's token is its login, and the
 connection is TLS with the public certificate (`--pin` is optional, on top of that).
 
-Not built yet: the checks of a job against its project's owner, and the checkout of the project on
-the agent.
+Not built yet: the checks of a job against its project's owner, the checkout of the project on
+the agent, mutating typed tools (with a confirmation on the page), and the device's own workspace for a
+project (PLAN.md, "remote agents").
+
+### Typed tools
+
+An agent can offer tools to the chat of its account: a tool is one of the agent's programs with
+fixed arguments and typed parameters, never a shell. The file (a JSON list, `--tools FILE`):
+
+```json
+[
+  {"name": "runner_verify", "description": "check the runners of this machine",
+   "program": "gitlab-runner", "args": ["verify"], "timeout": 60,
+   "params": [
+     {"name": "runner", "type": "string", "flag": "--name", "pattern": "[a-z0-9-]{1,40}",
+      "description": "one runner's name; empty for all"},
+     {"name": "limit", "type": "integer", "flag": "--limit", "min": 1, "max": 50},
+     {"name": "quiet", "type": "boolean", "flag": "--quiet"}
+   ]}
+]
+```
+
+- `program` must be one of the agent's `--programs`; the agent refuses a tool that is not.
+- A parameter with a `flag` is passed as `flag value` (a boolean as its flag when true); one
+  without is positional, in the order of the list. A string is checked by its `pattern` (the
+  default is a plain word) or its `enum`; an integer by `min` and `max`.
+- A value never starts with `-`. The argv is built on the agent from the file, never from the chat.
+- Mutating tools are not built yet: a `"mutates": true` makes the agent refuse to start.
+
+The agent sends the tools' public form to the broker when it starts (name, description, parameters;
+no program, no flags). The broker keeps them in the state file, and checks each call against them;
+the agent checks it again. A call runs as one job for the agent it names.
+
+In the web interface the chat has two tools, for a project of an account with a broker:
+`remote_list` (the account's agents, connected or not, and their tools) and `remote_call` (the agent,
+the tool, the arguments as a JSON object). The session picks the agent on each call. The output of a
+call is the result (cut at 64 KB); an exit code other than 0 is an error with the output.
 
 ## The public address (nginx, TLS)
 

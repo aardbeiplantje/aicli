@@ -17,6 +17,13 @@ package remote_hub;
 #                                 job came in POLL_WAIT seconds (then it asks again), 409 when the
 #                                 agent has a job already.
 #   POST /agents/result/<id>      the answer to a job: {"exit": N, "output": "<base64>"}.
+#   POST /agents/tools            the agent's typed tools (remote_tools.pm, the public form):
+#                                 {"tools": [{"name", "description", "params"}, ...]}; kept with the
+#                                 agent (in the state file), checked by each call
+#
+# A call of a typed tool (remote_tools.pm) is a job for one named agent of the account: the broker
+# checks the arguments against the agent's tools, the agent checks them again and builds the argv.
+# The chat's calls come through broker.pl's "call" and "remote_tools" operations.
 # Every request carries the agent's token: "Authorization: Bearer <token>". The broker keeps
 # only the SHA-256 of each agent's token (agents in broker.json, "token_sha256"); a request
 # without the token of a configured agent is 403. The token is the agent's whole credential.
@@ -29,6 +36,7 @@ use strict; use warnings;
 use JSON::XS ();
 use MIME::Base64 ();
 use Digest::SHA ();
+use remote_tools ();
 
 my $JSON = JSON::XS->new->canonical(1)->utf8;
 
@@ -56,7 +64,7 @@ sub new {
             die "remote agents: $file has a bad agent '$name'\n"
                 unless ref($a) eq 'HASH' and ref($a->{tags}) eq 'ARRAY' and defined $a->{token_sha256};
             $agents{$name} = {tags => [@{$a->{tags}}], token_sha256 => $a->{token_sha256},
-                user => $a->{user}, enrolled => $a->{enrolled} // 0};
+                user => $a->{user}, enrolled => $a->{enrolled} // 0, tools => [@{$a->{tools} // []}]};
             $by_token{$a->{token_sha256}}++;
         }
     }
@@ -77,7 +85,7 @@ sub new {
         my $user = $a->{user};
         die "remote agents: agent '$name' has an account of a bad name\n"
             if defined $user and $user !~ m/\A[A-Za-z0-9][A-Za-z0-9_]{0,95}\z/;
-        $agents{$name} = {tags => [@tags], token_sha256 => $a->{token_sha256}, user => $user, enrolled => 0};
+        $agents{$name} = {tags => [@tags], token_sha256 => $a->{token_sha256}, user => $user, enrolled => 0, tools => []};
     }
     return bless {
         file    => $file,
@@ -190,6 +198,7 @@ sub _eligible {
     my ($self, $name, $job) = @_;
     my $a = $self->{agents}{$name} or return 0;
     return 0 unless defined $a->{user} and defined $job->{account} and $a->{user} eq $job->{account};
+    return 0 if defined $job->{want} and $job->{want} ne $name;
     return _has_tags($a->{tags}, $job->{tags});
 }
 
@@ -229,6 +238,16 @@ sub http {
         $self->_match($now);
         return;
     }
+    if ($method eq 'POST' and $path eq '/agents/tools') {
+        my $r = eval {$JSON->decode($req->{body} // '')};
+        return $send->(400, _err('the tools are {"tools": [{"name", "description", "params"}, ...]}'))
+            unless ref($r) eq 'HASH' and ref($r->{tools}) eq 'ARRAY';
+        my $tools = eval { remote_tools::check_public($r->{tools}) };
+        return $send->(400, _err(($@ || 'the tools are refused') =~ s/\n//r)) unless $tools;
+        $self->{agents}{$name}{tools} = $tools;
+        $self->_save;
+        return $send->(200, $JSON->encode({ok => JSON::XS::true(), tools => scalar @$tools}));
+    }
     if ($method eq 'POST' and $path =~ m{\A/agents/result/([0-9a-f]{24})\z}) {
         my $id = $1;
         my $job = $self->{jobs}{$id};
@@ -254,19 +273,27 @@ sub submit {
     my $need = $j{tags} // [];
     my $done = $j{done};
     my $account = $j{account} // '';
-    my $probe = {account => $account, tags => $need};
+    my $want = $j{agent};   # a call of a typed tool names its agent
+    my $probe = {account => $account, tags => $need, want => $want};
     my @able = grep {$self->_eligible($_, $probe)} sort keys %{$self->{agents}};
     if (!@able) {
-        $done->({ok => JSON::XS::false(), error => "no agent of $account with the tags (@$need) is configured"});
+        my $error = defined $want
+            ? "no agent named $want of $account is enrolled"
+            : "no agent of $account with the tags (@$need) is configured";
+        $done->({ok => JSON::XS::false(), error => $error});
         return;
     }
     my @online = grep {$self->_online($_, $now)} @able;
     if (!@online) {
-        $done->({ok => JSON::XS::false(), error => "no agent of $account with the tags (@$need) is connected"});
+        my $error = defined $want
+            ? "the agent $want is not connected"
+            : "no agent of $account with the tags (@$need) is connected";
+        $done->({ok => JSON::XS::false(), error => $error});
         return;
     }
     my $id = join('', map {sprintf('%02x', int(rand(256)))} 1 .. 12);
     my $job = {id => $id, project => $j{project}, account => $account, tags => [@$need], argv => $j{argv},
+        tool => $j{tool}, arguments => $j{arguments}, want => $want,
         timeout => $j{timeout} // 120, state => 'queued', submitted => $now, done => $done};
     $self->{jobs}{$id} = $job;
     push @{$self->{queue}}, $id;
@@ -302,10 +329,35 @@ sub _assign {
     $job->{agent} = $p->{name};
     $job->{deadline} = $now + $job->{timeout} + $GRACE;
     $self->{busy}{$p->{name}} = $job->{id};
+    my %what = defined $job->{tool} ? (tool => $job->{tool}, arguments => $job->{arguments})
+        : (argv => $job->{argv});
     $p->{send}->(200, $JSON->encode({id => $job->{id}, project => $job->{project},
-        argv => $job->{argv}, timeout => $job->{timeout}}));
+        timeout => $job->{timeout}, %what}));
     return;
 }
+
+# the typed tools of an account's agents, for the chat: name, connected or not, its tools
+sub tools_of {
+    my ($self, $account, $now) = @_;
+    $now //= time;
+    return [map {{name => $_, online => ($self->_online($_, $now) ? JSON::XS::true() : JSON::XS::false()),
+        tools => [@{$self->{agents}{$_}{tools} // []}]}}
+        grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq $account}
+        sort keys %{$self->{agents}}];
+}
+
+# the public form of one of an account's agent's tools, or the reason there is none
+sub tool_of {
+    my ($self, $account, $agent, $tool) = @_;
+    my $a = $self->{agents}{$agent};
+    return (undef, "no agent named $agent of $account is enrolled")
+        unless $a and defined $a->{user} and $a->{user} eq $account;
+    my ($spec) = grep {$_->{name} eq $tool} @{$a->{tools} // []};
+    return (undef, "the agent $agent has no tool $tool (its tools: "
+        .(join(', ', map {$_->{name}} @{$a->{tools} // []}) || 'none').")") unless $spec;
+    return ($spec, undef);
+}
+
 
 sub _finish {
     my ($self, $job, $res) = @_;

@@ -6288,6 +6288,25 @@ EOb
         properties  => {},
         required => [],
     },
+    remote_list => {
+        description => "the devices of this account that call in (remote agents): which are connected, and the tools each one offers. A remote_call runs one of these tools on its machine. Ask it before a remote_call: the agents and their tools come and go",
+        syntax => "///REMOTE_LIST_9c41\nREMOTE_LIST_9c41",
+        properties  => {},
+        required => [],
+        # only in the web interface, for a project of an account, with a broker to ask
+        available => sub {_remote_available() ? 1 : 0},
+    },
+    remote_call => {
+        description => "run a tool of a remote agent (a device of this account that calls in, see remote_list): the tool runs on that machine with the arguments given, and its output is the result. The arguments are a JSON object with the names and types that remote_list gives, for example {\"name\": \"x\"}; empty for none. The agent checks the arguments again, so a refused one says what is wrong with it",
+        syntax => "///REMOTE_CALL_b72e+EO_5d0b+EO_e8a7+EO_3f19\n{{agent}}\nEO_5d0b[LENGTH({{agent}})]\n{{tool}}\nEO_e8a7[LENGTH({{tool}})]\n{{arguments}}\nEO_3f19[LENGTH({{arguments}})]\nREMOTE_CALL_b72e",
+        properties  => {
+            "agent"     => {type => "string", description => "the agent's name, as remote_list shows it"},
+            "tool"      => {type => "string", description => "the tool's name, as remote_list shows it"},
+            "arguments" => {type => "string", description => "a JSON object of the tool's arguments, for example {\"name\": \"x\"}; empty for none"},
+        },
+        required => ["agent", "tool"],
+        available => sub {_remote_available() ? 1 : 0},
+    },
     };
 
     # derive from the syntax: the tag (BASH_7c48, also the name of the sub that
@@ -8128,6 +8147,94 @@ sub datetime_4b8e {
 # the location the user set in the page's settings, for the account of the project: the place, the time zone and
 # the units, as they are now. The tool reads them on each call, so a session made before a change has them too
 # (its prompt keeps what it was made with). Nothing is looked up here: it tells what the user set.
+# --- remote agents' typed tools (remote_tools.pm, remote_hub.pm, through the broker) ---
+# They are offered in the web interface only, for a project of an account, with a broker to ask.
+# The broker's answer comes through ui::_broker_ask (its socket, or the tests' stand-in).
+
+our $REMOTE_OUT = 64 * 1024; # the output of a remote call the chat takes
+
+sub _remote_available {
+    return 0 unless $::UI and defined _workspace_project();
+    return ui::broker_configured() ? 1 : 0;
+}
+
+# account/project of the workspace, undef when it is not in an account's directory
+sub _workspace_project {
+    return undef unless defined $ai::ROOT and defined $ai::WORKSPACE
+        and $ai::WORKSPACE =~ m{\A\Q$ai::ROOT\E/([^/]+/[^/]+)(?:/|\z)};
+    return $1;
+}
+
+# a request to the broker as a tool's request: waited for in the loop (the main agent), or a job of
+# the event loop for a sub-agent (like _http); $finish gets the broker's answer
+sub _remote_tool {
+    my ($req, $finish, %o) = @_;
+    my $start = sub {
+        my ($done) = @_;
+        ui::_broker_ask($req, sub {$done->($_[0])}, wait => $o{wait});
+    };
+    return bless({start => $start, finish => $finish}, 'tools::job') if $ASYNC;
+    my ($over, $r);
+    $start->(sub {($r, $over) = ($_[0], 1)});
+    loop::run(sub {$over});
+    return &{$finish}($r);
+}
+
+# the agents of an account and their tools, as remote_list says them
+sub _remote_list_text {
+    my ($agents) = @_;
+    return "no agent of this account is enrolled (an agent is started on a machine with ai.pl --agent --tools FILE)\n"
+        unless @$agents;
+    my @lines;
+    for my $a (@$agents) {
+        push @lines, "agent $a->{name}: ".($a->{online} ? 'connected' : 'not connected');
+        push @lines, "  no tools" unless @{$a->{tools}};
+        for my $t (@{$a->{tools}}) {
+            my @p = map {$_->{name}.' ('.$_->{type}.($_->{required} ? '' : ', optional').')'} @{$t->{params}};
+            push @lines, "  $t->{name}: $t->{description}".(@p ? ' [arguments: '.join(', ', @p).']' : ' [no arguments]');
+        }
+    }
+    return join("\n", @lines)."\n";
+}
+
+# remote_list: the agents of the project's account, connected or not, with their tools
+sub remote_list_9c41 {
+    my $project = _workspace_project() // die "this project is not in an account's directory\n";
+    my ($account) = split m{/}, $project;
+    return _remote_tool({op => 'remote_tools', user => $account}, sub {
+        my ($r) = @_;
+        die "the broker: ".($r->{error} // 'no answer')."\n" unless $r->{ok};
+        return _remote_list_text($r->{agents});
+    });
+}
+
+# remote_call: a tool of one agent, run on its machine; the broker checks the arguments against the
+# agent's tools, and the agent checks them again before it builds the argv
+sub remote_call_b72e {
+    my ($t_args) = @_;
+    my $agent = utils::trim($t_args->[0] // '');
+    my $tool  = utils::trim($t_args->[1] // '');
+    my $text  = utils::trim($t_args->[2] // '');
+    my $project = _workspace_project() // die "this project is not in an account's directory\n";
+    die "an agent is named (remote_list shows them)\n" unless length $agent;
+    die "a tool is named (remote_list shows them)\n" unless length $tool;
+    my $args = {};
+    if (length $text) {
+        $args = eval {$::JSON->decode($text)};
+        die "the arguments are a JSON object, for example {\"name\": \"x\"}\n" unless ref($args) eq 'HASH';
+    }
+    return _remote_tool({op => 'call', project => $project, agent => $agent, tool => $tool, arguments => $args,
+        session => $ai::AI_SESSION, timeout => 60}, sub {
+        my ($r) = @_;
+        die "the broker: ".($r->{error} // 'no answer')."\n" unless $r->{ok};
+        my $out = ai::to_text(MIME::Base64::decode_base64($r->{output} // ''));
+        die "exit code: $r->{exit}, output: $out" if $r->{exit};
+        $out = substr($out, 0, $REMOTE_OUT)."\n[... cut here, there is more than $REMOTE_OUT bytes ...]\n"
+            if length($out) > $REMOTE_OUT;
+        return $out;
+    }, wait => 300);
+}
+
 sub location_c7e1 {
     my $s = ai::locale_settings(ai::locale_account());
     my $city  = $s->{city} // '';

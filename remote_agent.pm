@@ -18,6 +18,7 @@ use MIME::Base64 ();
 use File::Path ();
 use POSIX ();
 use utils ();
+use remote_tools ();
 
 my $JSON = JSON::XS->new->canonical(1)->utf8;
 
@@ -34,6 +35,9 @@ sub new {
     my @programs = @{$a{programs} // []};
     die "remote agent: the programs it may run are a list (--programs bash,perl)\n" unless @programs;
     my $work = $a{work} // die "remote agent: a working directory is needed (--work DIR)\n";
+    my %programs = map {($_ => 1)} @programs;
+    # the typed tools (remote_tools.pm): each names one of the programs above, and the chat calls them by name
+    my $tools = remote_tools::load($a{tools} // [], programs => \%programs);
     my $pin = $a{pin};
     if (defined $pin) {
         die "remote agent: a pin is sha256//BASE64 of the server's public key, '$pin'\n"
@@ -47,7 +51,8 @@ sub new {
     return bless {
         url       => $url,
         name      => $name,
-        programs  => {map {($_ => 1)} @programs},
+        programs  => \%programs,
+        tools     => $tools,
         work      => $work,
         token     => $token,
         pin       => $pin,
@@ -59,13 +64,33 @@ sub new {
 
 sub _say { my ($msg) = @_; log::info("remote agent: $msg"); return }
 
-# the first poll; then one after each job and each error
+# the tools first (the broker keeps them: a call is checked against them), then the first poll;
+# then one poll after each job and each error
 sub start {
     my ($self) = @_;
     mkdir($self->{work}) unless -d $self->{work};
     _say("agent $self->{name} asks $self->{url}");
-    $self->_poll();
+    $self->_announce();
     return $self;
+}
+
+# the public form of the tools (name, description, parameters: no program, no flags) to the broker
+sub _announce {
+    my ($self) = @_;
+    my @public = map {remote_tools::public_of($self->{tools}{$_})} sort keys %{$self->{tools}};
+    my $body = $JSON->encode({tools => \@public});
+    loop::http(method => 'POST', url => $self->{url} . '/agents/tools', data => $body,
+        headers => $self->_headers("Content-Type: application/json"), timeout => 60, pin => $self->{pin},
+        on_done => sub {
+            my ($req) = @_;
+            if (defined $req->{error} or $req->{code} != 200) {
+                log::error("remote agent: the broker did not take the tools: ".($req->{error} // $req->{code}));
+                return loop::timer($RETRY, sub { $self->_announce() });
+            }
+            _say(scalar(@public)." tools announced");
+            $self->_poll();
+        });
+    return;
 }
 
 sub _headers {
@@ -106,9 +131,10 @@ sub _later {
 sub _run {
     my ($self, $job) = @_;
     my $id = $job->{id};
-    my $argv = $job->{argv};
     my $project = $job->{project} // '';
     $self->{jobs}++;
+    return $self->_run_tool($job) if defined $job->{tool};
+    my $argv = $job->{argv};
     if ($id !~ m/\A[0-9a-f]{24}\z/ or ref($argv) ne 'ARRAY' or !@$argv or grep {ref($_) or !defined $_} @$argv) {
         _say("job $id: not a job");
         return $self->_result($id, 2, "the job is not a program and its arguments\n");
@@ -118,18 +144,54 @@ sub _run {
         return $self->_result($id, 126, "refused: $argv->[0] is not a program of this agent (its programs: "
             .join(', ', sort keys %{$self->{programs}}).")\n");
     }
+    return $self->_spawn($job, $argv, $job->{timeout} // 120);
+}
+
+# a typed tool of the agent (remote_tools.pm): its name must be one of the agent's, and its arguments
+# are checked against its full spec; the argv is built here, never by the broker or the chat
+sub _run_tool {
+    my ($self, $job) = @_;
+    my $id = $job->{id};
+    my $tool = $job->{tool};
+    if ($id !~ m/\A[0-9a-f]{24}\z/) {
+        _say("job $id: not a job");
+        return $self->_result($id, 2, "the job is not a tool call\n");
+    }
+    my $spec = $self->{tools}{$tool // ''};
+    if (!$spec) {
+        _say("job $id: refused, $tool is not a tool of this agent");
+        return $self->_result($id, 126, "refused: $tool is not a tool of this agent (its tools: "
+            .join(', ', sort keys %{$self->{tools}}).")\n");
+    }
+    my $argv = eval { remote_tools::argv($spec, $job->{arguments}) };
+    if (!$argv) {
+        my $why = $@ || "the arguments are refused\n";
+        _say("job $id: $tool refused: ".($why =~ s/\n//r));
+        return $self->_result($id, 2, $why);
+    }
+    my $timeout = $job->{timeout} // $spec->{timeout};
+    $timeout = $spec->{timeout} if $timeout > $spec->{timeout};
+    return $self->_spawn($job, $argv, $timeout, "tool $tool");
+}
+
+# the program of a job, run in the project's directory on the agent; its output and exit code
+# are the answer
+sub _spawn {
+    my ($self, $job, $argv, $timeout, $what) = @_;
+    my $id = $job->{id};
+    my $project = $job->{project} // '';
     # account/project: the broker's names (its accounts have no dash, see broker.pl)
     if ($project !~ m{\A[A-Za-z0-9][A-Za-z0-9_]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z}) {
         return $self->_result($id, 2, "no such project\n");
     }
     my $dir = "$self->{work}/$project";
     eval { File::Path::make_path($dir); 1 } or return $self->_result($id, 1, "cannot make $dir\n");
-    _say("job $id: $argv->[0] in $project");
+    _say("job $id: ".($what // $argv->[0])." in $project");
     loop::spawn(sub {
         chdir($dir) or die "cannot enter $dir: $!\n";
         exec {$argv->[0]} @$argv;
         die "cannot run $argv->[0]: $!\n";
-    }, timeout => $job->{timeout} // 120, on_done => sub {
+    }, timeout => $timeout, on_done => sub {
         my ($out, $exit, $sig, $why) = @_;
         $out //= '';
         $out .= "[stopped: $why]\n" if length($why // '');

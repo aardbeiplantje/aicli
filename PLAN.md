@@ -136,7 +136,21 @@ The rules and decisions the code follows are in AGENTS.md too.
 Decided: the hardware is reached through agents that call in. The broker never starts
 an agent (it has no /dev); the user starts it on the machine that has the devices, and
 it calls back. Built as AGENTS.md describes (`remote_hub.pm`, `remote_agent.pm`, the
-enrollment, the transport through nginx). Open:
+enrollment, the transport through nginx).
+
+Built, first cut (read-only): typed tools for the chat. An agent offers tools
+(`ai.pl --agent --tools FILE`): each a program of the agent with a fixed argv and typed
+parameters, never a shell. The chat sees two tools, `remote_list` (the account's agents,
+connected or not, with their tools) and `remote_call` (agent, tool, arguments), so the
+session picks the agent per call. Still open for it: mutating tools (a flag and a
+confirmation on the page first), a tool's output that is a file (a streamed route, not the
+broker's JSON), and the terminal chat (only the web interface has the tools for now).
+
+Next: the device's own workspace for a project. The file and shell tools run on the agent
+in the project's directory there (one home per project: the master or one agent), the
+model and its key stay on the master, and the sandbox is the agent's own landlock.
+
+Open:
 
 - **The checkout on the agent.** A job carries a commit the agent should check out,
   but the agent does not check it out yet: it runs the program in its own work
