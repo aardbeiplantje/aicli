@@ -33,7 +33,7 @@ RUN set -eux; \
     tar -xzf "$tmp/src.tar.gz" -C "$tmp/src" --strip-components=1; \
     mkdir -p /out; \
     install -m 0755 "$tmp/src/ai.pl" /out/ai.pl; \
-    install -m 0644 "$tmp/src/ai.pm" "$tmp/src/highlight.pm" "$tmp/src/md.pm" "$tmp/src/remote_agent.pm" \
+    install -m 0644 "$tmp/src/ai.pm" "$tmp/src/highlight.pm" "$tmp/src/live_speech.pm" "$tmp/src/md.pm" "$tmp/src/remote_agent.pm" \
         "$tmp/src/remote_hub.pm" "$tmp/src/tui.pm" "$tmp/src/utils.pm" "$tmp/src/ui.pm" \
         "$tmp/src/worker.pm" /out/; \
     cp -r "$tmp/src/ai" /out/ai; \

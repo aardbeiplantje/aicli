@@ -1,0 +1,252 @@
+package live_speech;
+# Live speech: a WAV file's audio goes to the speech server's live recognizer (POST /v1/audio/streams of rocm-inference with
+# --nemotron). AI_ASR_URL names the server's transcriptions route, and the stream routes are beside it. The audio goes in pieces of
+# 80 ms (16-bit mono PCM at 16 kHz), one push at a time: a piece is answered once the server has encoded it. The events come back as
+# server-sent events, read from before the first push: transcript.word (a word with its id, its times, its status and the word it
+# replaces or follows), transcript.word_removed, and transcript.done (the whole text). Replayed in order, the word events give the
+# words: a final word is settled, a tentative or revised one may still change. Everything runs on the event loop (loop::http with
+# callbacks); the caller waits with loop::run and may cancel.
+
+use strict; use warnings;
+no warnings 'once';  # $::ORIG_ENV and $::JSON are the chat's
+
+our $PIECE    = 2560;  # 80 ms of 16 kHz, 16-bit mono PCM: the stream's frame
+our $LOOKAHEAD = 1;    # the frames of 80 ms the encoder looks ahead: 0, 1, 6 or 13
+our $REVISE   = 32;    # seconds of audio a revision re-decodes: 0 for none, 2 to 60
+our $GREY     = "\033[38;5;245m";
+our $RESET    = "\033[0m";
+
+sub _json { return $::JSON // JSON::XS->new->canonical->allow_nonref }
+
+sub _headers {
+    my (@extra) = @_;
+    return ['User-Agent: AI Chat/0.1', @extra];
+}
+
+# the stream routes' base: AI_ASR_URL without its transcriptions path; undef when it is not set
+sub base_url {
+    my $url = $::ORIG_ENV{AI_ASR_URL};
+    return undef unless defined $url and length $url;
+    $url =~ s{/v1/audio/transcriptions/*\z}{};
+    return $url;
+}
+
+# The PCM of a WAV file: (pcm), or (undef, why). 16-bit mono PCM at 16 kHz is needed, the recorder's format.
+sub read_wav {
+    my ($file) = @_;
+    open(my $fh, '<:raw', $file) or return (undef, "cannot read $file: $!");
+    my $bytes = do {local $/; <$fh>};
+    close($fh);
+    return (undef, "$file is not a WAV file")
+        unless defined $bytes and length($bytes) >= 12 and substr($bytes, 0, 4) eq 'RIFF' and substr($bytes, 8, 4) eq 'WAVE';
+    my ($fmt, $data, $at) = (undef, undef, 12);
+    while($at + 8 <= length $bytes){
+        my $id = substr($bytes, $at, 4);
+        my $size = unpack('V', substr($bytes, $at + 4, 4));
+        if($id eq 'fmt '){
+            $fmt = substr($bytes, $at + 8, $size);
+        } elsif($id eq 'data'){
+            $data = substr($bytes, $at + 8, $size);
+            last;
+        }
+        $at += 8 + $size + ($size & 1);
+    }
+    return (undef, "$file: no format or no audio") unless defined $fmt and length($fmt) >= 16 and defined $data;
+    my ($tag, $ch, $rate, $bits) = (unpack('v', $fmt), unpack('v', substr($fmt, 2, 2)), unpack('V', substr($fmt, 4, 4)),
+                                    unpack('v', substr($fmt, 14, 2)));
+    return (undef, "$file is $ch channel(s) at $rate Hz, $bits bit: 16-bit mono PCM at 16 kHz is needed")
+        unless $tag == 1 and $ch == 1 and $rate == 16000 and $bits == 16;
+    return substr($data, 0, length($data) & ~1);
+}
+
+# The words replayed: an event changes them in place. False when the event names a word that is not there (the events are out of step).
+sub _apply {
+    my ($words, $kind, $e) = @_;
+    if($kind eq 'transcript.word_removed'){
+        @$words = grep {$_->{word} != ($e->{word} // -1)} @$words;
+        return 1;
+    }
+    return 1 unless $kind eq 'transcript.word';
+    my $rec = +{map {($_ => $e->{$_})} qw(word text status start_ms end_ms)};
+    if(defined $e->{replaces}){
+        my ($at) = grep {$words->[$_]{word} == $e->{replaces}} 0 .. $#$words;
+        return 0 unless defined $at;
+        splice @$words, $at, 1, $rec;
+        return 1;
+    }
+    my $at = 0;
+    if(defined $e->{after}){
+        my ($p) = grep {$words->[$_]{word} == $e->{after}} 0 .. $#$words;
+        return 0 unless defined $p;
+        $at = $p + 1;
+    }
+    splice @$words, $at, 0, $rec;
+    return 1;
+}
+
+# A request failed: no answer, or a status that is not 2xx (loop::http's error is set for any status but 200, and the stream opens with 201)
+sub _failed {
+    my ($r) = @_;
+    my $code = $r->{code} // 0;
+    return $code < 200 || $code >= 300;
+}
+
+# why a request failed, for the message
+sub _why {
+    my ($r, $what) = @_;
+    return "$what: the speech server has no live streams (rocm-inference with --nemotron)" if ($r->{code} // 0) == 404;
+    my $d = eval {_json()->decode($r->{body} // '')};
+    my $msg = ref $d eq 'HASH' && ref $d->{error} eq 'HASH' ? $d->{error}{message} : undef;
+    return "$what: ".($msg // $r->{error} // "HTTP ".($r->{code} // 0));
+}
+
+sub _request {
+    my ($job, %r) = @_;
+    $r{headers} //= _headers();
+    return loop::http(%r);
+}
+
+# Ends the transcription once. The caller's done is called now, with the text (the words so far, or the done event's text) and the
+# reason it did not end (undef when it did). The transfers are taken out, and the stream closed on the server (its slot is freed), on
+# the next turn of the loop: this can run inside one of the transfers' own write callbacks (the done event comes in the events), and
+# a transfer cannot be removed from inside its own callback.
+sub _finish {
+    my ($job, $text, $err) = @_;
+    return if $job->{finished}++;
+    my @reqs = grep {defined} values %{$job->{reqs}};
+    my ($id, $base) = ($job->{id}, $job->{base});
+    loop::timer(0, sub {
+        loop::http_abort($_) for @reqs;
+        _request($job, method => 'delete', url => "$base/v1/audio/streams/$id", timeout => 15, on_done => sub {})
+            if defined $id and defined $base;
+    });
+    $job->{cb}{done}->($text // $job->{text} // text_of($job->{words}), $err) if $job->{cb}{done};
+    return;
+}
+
+sub _event {
+    my ($job, $name, $e) = @_;
+    if($name eq 'transcript.done'){
+        $job->{text} = $e->{text} // '';
+        $job->{cb}{update}->($job->{words}) if $job->{cb}{update};
+        return _finish($job, $job->{text}, undef);
+    }
+    if($name eq 'transcript.word' or $name eq 'transcript.word_removed'){
+        return _finish($job, undef, "a word event names no word: the events are out of step")
+            unless _apply($job->{words}, $name, $e);
+        $job->{cb}{update}->($job->{words}) if $job->{cb}{update};
+    }
+    return;
+}
+
+# the server-sent events in the body so far: whole blocks are read, the rest waits for the next chunk
+sub _sse {
+    my ($job, $chunk) = @_;
+    $job->{buf} .= $chunk;
+    while($job->{buf} =~ s/\A(.*?)\r?\n\r?\n//s){
+        my $block = $1;
+        my ($name) = $block =~ m/^event: ?(\S+)/m;
+        my ($data) = $block =~ m/^data: ?(.*)$/m;
+        next unless defined $name and defined $data;  # a comment (keep-alive) or an empty block
+        my $e = eval {_json()->decode($data)};
+        return _finish($job, undef, "a bad event ($name)") unless ref $e eq 'HASH';
+        _event($job, $name, $e);
+        return if $job->{finished};
+    }
+    return;
+}
+
+sub _listen {
+    my ($job) = @_;
+    $job->{reqs}{events} = _request($job, method => 'get', url => "$job->{base}/v1/audio/streams/$job->{id}/events",
+        headers => _headers('Accept: text/event-stream'),
+        on_data => sub {
+            my ($h, $chunk) = @_;
+            $chunk //= $h;  # the binding's arguments: the handle and the data, or the data alone
+            _sse($job, $chunk) unless $job->{finished};
+            return length $chunk;
+        },
+        on_done => sub {
+            my ($r) = @_;
+            return if $job->{finished};
+            _finish($job, undef, _failed($r) ? _why($r, 'events') : "the stream ended before its text");
+        },
+    );
+    return;
+}
+
+# the next piece goes out when the one before is answered; the last one says so (?final=1)
+sub _push {
+    my ($job) = @_;
+    return if $job->{finished};
+    my $pos = $job->{pos};
+    my $piece = substr($job->{pcm}, $pos, $PIECE);
+    my $final = $pos + length($piece) >= length($job->{pcm}) ? 1 : 0;
+    $job->{reqs}{push} = _request($job, method => 'post',
+        url => "$job->{base}/v1/audio/streams/$job->{id}/audio".($final ? '?final=1' : ''),
+        data => $piece, headers => _headers('Content-Type: application/octet-stream'), timeout => 120,
+        on_done => sub {
+            my ($r) = @_;
+            return if $job->{finished};
+            return _finish($job, undef, _why($r, 'a piece of audio')) if _failed($r);
+            $job->{pos} = $pos + length $piece;
+            _push($job) unless $final;
+        },
+    );
+    return;
+}
+
+# the words as one line: the final ones plain, the rest (tentative, revised) grey; the newest that fit in $max columns
+sub display {
+    my ($words, $max) = @_;
+    my (@shown, $width);
+    for my $w (reverse @$words) {
+        my $len = length($w->{text}) + (@shown ? 1 : 0);
+        last if defined $max and @shown and $width + $len > $max;
+        unshift @shown, $w;
+        $width += $len;
+    }
+    return join(' ', map {$_->{status} eq 'final' ? $_->{text} : $GREY.$_->{text}.$RESET} @shown);
+}
+
+# all the words, plain
+sub text_of {
+    my ($words) = @_;
+    return join(' ', map {$_->{text}} @{$words // []});
+}
+
+# Starts the transcription of PCM (16-bit mono, 16 kHz). $cb{update}->($words) when a word event changed them, $cb{done}->($text, $why)
+# when it is over ($why undef when the server finished the stream). Callbacks may run before this returns (an error at once).
+# Returns the job, for cancel().
+sub transcribe {
+    my ($pcm, %cb) = @_;
+    my $base = base_url();
+    my $job = {pcm => $pcm, base => $base, cb => \%cb, words => [], pos => 0, reqs => {}, finished => 0, buf => ''};
+    return _finish($job, undef, "no speech server is set (AI_ASR_URL)") unless defined $base;
+    return _finish($job, undef, "no audio to recognize") unless length $pcm;
+    $job->{reqs}{open} = _request($job, method => 'post', url => "$base/v1/audio/streams",
+        data => _json()->encode({lookahead => $LOOKAHEAD, revise => $REVISE}),
+        headers => _headers('Content-Type: application/json', 'Accept: application/json'), timeout => 30,
+        on_done => sub {
+            my ($r) = @_;
+            return if $job->{finished};
+            return _finish($job, undef, _why($r, 'opening the stream')) if _failed($r);
+            my $d = eval {_json()->decode($r->{body} // '')};
+            return _finish($job, undef, "the speech server opened no stream")
+                unless ref $d eq 'HASH' and defined $d->{id} and $d->{id} =~ m/\Astr_[0-9a-f]+\z/;
+            $job->{id} = $d->{id};
+            _listen($job);
+            _push($job);
+        },
+    );
+    return $job;
+}
+
+# Stops a transcription: its transfers are taken out of the loop, the stream is closed, and done gets the words so far.
+sub cancel {
+    my ($job) = @_;
+    _finish($job, undef, 'cancelled') if $job;
+    return;
+}
+
+1;

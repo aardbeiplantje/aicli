@@ -800,6 +800,17 @@ words recognized so far: every three seconds of new audio go to the recognizer,
 and the words that two passes give the same way are final. The text that is
 sent at the stop is the recognition of the whole recording.
 
+=item B</live> FILE.wav
+
+Transcribes a WAV file (16-bit mono, 16 kHz) live. Its audio goes to the live
+stream of the speech server (the stream routes beside the transcriptions route of
+B<AI_ASR_URL>, rocm-inference with C<--nemotron>) in pieces of 80 ms, one push at a
+time, and the footer shows the words as the server makes them: the tentative ones
+grey, a replaced word in its place, until they are final. At the end the text is
+printed, as B</voice> prints what it heard. A file in another format is refused with
+the reason. The microphone is not live yet: its recorder writes the file only when
+it stops.
+
 =item B</context> [summary]
 
 How full the context is (tokens against the window), the number of archived

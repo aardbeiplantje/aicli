@@ -189,6 +189,7 @@ the model:
 | `/rewind [n]` | take the last exchange (or n) out of the conversation |
 | `/compact` | summarize the older messages now, to free context |
 | `/voice [seconds]` | record from the microphone, recognize it (`AI_ASR_URL`) and send it; push to talk: Enter starts, Enter or a pause sends, Esc cancels |
+| `/live FILE.wav` | transcribe a WAV file live: the words as the speech server commits them (the stream routes of `AI_ASR_URL`, rocm-inference `--nemotron`); the tentative ones grey |
 | `/context [summary]` | how full the context is, its compactions and the thinking setting; `summary` shows the last summary of the older messages |
 | `/thinking [on\|off\|<tokens>\|default]` | the reasoning of the model for this session |
 | `/thinking-view [spin\|text\|off]` | how the thinking is shown, for this run: a spinner, streamed, or hidden |
@@ -848,6 +849,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 - `tui.pm` - the screen: the status footer (scroll region) or the status line
 - `md.pm` - markdown of the answer, drawn line by line
 - `highlight.pm` - syntax colours for code: the answer's code blocks in the terminal and the diffs (the page has its own copy of the rules, `ai/ui/highlight.js`)
+- `live_speech.pm` - `/live`: a WAV file's audio in 80 ms pieces to the speech server's live stream, and its events back (the words, their replacements and removals, the done text)
 - `ai/` - system prompt templates (`default`, `coder`)
 - `aicli.sh`, `Dockerfile`, `docker-bake.hcl` - docker wrapper, image, and the bake file for it
 - `t/` - tests

@@ -6,6 +6,7 @@ use utils;
 use tui;
 use md;
 use highlight;
+use live_speech;
 
 use Cwd ();
 use Encode ();
@@ -3886,6 +3887,22 @@ our @COMMANDS;
             return 0;
         },
     },
+    '/live' => {
+        usage => '/live FILE.wav',
+        help  => 'transcribe a WAV file live: the words as the speech server commits them (rocm-inference --nemotron, AI_ASR_URL)',
+        run   => sub {
+            my ($args) = @_;
+            local $BUSY = 1;
+            my $file = utils::trim($args // '');
+            if(length $file){
+                live_file($file);
+            } else {
+                print "Give a WAV file: /live FILE.wav\n";
+            }
+            $::ABORT = 0;
+            return 0;
+        },
+    },
     '/compact' => {
         help => 'summarize the older messages to free context',
         run  => sub {
@@ -4308,6 +4325,42 @@ sub voice_meter_start {
 # passes agree on them) and the provisional ones of the last pass
 our @HEARD_COMMITTED;
 our @HEARD_PROVISIONAL;
+
+# the words of a live transcription (/live): the footer shows them as the server commits them
+our $LIVE_WORDS = [];
+
+sub live_line {
+    my $max = ($TUI->width() // 80) - 30;
+    $max = 20 if $max < 20;
+    my $t = live_speech::display($LIVE_WORDS, $max);
+    return length $t ? $t : tui::glyph('ellipsis');
+}
+
+# Transcribes a WAV file live (/live): the footer shows the words as they come (the tentative ones grey), and the text is then
+# printed as /voice prints what it heard. Esc or ctrl-C cancels it: the stream is closed and "[cancelled]" is printed.
+sub live_file {
+    my ($file) = @_;
+    my ($pcm, $why) = live_speech::read_wav($file);
+    return print "${colors::cyan_color}$why${colors::reset_color}\n" unless defined $pcm;
+    my ($finished, $text, $err) = (0, undef, undef);
+    $LIVE_WORDS = [];
+    my $job = live_speech::transcribe($pcm,
+        update => sub { $LIVE_WORDS = $_[0] },
+        done   => sub { ($text, $err) = @_; $finished = 1 });
+    $TUI->set('heard', \&live_line);
+    loop::run(sub {$finished or utils::aborted()});
+    $TUI->unset('heard');
+    live_speech::cancel($job) unless $finished;
+    $LIVE_WORDS = [];
+    if(defined $err){
+        print "${colors::cyan_color}[$err]${colors::reset_color}\n";
+    } elsif(length($text // '')){
+        print "${colors::blue_color3}heard:${colors::reset_color} ".to_text($text)."\n";
+    } else {
+        print "${colors::cyan_color}[nothing heard]${colors::reset_color}\n";
+    }
+    return;
+}
 
 sub voice_heard {
     my $t = join(' ', grep {length} @HEARD_COMMITTED, @HEARD_PROVISIONAL);
