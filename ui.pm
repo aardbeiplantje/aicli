@@ -1197,10 +1197,10 @@ sub check_voice {
     return;
 }
 
-# The speech models the recognizer lists (its /v1/models, the models that transcribe): the page's choices for the
+# The speech models the file route's recognizer lists (its /v1/models, the models that transcribe): the page's choices for the
 # mic. The default (ai::asr_model) is always there; a recognizer that lists none offers no choice.
 sub _asr_list_url {
-    my $url = $::ORIG_ENV{AI_ASR_URL} // return undef;
+    my $url = ai::asr_file_url() // return undef;
     $url =~ s{/v1/audio/transcriptions\z}{/v1/models} or return undef;
     return $url;
 }

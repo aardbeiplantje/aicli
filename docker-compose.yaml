@@ -84,6 +84,9 @@ services:
       # the shell or in .env (compose reads those, not .agent.env)
       AI_ASR_URL: ${AI_ASR_URL:-http://flm:52625/v1/audio/transcriptions}
       AI_ASR_MODEL: ${AI_ASR_MODEL:-whisper-v3:turbo}
+      # the file route's recognizer (a recording as a whole file: /voice, the transcribe tool): unset or empty, AI_ASR_URL
+      # serves it. Set it when AI_ASR_URL is the live streams' server (rocm-inference --nemotron), e.g. to the flm service
+      AI_ASR_FILE_URL: ${AI_ASR_FILE_URL:-}
       # the language of the speech: en unless set; an empty value is auto (the recognizer detects it). ${VAR-en}, not :-
       AI_ASR_LANGUAGE: ${AI_ASR_LANGUAGE-en}
       AI_SEARXNG_PROXY: ""

@@ -112,6 +112,16 @@ else
     v=$(pick "$agent_f" AI_ASR_URL)
     [ -n "$v" ] && set_key "$env_f" AI_ASR_URL "$v"
 fi
+# the file route's recognizer (AI_ASR_FILE_URL: a recording as a whole file, for /voice and the transcribe tool; FastFlowLM's
+# http://flm:52625/v1/audio/transcriptions, say). Unset, AI_ASR_URL serves it. As the recognizer above: compose reads it from
+# the shell or .env; AI_ASR_FILE_URL= (set and empty) clears it.
+if [ "${AI_ASR_FILE_URL+x}" = x ] && [ -z "$AI_ASR_FILE_URL" ]; then
+    del_key "$env_f" AI_ASR_FILE_URL
+    del_key "$agent_f" AI_ASR_FILE_URL
+else
+    v=$(pick "$agent_f" AI_ASR_FILE_URL)
+    [ -n "$v" ] && set_key "$env_f" AI_ASR_FILE_URL "$v"
+fi
 # the image service of the generate_image tool (AI_IMAGE_URL, its base address). As the recognizer above: compose
 # reads it from the shell or .env, so a URL that .agent.env has moves to .env. AI_IMAGE_URL= (set and empty) clears it:
 # no image tool.

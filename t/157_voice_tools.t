@@ -53,6 +53,34 @@ ok(tools::available($_), "available: $_") for qw(transcribe voices create_voice)
     ok(!tools::available($_), "$_ is not offered without AI_SPEECH_URL") for qw(voices create_voice);
 }
 
+# the file route's recognizer: AI_ASR_FILE_URL when it is set (FastFlowLM, say), else AI_ASR_URL
+{
+    local $::ORIG_ENV{AI_ASR_FILE_URL} = 'http://flm.test:52625/v1/audio/transcriptions';
+    is(ai::asr_file_url(), 'http://flm.test:52625/v1/audio/transcriptions', "asr_file_url: AI_ASR_FILE_URL when it is set");
+    ok(tools::available('transcribe'), "transcribe is offered with AI_ASR_FILE_URL");
+    $REPLY = reply_json({text => "from flm"});
+    @REQ = ();
+    my ($res, $err) = ai::execute_tool('transcribe', 'TRANSCRIBE_6b2d', ['talk.wav', '', '']);
+    ok(!$err, "a sound goes through the file route") or diag($err);
+    is($res, "from flm\n", "the text comes back from AI_ASR_FILE_URL");
+    is($REQ[0]{url}, 'http://flm.test:52625/v1/audio/transcriptions', "the request goes to AI_ASR_FILE_URL, not AI_ASR_URL");
+}
+{
+    local $::ORIG_ENV{AI_ASR_FILE_URL} = '';
+    is(ai::asr_file_url(), 'http://asr.test:8000/rocm/v1/audio/transcriptions', "asr_file_url: AI_ASR_URL when AI_ASR_FILE_URL is empty");
+}
+{
+    local $::ORIG_ENV{AI_ASR_URL} = '';
+    local $::ORIG_ENV{AI_ASR_FILE_URL} = 'http://flm.test:52625/v1/audio/transcriptions';
+    ok(tools::available('transcribe'), "transcribe is offered with only AI_ASR_FILE_URL");
+}
+{
+    local $::ORIG_ENV{AI_ASR_URL} = '';
+    local $::ORIG_ENV{AI_ASR_FILE_URL} = '';
+    ok(!defined ai::asr_file_url(), "asr_file_url: nothing when neither is set");
+    ok(!tools::available('transcribe'), "transcribe is not offered with neither");
+}
+
 # transcribe: the file and the fields go to the recognizer, the text comes back
 {
     $REPLY = reply_json({text => "  Hello there, world.  "});

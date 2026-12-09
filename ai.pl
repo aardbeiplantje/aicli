@@ -340,7 +340,7 @@ environment sets the token. Routes: C</events> (the stream), C<POST /message>,
 C<POST /abort>, C</state>, C<GET /file> (a file of the session's project: a
 picture or a sound inline, a model (C<glb>, C<stl>) with a button for its 3D view, anything else a download), C<POST /voice> (a WAV
 recording, recognized
-by C<AI_ASR_URL> and sent to the chat as soon as it is ready), C<POST /voice/live> (the web mic's
+by C<AI_ASR_FILE_URL> (else C<AI_ASR_URL>) and sent to the chat as soon as it is ready), C<POST /voice/live> (the web mic's
 live stream: its audio, then C<.../end>; the words by C<GET>, and C<DELETE> closes it), C<POST /session>
 (switch to another session by its name, or C<{"new": true}> for a new one).
 The session last used in this directory is continued, as with C<-c>, unless
@@ -594,8 +594,8 @@ service. A 3D model's state has its progress (the stage and step). A sub-agent d
 =item B<transcribe>
 
 Write down the speech in a sound file of the workspace (WAV) with the speech recognizer of
-B<AI_ASR_URL> (the one C</voice> uses): the language as a code (default C<en>), and the task
-C<translate> for the text in English. Only with B<AI_ASR_URL> set.
+B<AI_ASR_FILE_URL>, else B<AI_ASR_URL> (the one C</voice> uses): the language as a code (default C<en>), and the task
+C<translate> for the text in English. Only with one of the two recognizers set.
 
 =item B<voices>
 
@@ -784,7 +784,7 @@ Summarize the older messages now, to free context.
 
 =item B</voice> [seconds]
 
-Record from the microphone, recognize the speech with the recognizer of B<AI_ASR_URL>
+Record from the microphone, recognize the speech with the recognizer of B<AI_ASR_FILE_URL> (else B<AI_ASR_URL>)
 and send the text as the request. At a terminal, Enter starts the recording; while
 it runs the footer shows the words so far, Enter sends now, a pause of
 B<AI_VOICE_PAUSE> seconds (1.2) after speech sends it, and Esc cancels the
@@ -796,7 +796,7 @@ private directory of the temp dir (C</tmp/aicli-E<lt>uidE<gt>>), deleted after i
 was recognized. A recording with no sound in it is not sent (the recognizer
 makes up a word for silence): "[nothing heard]" is shown instead.
 
-While it is made, the footer shows a level meter and, with B<AI_ASR_URL>, the
+While it is made, the footer shows a level meter and, with a recognizer set, the
 words recognized so far: every three seconds of new audio go to the recognizer,
 and the words that two passes give the same way are final. The text that is
 sent at the stop is the recognition of the whole recording.
@@ -1238,14 +1238,14 @@ Compact the conversation right after an answer when it is over the threshold
 (B<AI_CONTEXT_THRESHOLD>), so that the work happens between the turns. Not with
 B<-p>. Set to 0 to compact only before a request that needs it. Default: 1
 
-=item B<AI_RECORDER>, B<AI_ASR_URL>, B<AI_ASR_MODEL>, B<AI_ASR_LANGUAGE>, B<AI_ASR_PROMPT>, B<AI_VOICE_SECONDS>, B<AI_VOICE_PAUSE>
+=item B<AI_RECORDER>, B<AI_ASR_URL>, B<AI_ASR_FILE_URL>, B<AI_ASR_MODEL>, B<AI_ASR_LANGUAGE>, B<AI_ASR_PROMPT>, B<AI_VOICE_SECONDS>, B<AI_VOICE_PAUSE>
 
 Speech for B</voice>: the recorder program (C<pw-record>: PipeWire, its socket is
 shared with the container), the OpenAI compatible transcription endpoint (for
 FastFlowLM on the NPU: C<http://localhost:52625/v1/audio/transcriptions>, no
 default), the model name it expects (C<whisper-v3:turbo>, what flm serves; the
 default when B<AI_ASR_MODEL> is not set), and the default length of a recording in
-seconds (5). On the web page the speech model can be chosen in the settings, from the
+seconds (5). B<AI_ASR_FILE_URL> is the recognizer of a recording as a whole file, when the live streams are on another server: unset, B<AI_ASR_URL> serves it. On the web page the speech model can be chosen in the settings, from the
 models the recognizer lists as transcription models (its C</v1/models>); with none
 listed the default is used. B<AI_ASR_LANGUAGE> is the language of the speech, a code
 such as C<en> or C<nl> (the default is C<en>: with the language left to the recognizer

@@ -4416,7 +4416,7 @@ sub voice_preview_send {
     my $body = multipart_body($boundary, asr_parts(), ['response_format', 'verbose_json'], ['file', wav_of_pcm($pcm), 'voice.wav', 'audio/wav']);
     loop::http(
         method  => 'post',
-        url     => $::ORIG_ENV{AI_ASR_URL},
+        url     => ai::asr_file_url(),
         data    => $body,
         timeout => 60,
         headers => ["Content-Type: multipart/form-data; boundary=$boundary", "Accept: application/json", "User-Agent: AI Chat/0.1"],
@@ -4501,7 +4501,7 @@ sub voice_start {
         or do { log::error("no recorder: $rec is not installed (AI_RECORDER)"); return };
     unlink $file;
     my $alive = 1;
-    my $preview = length($::ORIG_ENV{AI_ASR_URL} // '') ? 1 : 0;
+    my $preview = length(ai::asr_file_url() // '') ? 1 : 0;
     @HEARD_COMMITTED = ();
     @HEARD_PROVISIONAL = ();
     my $job = loop::spawn(sub {
@@ -4726,12 +4726,21 @@ sub speech_set {
     return ($model, undef);
 }
 
+# The recognizer of the file route: a recording as a whole file (/voice, the transcribe tool, the preview of a recording, the
+# mic's speech models). AI_ASR_FILE_URL when it is set (FastFlowLM, say), else AI_ASR_URL, which the live streams use too.
+# undef when neither is set. The live routes (the stream base, /voice/live) use AI_ASR_URL only.
+sub asr_file_url {
+    my $url = $::ORIG_ENV{AI_ASR_FILE_URL};
+    $url = $::ORIG_ENV{AI_ASR_URL} unless length($url // '');
+    return length($url // '') ? $url : undef;
+}
+
 # the text of a recording, from the speech recognizer; undef when it failed. $chosen: the model the page
 # chose (undef: the default, see asr_model); $lang: the language the page chose (undef: the default, see asr_language)
 sub transcribe {
     my ($file, $chosen, $lang) = @_;
-    my $url = $::ORIG_ENV{AI_ASR_URL}
-        or do { log::error("no speech recognizer set: AI_ASR_URL (e.g. http://localhost:52625/v1/audio/transcriptions)"); return };
+    my $url = asr_file_url()
+        or do { log::error("no speech recognizer set: AI_ASR_FILE_URL or AI_ASR_URL (e.g. http://localhost:52625/v1/audio/transcriptions)"); return };
     open(my $fh, '<:raw', $file) or do { log::error("cannot read $file: $!"); return };
     my $wav = do { local $/; <$fh> };
     close($fh);
@@ -6153,8 +6162,8 @@ EOb
             "task"     => {type => "string", description => "transcribe (the words as they are said) or translate (into English); empty for transcribe"},
         },
         required => ["input"],
-        # only with the speech recognizer to ask (AI_ASR_URL, the one /voice uses)
-        available => sub {length($::ORIG_ENV{AI_ASR_URL} // '') ? 1 : 0},
+        # only with the speech recognizer to ask (the file route's: AI_ASR_FILE_URL, else AI_ASR_URL, the one /voice uses)
+        available => sub {length(ai::asr_file_url() // '') ? 1 : 0},
     },
     voices => {
         description => "list the voices of the speech service, the names the speech tool takes, each with the words of the recording it was made from. Give a filter, a regular expression for the names, to narrow it",
@@ -7347,8 +7356,8 @@ sub transcribe_6b2d {
     my ($t_args) = @_;
     my ($input, $lang, $task) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
     die "no input: name the sound file\n" unless length $input;
-    my $url = $::ORIG_ENV{AI_ASR_URL} // '';
-    die "no speech recognizer is set up (AI_ASR_URL)\n" unless length $url;
+    my $url = ai::asr_file_url() // '';
+    die "no speech recognizer is set up (AI_ASR_FILE_URL or AI_ASR_URL)\n" unless length $url;
     $lang = lc $lang;
     die "language: a code such as en, nl or de\n" if length $lang and $lang !~ m/\A[a-z]{2,3}\z/;
     $task = lc $task;

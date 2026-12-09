@@ -97,6 +97,13 @@ is(run_setup(%in, AI_ASR_URL => ''), 0, "a second run with AI_ASR_URL cleared");
 ok(!defined value($env_f, 'AI_ASR_URL'), "the URL is gone from .env");
 ok(!defined value($agent_f, 'AI_ASR_URL'), "and from .agent.env");
 
+# AI_ASR_FILE_URL (the file route's recognizer): kept in .env, where compose reads it; set and empty clears it
+is(run_setup(%in, AI_ASR_FILE_URL => 'http://[2001:db8:1:2::21]:52625/v1/audio/transcriptions'), 0, "a run with the file route's recognizer");
+is(value($env_f, 'AI_ASR_FILE_URL'), 'http://[2001:db8:1:2::21]:52625/v1/audio/transcriptions', "its URL is in .env");
+is(run_setup(%in, AI_ASR_FILE_URL => ''), 0, "a run with AI_ASR_FILE_URL cleared");
+ok(!defined value($env_f, 'AI_ASR_FILE_URL'), "its URL is gone from .env");
+ok(!defined value($agent_f, 'AI_ASR_FILE_URL'), "and from .agent.env");
+
 # AI_3D_URL (the 3D service of generate_3d): kept in .env, where compose reads it; set and empty clears it
 is(run_setup(%in, AI_3D_URL => 'http://[2001:db8:1:2::20]:8000/rocm'), 0, "a run with the 3D service");
 is(value($env_f, 'AI_3D_URL'), 'http://[2001:db8:1:2::20]:8000/rocm', "the 3D service's address is in .env");
