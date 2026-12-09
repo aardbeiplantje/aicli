@@ -1,7 +1,7 @@
 // The live mic of the web page, in headless Firefox. Firefox's fake microphone (a tone) feeds the page; the speech server is
 // live-streams.pl (one word a piece), or the same with "no-streams" (the recording then goes whole, as WAV, when the mic stops).
 // Live: the words come into the message box while the mic is on (the box is read-only then), Enter does not send while it is
-// on, the last words come when it is off, and Enter sends the message as before. Legacy: no live stream, the box is not touched.
+// on, the last words come when it is off, and the message is sent then (no Enter). Legacy: no live stream, the box is not touched.
 //   AICLI_URL, AICLI_TOKEN, AICLI_STATE (as common.js), AICLI_LIVE_MODE=live|legacy, AICLI_LIVE_LOG (the speech server's log)
 //   AICLI_SIM_AUDIO=1: the page's audio graph is a stand-in (a 440 Hz tone, a block of 4096 frames at 48 kHz each 85 ms). The
 //   Firefox of a container with no audio device never starts an AudioContext (resume() stays pending), so its
@@ -57,7 +57,13 @@ async function until(fn, ms = 15000) {
   const errors = [];
   p.on('pageerror', e => errors.push('pageerror: ' + e.message));
   const posts = [];
-  p.on('request', r => { if (r.method() === 'POST') { posts.push(new URL(r.url()).pathname + ' ' + (r.headers()['content-type'] || '')); } });
+  const messages = [];  // the bodies of the /message posts (the text the page sent)
+  p.on('request', r => {
+    if (r.method() !== 'POST') { return; }
+    const path = new URL(r.url()).pathname;
+    posts.push(path + ' ' + (r.headers()['content-type'] || ''));
+    if (path === '/message') { messages.push(r.postData() || ''); }
+  });
   const count = prefix => posts.filter(x => x.startsWith(prefix)).length;
 
   await p.goto(url + '/?token=' + token);
@@ -84,14 +90,18 @@ async function until(fn, ms = 15000) {
     await p.click('#mic');
     check(await until(() => p.evaluate(() => !document.getElementById('text').readOnly), 20000),
       'live: the box is editable again once the last words are in');
-    const final = await p.inputValue('#text');
-    await sleep(600);
-    check((await p.inputValue('#text')) === final, 'live: the box stays as the last words left it');
-    check(/^note: w1( w\d+)+$/.test(final), `live: the message is the whole speech (${final.split(' ').length - 1} words)`);
+    // the mic is off and the words are in: the message goes by itself, no Enter
+    check(await until(() => count('/message') > before, 5000), 'live: the message is sent when the mic is off (no Enter)');
+    check(await until(() => p.evaluate(() => document.getElementById('text').value === ''), 5000), 'live: the box is empty after the send');
+    const sent = JSON.parse(messages[messages.length - 1] || '{}').text || '';
+    check(/^note: w1( w\d+)+$/.test(sent), `live: the message is the whole speech (${sent.split(' ').length - 1} words)`);
+    check(count('/message') === before + 1, 'live: the message is sent once');
 
+    // an empty box: Enter sends nothing
     await p.focus('#text');
     await p.keyboard.press('Enter');
-    check(await until(() => count('/message') > before), 'live: Enter sends the message as before');
+    await sleep(400);
+    check(count('/message') === before + 1, 'live: Enter on an empty box sends nothing');
 
     const log = process.env.AICLI_LIVE_LOG;
     if (log) {

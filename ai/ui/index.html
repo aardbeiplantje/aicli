@@ -1955,8 +1955,8 @@
 
   // speech: the browser records 16 kHz mono. With a recognizer that streams (the live routes of the server: rocm-inference
   // --nemotron), the words go into the message box as they are said, and the box is read-only while the mic is on; the
-  // message is sent with Enter as usual, once the mic is off and its last words are in. Without one, the recording is sent
-  // as WAV when the mic stops and the server's text goes to the chat, as it did before.
+  // message is sent once the mic is off and its last words are in (as Enter would send it, see liveEnd). Without one, the
+  // recording is sent as WAV when the mic stops and the server's text goes to the chat, as it did before.
   var LIVE_PIECE = 5120; // bytes a request carries: 160 ms of 16 kHz, 16-bit mono
 
   function startRec() {
@@ -1978,7 +1978,8 @@
         pending: [], bytes: new Uint8Array(0), // live: the audio not yet converted, and the PCM not yet sent
         live: null,                // null: opening; true: a live stream; false: none
         id: null, chain: Promise.resolve(), failed: false, stopping: false,
-        prefix: "", words: "", timer: 0, busy: false, done: false, stopAt: 0
+        prefix: "", words: "", timer: 0, busy: false, done: false, stopAt: 0,
+        sendWhenDone: false        // the mic was turned off by the user: the message goes when its last words are in
       };
       proc.onaudioprocess = function (ev) {
         var data = new Float32Array(ev.inputBuffer.getChannelData(0));
@@ -2006,6 +2007,7 @@
     if (r.live === false) { legacySend(r); return; }
     r.stopping = true;
     r.stopAt = Date.now();
+    r.sendWhenDone = true;
     if (r.live === true) { liveFlush(r, true); }  // (while opening, the open answer does it)
   }
 
@@ -2104,6 +2106,9 @@
     if (liveCur === r) { liveCur = null; text.readOnly = false; }
     if (rec === r) { stopRec(); }
     if (r.id) { fetch("/voice/live/" + r.id, { method: "DELETE" }).catch(function () {}); }
+    // the mic was turned off and its last words are in the box: the message goes, as Enter would send it (not after an error,
+    // and not with an empty box)
+    if (r.sendWhenDone && !err && text.value.trim()) { form.requestSubmit(); }
   }
 
   // to 16 kHz, per block: a whole-number ratio (48 kHz) averages each group of samples, a low-pass before the cut; another ratio is

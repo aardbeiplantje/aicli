@@ -248,7 +248,7 @@ the terminal, and `cards`) and a theme (system, light, dark, amber, matrix, sola
 header and remembered in the browser. The mic records in the browser (a bright red disc while it does). With a speech
 server that has live streams (rocm-inference `--nemotron`), the words come into
 the message box while you speak: the box is read-only while the mic is on, a
-click on the mic stops it, the last words come, and Enter sends. Without live
+click on the mic stops it, the last words come, and the message is sent with no Enter. Without live
 streams the recording goes to `AI_ASR_URL` when the mic stops. Without a
 recognizer, or when it is not reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
