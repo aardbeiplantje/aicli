@@ -22,7 +22,7 @@ ARG FETCH_IMAGE=debian:trixie-slim
 # the modules at /, the templates and the web page under /ai. Copied into the images as /.
 FROM ${FETCH_IMAGE} AS fetch
 ARG AICLI_REPO=https://github.com/CowboyTim/aicli
-ARG AICLI_REF=08e5f7e7eb03454c90bbfc3cc8307a59cf54e6ce
+ARG AICLI_REF=6bf2b7745e8f47d3bf7d40ff47292dcecf7f9f97
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -34,7 +34,7 @@ RUN set -eux; \
     mkdir -p /out; \
     install -m 0755 "$tmp/src/ai.pl" /out/ai.pl; \
     install -m 0644 "$tmp/src/ai.pm" "$tmp/src/highlight.pm" "$tmp/src/live_speech.pm" "$tmp/src/md.pm" "$tmp/src/remote_agent.pm" \
-        "$tmp/src/remote_hub.pm" "$tmp/src/tui.pm" "$tmp/src/utils.pm" "$tmp/src/ui.pm" \
+        "$tmp/src/remote_hub.pm" "$tmp/src/remote_tools.pm" "$tmp/src/tui.pm" "$tmp/src/utils.pm" "$tmp/src/ui.pm" \
         "$tmp/src/worker.pm" /out/; \
     cp -r "$tmp/src/ai" /out/ai; \
     rm -rf "$tmp"
