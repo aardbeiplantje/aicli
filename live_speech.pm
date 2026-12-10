@@ -11,7 +11,8 @@ use strict; use warnings;
 no warnings 'once';  # $::ORIG_ENV and $::JSON are the chat's
 
 our $PIECE    = 2560;  # 80 ms of 16 kHz, 16-bit mono PCM: the stream's frame
-our $REVISE   = 32;    # seconds of audio a revision re-decodes: 0 for none, 2 to 60
+our $REVISE   = 8;     # seconds of audio a revision re-decodes: 0 for none, 2 to 60. At 32 s the server fell seconds behind on long speech
+                       # (2026-12-10); on the ten clips 8 s and 32 s have WER 4.6% and 5.3% (none: 5.3%)
 # The look-ahead is not sent: the server's model says which it takes and its default (1 for the English model, 3 for the 40-locale
 # successor, which takes 0, 3, 6 or 13).
 our $GREY     = "\033[38;5;245m";
