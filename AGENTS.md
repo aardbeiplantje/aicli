@@ -198,7 +198,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
 - December 2026, live speech (`/live FILE.wav`, `live_speech.pm`, `t/187`): a WAV file's audio goes to the speech server's live
   stream (rocm-inference `--nemotron`: `POST /v1/audio/streams`, the pieces, the server-sent events) in 80 ms pieces, one push at
   a time. The footer shows the words as they come (the tentative and revised ones grey, a replacement in place, a removal taken
-  out), and the text is printed at the end. The stream asks for `lookahead` 1 and `revise` 32 s (`$LOOKAHEAD`, `$REVISE`). Only
+  out), and the text is printed at the end. The stream asks for `revise` 32 s (`$REVISE`) and no `lookahead`: the server's model gives its own default (1 English, 3 the successor). Only
   files so far: the microphone's recorder writes its file at the end, so `/voice` still sends a whole recording. The `/live`
   client was checked against a fake server (`t/lib/FakeStreams.pm`), not yet against the served recognizer.
 - December 2026, the web page's live mic (`ai/ui/index.html`, `ui.pm`'s `/voice/live` routes, `t/188`): while the mic is on, the

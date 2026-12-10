@@ -230,7 +230,7 @@ my @events = (
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
     my $job = live_speech::open_stream(language => 'nl', open => sub {$opened = 1});
     loop::run(sub {$opened});
-    is((grep {m/^open /} log_lines())[0], 'open language=nl', 'open_stream: the language is sent with the open');
+    is((grep {m/^open /} log_lines())[0], 'open language=nl lookahead=none', 'open_stream: the language is sent with the open, no look-ahead');
     live_speech::cancel($job);
     FakeStreams::stop();
 }
@@ -240,7 +240,7 @@ my @events = (
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
     my $job = live_speech::open_stream(open => sub {$opened = 1});
     loop::run(sub {$opened});
-    is((grep {m/^open /} log_lines())[0], 'open language=none', 'open_stream: with no language, the open sends none');
+    is((grep {m/^open /} log_lines())[0], 'open language=none lookahead=none', 'open_stream: with no language, the open sends none');
     live_speech::cancel($job);
     FakeStreams::stop();
 }

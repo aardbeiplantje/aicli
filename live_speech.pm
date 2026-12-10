@@ -11,8 +11,9 @@ use strict; use warnings;
 no warnings 'once';  # $::ORIG_ENV and $::JSON are the chat's
 
 our $PIECE    = 2560;  # 80 ms of 16 kHz, 16-bit mono PCM: the stream's frame
-our $LOOKAHEAD = 1;    # the frames of 80 ms the encoder looks ahead: 0, 1, 6 or 13
 our $REVISE   = 32;    # seconds of audio a revision re-decodes: 0 for none, 2 to 60
+# The look-ahead is not sent: the server's model says which it takes and its default (1 for the English model, 3 for the 40-locale
+# successor, which takes 0, 3, 6 or 13).
 our $GREY     = "\033[38;5;245m";
 our $RESET    = "\033[0m";
 
@@ -248,7 +249,7 @@ sub open_stream {
 
 sub _open {
     my ($job) = @_;
-    my %body = (lookahead => $LOOKAHEAD, revise => $REVISE);
+    my %body = (revise => $REVISE);
     $body{language} = $job->{language} if length($job->{language} // '');
     $job->{reqs}{open} = _request($job, method => 'post', url => "$job->{base}/v1/audio/streams",
         data => _json()->encode(\%body),

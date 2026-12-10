@@ -121,7 +121,7 @@ is(status_of($r), 401, 'the live mic needs the token');
     open(my $lf, '<', $log) or die "$log: $!";
     my ($open_line) = grep {m/^open /} map {chomp; $_} <$lf>;
     close($lf);
-    is($open_line, 'open language=en', 'open: the mic sends the speech language, the default en');
+    is($open_line, 'open language=en lookahead=none', 'open: the mic sends the speech language, the default en, and no look-ahead');
 
     $r = request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => "\x01\x00\x01");
     is(status_of($r), 400, 'audio: an odd number of bytes is refused');

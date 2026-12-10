@@ -139,8 +139,9 @@ sub serve {
 
     if($method eq 'POST' and $path eq '/v1/audio/streams'){
         return _reply($c, 404, '{"error":{"message":"no such endpoint: /v1/audio/streams"}}') if $o->{no_streams};
-        my $language = eval {JSON::XS::decode_json($body)->{language}};  # the language the open sent (none: the line says so)
-        _log($log, 'open language='.(defined $language ? $language : 'none')) if $log;
+        my $sent = eval {JSON::XS::decode_json($body)};  # what the open sent (a key it did not send says none)
+        $sent = {} unless ref $sent eq 'HASH';
+        _log($log, 'open language='.($sent->{language} // 'none').' lookahead='.($sent->{lookahead} // 'none')) if $log;
         my $new = sprintf('str_%012x', int rand 2**40);  # each stream has its own id: the log is shared by the streams of a server
         return _reply($c, 201, qq({"id":"$new","object":"audio.stream","lookahead":1,"revise":32}));
     }
