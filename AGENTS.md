@@ -205,8 +205,10 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   words come into the message box as the speech server commits them. The box is read-only while the mic is on (Enter does not
   send; a click on the mic stops it, the last words come, the box is editable again, and the message is sent by itself: `liveEnd`
   calls the form's submit once, after an error-free end and only with text in the box). The page's audio
-  goes to `POST /voice/live` (the UI server opens a stream of `AI_ASR_URL`'s speech server through `live_speech.pm`), 160 ms per
-  request (`LIVE_PIECE`, 5120 bytes; `live_speech` cuts them into 80 ms pieces), then `POST .../end`; the page reads the words with
+  goes to `POST /voice/live` (the UI server opens a stream of `AI_ASR_URL`'s speech server through `live_speech.pm`), one request
+  at a time, each carrying the audio that came in while the one before was on its way (`LIVE_BATCH`, 10 s at most; `live_speech`
+  cuts them into 80 ms pieces), then `POST .../end`. The fixed 160 ms requests (`LIVE_PIECE`) fell behind the mic: each request is
+  a connection of its own, and the stream took about twice its audio's length to get it (purhie.log, 2026-12-10). The page reads the words with
   `GET .../ID` and closes the stream with `DELETE`. A stream is an account's own, at most 120 s of audio (`$LIVE_MAX_BYTES`, 413
   past it) and closed after 120 s unused (`$LIVE_IDLE`, swept when a stream opens). A recognizer with no live streams answers 501
   and the page sends the whole recording on stop, as before. The CLI has no live input yet: `/voice` still sends a whole recording.

@@ -1957,7 +1957,7 @@
   // --nemotron), the words go into the message box as they are said, and the box is read-only while the mic is on; the
   // message is sent once the mic is off and its last words are in (as Enter would send it, see liveEnd). Without one, the
   // recording is sent as WAV when the mic stops and the server's text goes to the chat, as it did before.
-  var LIVE_PIECE = 5120; // bytes a request carries: 160 ms of 16 kHz, 16-bit mono
+  var LIVE_BATCH = 320000; // most bytes a request carries: 10 s of 16 kHz, 16-bit mono (the audio that came in while the one before was on its way)
 
   function startRec() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1977,7 +1977,7 @@
         chunks: [],                // the audio until the stream is open; the whole recording when there is no live stream
         pending: [], bytes: new Uint8Array(0), // live: the audio not yet converted, and the PCM not yet sent
         live: null,                // null: opening; true: a live stream; false: none
-        id: null, chain: Promise.resolve(), failed: false, stopping: false,
+        id: null, sending: false, ending: false, failed: false, stopping: false,
         prefix: "", words: "", timer: 0, busy: false, done: false, stopAt: 0,
         sendWhenDone: false        // the mic was turned off by the user: the message goes when its last words are in
       };
@@ -2047,30 +2047,44 @@
     });
   }
 
-  // the converted audio, in pieces of LIVE_PIECE, one request at a time (the order matters); the end says so
+  // the converted audio goes out one request at a time (the order matters). Each request carries all the audio that came in while
+  // the one before was on its way (up to LIVE_BATCH): a request is a connection of its own, so pieces of a fixed size fell behind
+  // the mic, and the words came seconds late. The end follows the last of the audio.
   function liveFlush(r, final) {
     while (r.pending.length) { var d = r.pending.shift(); r.bytes = joinBytes(r.bytes, pcm16(resample(d, r.rate))); }
-    while (r.bytes.length >= LIVE_PIECE || (final && r.bytes.length)) {
-      var n = Math.min(LIVE_PIECE, r.bytes.length);
-      var piece = r.bytes.slice(0, n);
+    if (final) { r.ending = true; }
+    liveNext(r);
+  }
+
+  // the next request, when none is on its way and the stream is not over: the audio waiting, else the end
+  function liveNext(r) {
+    if (r.sending || r.failed || r.done || r.id === null) { return; }
+    var what = "/audio", body = null;
+    if (r.bytes.length) {
+      var n = Math.min(LIVE_BATCH, r.bytes.length);
+      body = r.bytes.slice(0, n);
       r.bytes = r.bytes.slice(n);
-      liveSend(r, "/audio", piece);
+    } else if (r.ending && !r.endSent) {
+      r.endSent = true;
+      what = "/end";
+    } else {
+      return;
     }
-    if (final && !r.endSent) { r.endSent = true; liveSend(r, "/end", null); }
+    r.sending = true;
+    liveSend(r, what, body);
   }
 
   function liveSend(r, what, body) {
-    r.chain = r.chain.then(function () {
-      if (r.failed) { return; }
-      return fetch("/voice/live/" + r.id + what, {
-        method: "POST",
-        headers: body ? { "Content-Type": "application/octet-stream" } : {},
-        body: body || undefined
-      }).then(function (resp) {
-        if (!resp.ok) {
-          return resp.json().catch(function () { return {}; }).then(function (j) { liveEnd(r, j.error || resp.statusText); });
-        }
-      });
+    fetch("/voice/live/" + r.id + what, {
+      method: "POST",
+      headers: body ? { "Content-Type": "application/octet-stream" } : {},
+      body: body || undefined
+    }).then(function (resp) {
+      if (!resp.ok) {
+        return resp.json().catch(function () { return {}; }).then(function (j) { liveEnd(r, j.error || resp.statusText); });
+      }
+      r.sending = false;
+      liveNext(r);
     }).catch(function (err) { liveEnd(r, String(err)); });
   }
 
