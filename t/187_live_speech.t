@@ -223,6 +223,28 @@ my @events = (
     FakeStreams::stop();
 }
 
+# the speech language goes with the open when it is given (the mic's, from the account's settings); with none, the open has none
+{
+    unlink $log;
+    my ($opened);
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
+    my $job = live_speech::open_stream(language => 'nl', open => sub {$opened = 1});
+    loop::run(sub {$opened});
+    is((grep {m/^open /} log_lines())[0], 'open language=nl', 'open_stream: the language is sent with the open');
+    live_speech::cancel($job);
+    FakeStreams::stop();
+}
+{
+    unlink $log;
+    my ($opened);
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
+    my $job = live_speech::open_stream(open => sub {$opened = 1});
+    loop::run(sub {$opened});
+    is((grep {m/^open /} log_lines())[0], 'open language=none', 'open_stream: with no language, the open sends none');
+    live_speech::cancel($job);
+    FakeStreams::stop();
+}
+
 # a stream that does not open: the open callback gets the reason and the HTTP status (404: no live streams), done gets it too
 {
     unlink $log;

@@ -765,7 +765,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_ASR_URL` | OpenAI compatible transcription endpoint of the web page's live mic (its stream routes sit beside it: rocm-inference `--nemotron`) and, unless `AI_ASR_FILE_URL` is set, of `/voice` (FastFlowLM: `http://localhost:52625/v1/audio/transcriptions`) | none: no voice |
 | `AI_ASR_FILE_URL` | the recognizer of a recording as a whole file: `/voice`, the `transcribe` tool, the mic's speech models (FastFlowLM's whisper-v3:turbo: `http://localhost:52625/v1/audio/transcriptions`) | `AI_ASR_URL` |
 | `AI_ASR_MODEL` | model name sent to the transcription endpoint (on the page, the speech model chosen in the settings wins over it) | whisper-v3:turbo |
-| `AI_ASR_LANGUAGE` | language of the speech sent to the transcription endpoint, a code such as `en` or `nl`; `auto` (or empty) sends none and the recognizer detects it (on the page, the language chosen in the settings wins over it) | en |
+| `AI_ASR_LANGUAGE` | language of the speech sent to the transcription endpoint, a code such as `en` or `nl`; `auto` (or empty) sends none and the recognizer detects it (on the page, the language chosen in the settings wins over it; the live mic sends the same language with its stream) | en |
 | `AI_ASR_PROMPT` | words for the recognizer to spell as given, e.g. `Code me, Perl` (sent with every recognition) | none |
 | `AI_VOICE_SECONDS` | length of a timed `/voice` recording, in seconds (no terminal, or `/voice <seconds>`) | 5 |
 | `AI_VOICE_PAUSE` | silence after speech that ends a push-to-talk recording, in seconds | 1.2 |

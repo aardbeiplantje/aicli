@@ -231,9 +231,13 @@ sub _new_job {
 }
 
 # Opens a live stream (its audio comes in with push_audio, and ends with end_audio). Returns the job, for cancel().
+# language: the locale of the speech, a code such as en or nl (or auto); it is sent with the open when it is given. The server's
+# model decides what it takes (the English model takes en and auto).
 sub open_stream {
     my (%cb) = @_;
+    my $language = delete $cb{language};
     my $job = _new_job(%cb);
+    $job->{language} = $language;
     if(!defined $job->{base}){
         _finish($job, undef, "no speech server is set (AI_ASR_URL)");
         return $job;
@@ -244,8 +248,10 @@ sub open_stream {
 
 sub _open {
     my ($job) = @_;
+    my %body = (lookahead => $LOOKAHEAD, revise => $REVISE);
+    $body{language} = $job->{language} if length($job->{language} // '');
     $job->{reqs}{open} = _request($job, method => 'post', url => "$job->{base}/v1/audio/streams",
-        data => _json()->encode({lookahead => $LOOKAHEAD, revise => $REVISE}),
+        data => _json()->encode(\%body),
         headers => _headers('Content-Type: application/json', 'Accept: application/json'), timeout => 30,
         on_done => sub {
             my ($r) = @_;

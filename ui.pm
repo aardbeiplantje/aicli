@@ -1542,7 +1542,11 @@ sub _live_open {
     _live_sweep();
     my $id = 'l'.(++$LIVE_SEQ).'_'.sprintf('%06x', int rand 0xffffff);
     my $l = $LIVE{$id} = {acct => $acct, at => Time::HiRes::time(), words => [], done => 0, bytes => 0};
+    # the speech language the account chose on the page (its default: en, or AI_ASR_LANGUAGE), as the recognizer takes it
+    my $owner = _locale_of($acct);
+    my $language = ai::asr_language(defined $owner ? ai::locale_settings($owner)->{speech_language} : undef);
     my $job = live_speech::open_stream(
+        language => $language,
         open => sub {
             my ($job, $why, $code) = @_;
             if(defined $why){

@@ -1250,7 +1250,8 @@ models the recognizer lists as transcription models (its C</v1/models>); with no
 listed the default is used. B<AI_ASR_LANGUAGE> is the language of the speech, a code
 such as C<en> or C<nl> (the default is C<en>: with the language left to the recognizer
 it heard English as Icelandic); C<auto> sends none, and the recognizer detects it. On
-the web page the language can be chosen in the settings. B<AI_ASR_PROMPT> is sent with every
+the web page the language can be chosen in the settings, and the live mic sends it with each stream (the English live model takes
+C<en> or C<auto>; another language is refused, and the mic says so). B<AI_ASR_PROMPT> is sent with every
 recognition as the prompt of the recognizer: words it should spell as given
 (names, C<Code me>, C<Perl>), it biases the spelling and does not change the
 rest.

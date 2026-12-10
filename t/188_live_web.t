@@ -112,11 +112,16 @@ is(status_of($r), 401, 'the live mic needs the token');
 {
     unlink $log;
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
+    local $::ORIG_ENV{AI_ASR_LANGUAGE} = undef;  # the default speech language, en
 
     $r = request('POST', '/voice/live', cookie => $OK, raw => $as_a);
     is(status_of($r), 201, 'open: the stream is open');
     my $id = json_of($r)->{id};
     ok(defined $id && $id =~ m/\Al\d+_[0-9a-f]+\z/, 'open: the stream has an id of the server');
+    open(my $lf, '<', $log) or die "$log: $!";
+    my ($open_line) = grep {m/^open /} map {chomp; $_} <$lf>;
+    close($lf);
+    is($open_line, 'open language=en', 'open: the mic sends the speech language, the default en');
 
     $r = request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => "\x01\x00\x01");
     is(status_of($r), 400, 'audio: an odd number of bytes is refused');
