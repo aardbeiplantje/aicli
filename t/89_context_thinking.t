@@ -62,6 +62,77 @@ use TestAI;
     ok(!exists $req->{chat_template_kwargs} && !exists $req->{reasoning_budget}, "request: openai is not sent the server's options");
 }
 
+# a level (the page's menu, /thinking, the model's thinking tool): the request's reasoning_effort
+{
+    TestAI::setup(AI_LOCAL_SERVER => 'http://127.0.0.1:9/v1/', AI_MODEL => 'm', AI_SUMMARY_CHUNKS => 1);
+    my @got;
+    local $ai::EVENT_SINK = sub { push @got, [@_] };
+    is(ai::thinking_session(), '', "level: no setting of the session is ''");
+    my $out = TestAI::capture {ai::handle_command("/thinking Medium")};
+    like($out, qr/thinking: medium \(session\)/, "level: /thinking takes a level");
+    is(ai::thinking_setting(), 'medium', "level: the setting");
+    is(ai::thinking_session(), 'medium', "level: the session's own");
+    is_deeply($got[-1], ['thinking', {level => 'medium'}], "level: the page hears of it");
+    my $req = $::JSON->decode(ai::build_request([{role => 'user', content => 'hi'}]));
+    is($req->{reasoning_effort}, 'medium', "level: sent as reasoning_effort");
+    ok($req->{chat_template_kwargs}{enable_thinking}, "level: with thinking on");
+    ok(!exists $req->{reasoning_budget}, "level: no budget of tokens beside it");
+    is(ai::set_thinking('off'), 'off', "level: set_thinking gives the setting");
+    $req = $::JSON->decode(ai::build_request([{role => 'user', content => 'hi'}]));
+    ok(!exists $req->{reasoning_effort} && !$req->{chat_template_kwargs}{enable_thinking}, "level: off is no level, thinking off");
+    is(ai::set_thinking('1500'), 1500, "level: a budget of tokens too");
+    is_deeply($got[-1], ['thinking', {level => 1500}], "level: the page hears of the budget");
+    is(ai::set_thinking('default'), undef, "level: default is the configured one again");
+    ok(!-e "$ai::AI_SESSION_DIR/thinking", "level: default takes the session's file away");
+    is_deeply($got[-1], ['thinking', {level => ''}], "level: the page hears of the default as ''");
+    my $n = @got;
+    my $err = eval {ai::set_thinking('lots'); 1} ? '' : $@;
+    like($err, qr/^thinking: on, off, low/, "level: anything else is refused");
+    is(scalar(@got), $n, "level: nothing sent for a refusal");
+    {
+        local $ai::AI_SESSION_DIR = undef;
+        $err = eval {ai::set_thinking('low'); 1} ? '' : $@;
+        like($err, qr/no session/, "level: no session, nothing to keep it in");
+    }
+}
+# the providers: openai takes reasoning_effort as it is, openrouter in its reasoning object
+{
+    TestAI::setup(AI_API_KEY => 'sk-proj-x', AI_LOCAL_SERVER => undef, AI_THINKING => 'high', AI_MODEL => 'gpt', AI_SUMMARY_CHUNKS => 1);
+    my $req = $::JSON->decode(ai::build_request([{role => 'user', content => 'hi'}]));
+    is($req->{reasoning_effort}, 'high', "level: openai is sent reasoning_effort");
+    ok(!exists $req->{chat_template_kwargs}, "level: and not the server's options");
+    TestAI::setup(AI_API_KEY => 'sk-or-x', AI_LOCAL_SERVER => undef, AI_THINKING => 'low', AI_MODEL => 'x/y', AI_SUMMARY_CHUNKS => 1);
+    $req = $::JSON->decode(ai::build_request([{role => 'user', content => 'hi'}]));
+    is_deeply($req->{reasoning}, {effort => 'low'}, "level: openrouter is sent its reasoning object");
+    ok(!exists $req->{reasoning_effort}, "level: and not reasoning_effort");
+}
+# the model's thinking tool: the session's setting, not for a sub-agent
+{
+    TestAI::setup(AI_LOCAL_SERVER => 'http://127.0.0.1:9/v1/', AI_MODEL => 'm', AI_TOOL_CALLS => 'native', AI_SUMMARY_CHUNKS => 1);
+    my %names = map {($_->{function}{name} => 1)} @{tools::native_list()};
+    ok($names{thinking}, "tool: offered in the terminal");
+    my @got;
+    local $ai::EVENT_SINK = sub { push @got, [@_] };
+    %names = map {($_->{function}{name} => 1)} @{tools::native_list()};
+    ok($names{thinking}, "tool: offered in the web interface");
+    is(tools::thinking_4b1e(['High']), "thinking is now high, from your next request on\n", "tool: a level, in any case");
+    is(ai::thinking_setting(), 'high', "tool: the session's setting");
+    is_deeply($got[-1], ['thinking', {level => 'high'}], "tool: the page hears of it");
+    like(tools::thinking_4b1e(['default']), qr/^thinking is now the default \(/, "tool: default");
+    is(ai::thinking_session(), '', "tool: default takes the session's own away");
+    my $n = @got;
+    my $err = eval {tools::thinking_4b1e(['4000']); 1} ? '' : $@;
+    like($err, qr/the level is one of/, "tool: a budget of tokens is not one of its levels");
+    $err = eval {tools::thinking_4b1e(['on']); 1} ? '' : $@;
+    like($err, qr/the level is one of/, "tool: nor is on");
+    is(scalar(@got), $n, "tool: nothing sent for a refusal");
+    {
+        local $ai::IN_AGENT = 1;
+        my %sub = map {($_->{function}{name} => 1)} @{tools::native_list(exclude => ['agent', 'image'])};
+        ok(!$sub{thinking}, "tool: a sub-agent does not have it");
+    }
+}
+
 # a long session: compactions keep the first request, are recorded, /context shows them
 {
     TestAI::setup(AI_CONTEXT_TOKENS => 3000, AI_CONTEXT_SUMMARY => 1, AI_SUMMARY_CHUNKS => 1);

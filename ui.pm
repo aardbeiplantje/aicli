@@ -407,6 +407,7 @@ sub _master_state {
         position => _position_data($acct), # the device's position, while it is fresh (the page's "use my position")
         speech  => _speech_data($acct), # the mic's speech model: the account's choice, the default, the recognizer's list
         model   => $model_of{$name} // '',
+        thinking => (length($name) ? ai::thinking_session("$ai::SESSIONS_DIR/$name") : ''), # the session's own ('' the default): the menu
         tools   => _tool_totals($name), # the session's tool calls and their time (the page's header)
         busy    => ($w && $w->{busy}) ? \1 : \0,
         queued  => $w ? $w->{pending} : 0,
@@ -1159,6 +1160,7 @@ sub _state {
     return {
         session => $ai::AI_SESSION // '',
         model   => ai::current_label(),
+        thinking => ai::thinking_session(),  # the session's thinking ('' for the default): the menu's choice
         busy    => $ai::BUSY ? \1 : \0,
         queued  => scalar(@queue),
         voice   => $voice // 'unknown',
@@ -1953,6 +1955,17 @@ sub _dispatch {
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
         my $q = _to_active({model => $id});
         return _json($cn, 503, {error => "no session to switch the model of"}) unless defined $q;
+        return _json($cn, 202, {queued => $q});
+    }
+    # the session's thinking (the menu): its worker sets it at once, also while a turn runs (its next request takes it)
+    if($p eq '/thinking' and $m eq 'POST'){
+        my $d = eval {$::JSON->decode($body)};
+        my $level = ref($d) eq 'HASH' ? $d->{level} : undef;
+        return _json($cn, 400, {error => 'a JSON object with the level is wanted: default, off, low, medium or high'})
+            unless defined $level and !ref($level) and $level =~ m/\A(?:default|on|off|low|medium|high|\d{1,7})\z/;
+        return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
+        my $q = _to_active({thinking => $level});
+        return _json($cn, 503, {error => "no session to set the thinking of"}) unless defined $q;
         return _json($cn, 202, {queued => $q});
     }
     # a file for the active session's project, kept in its uploads/ (a new name when that one is taken): the

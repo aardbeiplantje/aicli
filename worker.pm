@@ -6,7 +6,7 @@ package worker;
 #
 # The socket carries one JSON object per line:
 #   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model", "lang": "code"}, {"model": "provider/id"},
-#                     {"models": 1}, {"state": 1}, {"abort": 1}, {"rewind": N}
+#                     {"thinking": "level"}, {"models": 1}, {"state": 1}, {"abort": 1}, {"rewind": N}
 #   worker -> master: {"event": "text", "data": {"text": "..."}}, ...
 # The events are the ones of the web page (ui::publish). The worker ends when
 # the master closes the socket: after its turn, or at once when a turn runs.
@@ -102,6 +102,12 @@ sub _message {
         push @ui::queue, $text;
     } elsif (exists $m->{model}) {
         push @ui::queue, {model => $m->{model}};
+    } elsif (exists $m->{thinking}) {
+        # at once, also while a turn runs: the next request takes it (the page hears of it: the thinking event)
+        if (!eval {ai::set_thinking($m->{thinking}); 1}) {
+            (my $why = $@ // '') =~ s/\s+\z//;
+            ui::publish(failed => {text => $why});
+        }
     } elsif ($m->{models}) {
         push @ui::queue, {models => 1};
     } elsif (exists $m->{audio}) {

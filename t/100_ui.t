@@ -413,6 +413,27 @@ SKIP: {
     $ui::OUTBOX = [];
 }
 
+# --- the thinking of the session (the menu): its worker sets it at once ---------
+
+{
+    $ui::active = 'test-session';
+    my $r = request('POST', '/thinking', body => '{"level":"low"}');
+    is(status_of($r), 401, "thinking: needs the token");
+    $ui::OUTBOX = [];
+    $r = request('POST', '/thinking', cookie => $ok_cookie, body => '{"level":"low"}');
+    is(status_of($r), 202, "thinking: a level is accepted");
+    is_deeply($ui::OUTBOX->[0], ['test-session', {thinking => 'low'}], "thinking: sent to the session's worker");
+    $r = request('POST', '/thinking', cookie => $ok_cookie, body => '{"level":"default"}');
+    is(status_of($r), 202, "thinking: default is accepted");
+    for my $bad ('{"level":"lots"}', '{"level":["low"]}', '{}', 'not json') {
+        $r = request('POST', '/thinking', cookie => $ok_cookie, body => $bad);
+        is(status_of($r), 400, "thinking: $bad is refused");
+    }
+    is(scalar(@$ui::OUTBOX), 2, "thinking: nothing else was sent");
+    $ui::OUTBOX = [];
+    ok(exists ui::_state()->{thinking}, "thinking: the state has the session's setting");
+}
+
 # --- the revert: the last n exchanges go out of the chat (the worker does it) ---
 
 {

@@ -269,6 +269,13 @@
   <div id="menu">
     <div class="group">
       <label>model <select id="model" aria-label="model" title="model"></select></label>
+      <label>thinking <select id="thinking" aria-label="thinking" title="how much the model thinks before it answers (this session)">
+        <option value="default">default</option>
+        <option value="off">off</option>
+        <option value="low">low</option>
+        <option value="medium">medium</option>
+        <option value="high">high</option>
+      </select></label>
     </div>
     <div class="group">
       <label>project <select id="project" aria-label="project" title="project"></select></label>
@@ -447,6 +454,7 @@
   window.addEventListener("resize", function () { if (stick) { scrollEnd(); } });
   var status = document.getElementById("status");
   var model = document.getElementById("model");
+  var thinking = document.getElementById("thinking");
   var session = document.getElementById("session");
   var project = document.getElementById("project");
   var agentlist = document.getElementById("agentlist");
@@ -899,6 +907,30 @@
     }).catch(function (err) { add("error", String(err)); });
   });
 
+  // the session's thinking: '' is the default (AI_THINKING, else the provider's own). A value the list
+  // lacks (on, or a budget of tokens set with /thinking) is added, as it is
+  function setThinking(level) {
+    if (level === undefined || level === null) { return; }
+    var v = level === "" ? "default" : String(level);
+    var has = Array.prototype.some.call(thinking.options, function (o) { return o.value === v; });
+    if (!has) {
+      var o = document.createElement("option");
+      o.value = v;
+      o.textContent = /^\d+$/.test(v) ? v + " tokens" : v;
+      thinking.appendChild(o);
+    }
+    thinking.value = v;
+  }
+  thinking.addEventListener("change", function () {
+    fetch("/thinking", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ level: thinking.value })
+    }).then(function (r) {
+      if (!r.ok) { return r.json().then(function (j) { add("error", j.error || r.statusText); }); }
+    }).catch(function (err) { add("error", String(err)); });
+  });
+
   // a project is shown by its name, not as account/project: the account is an ID the user does not need
   // to see. Two projects of one name in different accounts (the local operator sees all) are shown in
   // full, so they can be told apart. projNames: the full names of the last lists (the sessions event).
@@ -1303,6 +1335,7 @@
 
   function setState(s) {
     setCurrent(s.model);
+    setThinking(s.thinking);
     if (s.session !== currentSession) { currentSession = s.session; jobsOpen = {}; jobDetails = {}; }
     renderJobs(s.jobs);
     toolStats = s.tools || null;
@@ -1484,6 +1517,8 @@
   es.addEventListener("theme", function (e) { setTheme(JSON.parse(e.data).text, false); });
   // the model the chat uses now (a switch made in a turn takes effect at the next one)
   es.addEventListener("model", function (e) { setCurrent(JSON.parse(e.data).text); });
+  // the thinking changed: the menu, /thinking or the model itself (its thinking tool)
+  es.addEventListener("thinking", function (e) { setThinking(JSON.parse(e.data).level); });
   es.addEventListener("models", function (e) {
     var d = JSON.parse(e.data);
     setModel(d.current, d.list || []);

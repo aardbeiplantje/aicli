@@ -48,8 +48,9 @@ framework.
   threshold of the context window (right after an answer, or before a request).
   The first request is kept word for word in the summary, every compaction is
   recorded, `/context` shows the state
-- **Reasoning control**: `AI_THINKING` or `/thinking` turns the reasoning of the
-  model on, off or into a token budget, per session
+- **Reasoning control**: `AI_THINKING`, `/thinking`, the web menu's thinking
+  select or the model itself (its `thinking` tool) sets the reasoning of the model
+  per session: on, off, a level (low, medium, high) or a token budget
 - **Voice**: `/voice` records from the microphone: Enter starts; while you talk
   the footer shows the words recognized so far (local recognizer, FastFlowLM on
   the NPU, `AI_ASR_URL`); Enter sends now, a pause after speech sends it
@@ -191,7 +192,7 @@ the model:
 | `/voice [seconds]` | record from the microphone, recognize it (`AI_ASR_FILE_URL`, else `AI_ASR_URL`) and send it; push to talk: Enter starts, Enter or a pause sends, Esc cancels |
 | `/live FILE.wav` | transcribe a WAV file live: the words as the speech server commits them (the stream routes of `AI_ASR_URL`, rocm-inference `--nemotron`); the tentative ones grey |
 | `/context [summary]` | how full the context is, its compactions and the thinking setting; `summary` shows the last summary of the older messages |
-| `/thinking [on\|off\|<tokens>\|default]` | the reasoning of the model for this session |
+| `/thinking [on\|off\|low\|medium\|high\|<tokens>\|default]` | the reasoning of the model for this session (a level is sent as `reasoning_effort`) |
 | `/thinking-view [spin\|text\|off]` | how the thinking is shown, for this run: a spinner, streamed, or hidden |
 | `/system <text>` | add a system message |
 | `/files [regex]` | add matching files of the current directory to the conversation (`.aiignore` is respected) |
@@ -214,7 +215,7 @@ output streams over server-sent events, the input comes in by POST. The default
 port is 8080, on `127.0.0.1`. The address is printed with a token; open that
 address once and the browser keeps the token in a cookie (`aicli_token`,
 HttpOnly, SameSite=Lax: Strict is not sent after a link from another app, such as the QR code scan on a phone). The API of the page is `GET /events` (the stream),
-`POST /message`, `POST /voice` (a WAV recording), `GET /voice/live` (the web mic's live stream: a WebSocket, its audio in binary messages and the words back), `POST /abort`, `GET /state`,
+`POST /message`, `POST /thinking` (`{"level": ...}`: the menu's thinking select), `POST /voice` (a WAV recording), `GET /voice/live` (the web mic's live stream: a WebSocket, its audio in binary messages and the words back), `POST /abort`, `GET /state`,
 `POST /session` (`{"name": ...}` to switch, `{"new": true}` for a new session;
 the session select in the menu lists the sessions of every directory, newest
 first). It continues the last session used in this directory, as `-c` does,
@@ -313,6 +314,7 @@ The slow tools (`convert`, `generate_image`, `speech`, `generate_audio`, `genera
 | `perl` | Perl code, with the modules of the image (PDL, Audio::Wav) | `eval` in a forked child, or `Safe->reval` with `AI_PERL_SAFE` (no modules there) |
 | `fetch` | a web page as text, links as `[text](url)` | async HTTP in the event loop |
 | `search` | web search through your SearXNG instance | async HTTP, only offered with `AI_SEARXNG_URL` |
+| `thinking` | set how long the model thinks, from its next request on (the next steps of this answer too): `off`, `low`, `medium`, `high` or `default`; kept for the session, the page's menu shows it | the session's `thinking` file, main chat only (terminal and web) |
 | `theme` | switch the colours of the web interface to one of its names (a look only, for this page); only in the web interface | an event to the page, main chat only |
 | `list_sessions` | the sessions of this session's project, newest first, with their age and first message; this one is marked; an optional name filter; only in the web interface | reads the session directories, main chat only |
 | `create_session` | make an empty session in this session's project (the given name, or a generated one); it is listed at once; `rename_session` names it, `switch_session` goes to it; only in the web interface. No delete: the model cannot remove a session | an event to the master, which makes it; main chat only |
@@ -774,7 +776,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_JOB_HISTORY` | archived jobs kept per session (the newest; the file `jobs` of the session) | 200 |
 | `AI_VOICE_MAX` | longest push-to-talk recording, in seconds | 60 |
 | `AI_AUTO_COMPACT` | compact right after an answer when the conversation is over the threshold; 0: only before a request | 1 |
-| `AI_THINKING` | the reasoning of the model: `on`, `off` or a token budget; `/thinking` sets it per session | a local server: a budget of 2048 tokens; others: their default |
+| `AI_THINKING` | the reasoning of the model: `on`, `off`, a level (`low`, `medium`, `high`: the request's `reasoning_effort`, OpenRouter's `reasoning.effort`) or a token budget; `/thinking`, the web menu and the model's `thinking` tool set it per session | a local server: a budget of 2048 tokens; others: their default |
 | `AI_TOKEN_BUDGET` | max tokens a session may use | no limit |
 | `AI_USAGE` | 0: don't ask the API for token usage | 1 |
 | `AI_SHOW_USAGE` | 1 shows the usage line after each answer, 0 hides it | shown, except while the footer is on |

@@ -2050,9 +2050,10 @@ sub prune_tool_results {
 # dropped: AI_CONTEXT_SUMMARY=0, or when the summary fails). The recent
 # messages stay as they are, removed messages go to the "chat.archive" file.
 # Returns true when the conversation was changed.
-# The reasoning of the model: 'on', 'off', a token budget (a number), or undef
-# for what the server does. The session's choice (the file "thinking", set by
-# /thinking) wins over AI_THINKING.
+# The reasoning of the model: 'on', 'off', a level ('low', 'medium', 'high': the
+# request's reasoning_effort), a token budget (a number), or undef for what the
+# server does. The session's choice (the file "thinking", set by /thinking, the
+# page's menu or the model's thinking tool) wins over AI_THINKING.
 sub thinking_setting {
     my $v = defined $AI_SESSION_DIR ? slurp("$AI_SESSION_DIR/thinking") : undef;
     $v = undef if defined $v and $v !~ m/\S/;
@@ -2062,8 +2063,38 @@ sub thinking_setting {
     return undef unless length $v;
     return 'on'  if $v =~ m/^(?:on|yes|true|1)$/i;
     return 'off' if $v =~ m/^(?:off|no|false|0)$/i;
+    return lc $v if $v =~ m/^(?:low|medium|high)$/i;
     return int($v) if $v =~ m/^\d+$/;
     return undef;
+}
+
+# The session's own thinking setting (its file), or '' for none (the default: AI_THINKING, else the server's).
+# Of this session, or of the session directory given (the web interface's master: its page's state)
+sub thinking_session {
+    my ($dir) = @_;
+    $dir //= $AI_SESSION_DIR;
+    my $v = defined $dir ? slurp("$dir/thinking") : undef;
+    return '' unless defined $v and $v =~ m/\S/;
+    local $AI_SESSION_DIR = undef;
+    local $::ORIG_ENV{AI_THINKING} = $v;
+    return thinking_setting() // '';
+}
+
+# Sets the session's thinking: on, off, low, medium, high, a token budget, or default (the session's choice taken away).
+# The next request takes it (in a turn too: each step of the tool loop is a request). Dies with the reason on a bad value.
+# The page hears of it (the thinking event).
+sub set_thinking {
+    my ($v) = @_;
+    $v = lc(utils::trim($v // ''));
+    die "thinking: on, off, low, medium, high, a token budget, or default\n" unless $v =~ m/^(?:default|on|off|low|medium|high|\d+)$/;
+    die "thinking: there is no session to keep it in\n" unless defined $AI_SESSION_DIR;
+    if($v eq 'default'){
+        unlink("$AI_SESSION_DIR/thinking");
+    } else {
+        spew("$AI_SESSION_DIR/thinking", $v);
+    }
+    emit(thinking => {level => thinking_session()});
+    return thinking_setting();
 }
 
 sub thinking_text {
@@ -3823,28 +3854,25 @@ our @COMMANDS;
         },
     },
     '/thinking' => {
-        usage => '/thinking [on|off|<tokens>|default]',
-        help  => 'the reasoning of the model in this session: on, off, a token budget, or the default',
+        usage => '/thinking [on|off|low|medium|high|<tokens>|default]',
+        help  => 'the reasoning of the model in this session: on, off, a level (low, medium, high), a token budget, or the default',
         run   => sub {
             my ($args) = @_;
             $args = lc(utils::trim($args // ''));
             if(length $args){
-                if($args eq 'default'){
-                    unlink("$AI_SESSION_DIR/thinking");
-                } elsif($args =~ m/^(?:on|off|\d+)$/){
-                    if(!eval {spew("$AI_SESSION_DIR/thinking", $args); 1}){
-                        print "Failed to set thinking: $@";
-                        return 0;
-                    }
-                } else {
-                    print "Usage: /thinking on|off|<tokens>|default\n";
+                if($args !~ m/^(?:default|on|off|low|medium|high|\d+)$/){
+                    print "Usage: /thinking on|off|low|medium|high|<tokens>|default\n";
+                    return 0;
+                }
+                if(!eval {set_thinking($args); 1}){
+                    print "Failed to set thinking: $@";
                     return 0;
                 }
             }
             print "thinking: ".thinking_text()."\n";
             return 0;
         },
-        complete => sub {return +{map {($_ => sub {0})} qw(on off default)}},
+        complete => sub {return +{map {($_ => sub {0})} qw(on off low medium high default)}},
     },
     '/thinking-view' => {
         usage => '/thinking-view [spin|text|off]',
@@ -5307,10 +5335,12 @@ sub req {
         if ai::native_calls();
     # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
     $req->{tool_choice} = 'none' if $ai::ANSWER_ONLY and $req->{tools};
-    # the reasoning of the model, when it is set (/thinking, AI_THINKING)
+    # the reasoning of the model, when it is set (/thinking, the page's menu, the model's thinking tool, AI_THINKING): a level is
+    # the request's reasoning_effort (rocm-inference: a thinking budget of --thinking-low, -medium, -high; 2048, 8192, none)
     if(defined(my $th = ai::thinking_setting())){
         $req->{chat_template_kwargs} = {enable_thinking => $th eq 'off' ? $Types::Serialiser::false : $Types::Serialiser::true};
         $req->{reasoning_budget} = $th + 0 if $th =~ m/^\d+$/;
+        $req->{reasoning_effort} = $th if $th =~ m/^(?:low|medium|high)$/;
     } elsif ($AI_PROVIDER eq 'local' or $PROVIDERS{$AI_PROVIDER}{local}) {
         # no setting: a local server thinks as long as it likes, so a cap of 2048 tokens
         $req->{reasoning_budget} = 2048;
@@ -5332,6 +5362,8 @@ sub req {
     # Provider-specific options
     $req->{provider} = {only => [split m/ +/m, $::ORIG_ENV{OPENROUTER_PROVIDER}]}
         if length($::ORIG_ENV{OPENROUTER_PROVIDER})//"";
+    # a thinking level: OpenRouter's own reasoning object has it
+    $req->{reasoning} = {effort => delete $req->{reasoning_effort}} if defined $req->{reasoning_effort};
     return $req;
 }
 
@@ -6268,6 +6300,18 @@ EOb
         required => ["name"],
         # a look of the web page: the terminal has none, and a sub-agent is not asked
         available => sub {($EVENT_SINK and !$IN_AGENT) ? 1 : 0},
+    },
+    thinking => {
+        description => "set how long you think before you answer, from your next request on (the next steps of this answer too): "
+            ."off, low (a short budget), medium, high (the longest), or default (as configured). It stays for this session until you "
+            ."or the user change it, and the user sees it. Think more for a hard problem, less for a quick question",
+        syntax => "///THINKING_4b1e+EO_c58d\n{{level}}\nEO_c58d[LENGTH({{level}})]\nTHINKING_4b1e",
+        properties  => {
+            "level" => {type => "string", enum => [qw(off low medium high default)], description => "The level"},
+        },
+        required => ["level"],
+        # the session's setting: a sub-agent does not change the one of the chat it works for
+        available => sub {$IN_AGENT ? 0 : 1},
     },
     rename_session => {
         description => "rename this session (its name in the web interface's list). It is done when this answer is over, not at once. Only in the web interface",
@@ -8074,6 +8118,16 @@ sub theme_5c2e {
         unless grep {$_ eq $name} @ai::THEMES;
     ai::emit(theme => {text => $name});
     return "the web interface is now $name\n";
+}
+
+# thinking: the model sets the session's thinking (ai::set_thinking), from its next request on
+sub thinking_4b1e {
+    my ($t_args) = @_;
+    my $level = lc(utils::trim($t_args->[0] // ''));
+    die "the level is one of: off, low, medium, high, default\n" unless $level =~ m/^(?:off|low|medium|high|default)$/;
+    ai::set_thinking($level);
+    return "thinking is now ".($level eq 'default' ? "the default (".(ai::thinking_setting() // 'the server\'s own').")" : $level)
+        .", from your next request on\n";
 }
 
 # rename_session: the page renames this session when its answer is over (the master does it:

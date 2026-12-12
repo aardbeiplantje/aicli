@@ -80,6 +80,19 @@ print {$master} $::JSON->encode({text => '/help'})."\n";
 $read_until->(sub { grep {$_->{event} eq 'failed'} @events });
 ok((grep {$_->{event} eq 'failed'} @events), "a slash command is refused");
 
+# the thinking of the session (the page's menu): set at once, the page hears of it
+print {$master} $::JSON->encode({thinking => 'medium'})."\n";
+@events = ();
+$read_until->(sub { grep {$_->{event} eq 'thinking'} @events });
+my ($th) = grep {$_->{event} eq 'thinking'} @events;
+is_deeply($th && $th->{data}, {level => 'medium'}, "thinking: set, the page hears of it");
+is(ai::slurp("$ai::SESSIONS_DIR/w-one/thinking"), 'medium', "thinking: in the session's file");
+print {$master} $::JSON->encode({thinking => 'lots'})."\n";
+@events = ();
+$read_until->(sub { grep {$_->{event} eq 'failed'} @events });
+my ($bad) = grep {$_->{event} eq 'failed'} @events;
+like($bad && $bad->{data}{text}, qr/^thinking: on, off/, "thinking: a bad level is refused, with the reason");
+
 # the master closes the socket: the worker ends with status 0
 close $master;
 my $waited = 0;
