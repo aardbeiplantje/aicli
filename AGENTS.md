@@ -208,7 +208,12 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   so far too (`listen` in the page: a level of `PAUSE_RMS` is speech, then `PAUSE_SECONDS` of quiet ends the utterance, and so does
   `CUT_SECONDS` of audio in one stream). The page sends `{"type":"end"}` for that stream, takes its `done`, submits the text
   (`sendUtter`, the same as Enter: the server queues it when a reply runs), and opens a new WebSocket for the words after it, with
-  the mic still on. One WebSocket per stream: `GET /voice/live`
+  the mic still on. Less than `MIN_SPEECH` (1 s) of speech before a pause is noise: its words are dropped (`dropWords`). Send
+  while the mic is on, or still giving its last words, does not refuse: it stops the mic (if on) and the message goes once the
+  last words are in (`sendWhenDone`). A mic press in that time starts the next recording after them (`micAgain`, `liveEnd`). The
+  last words wait `LAST_WORDS` (20 s) plus twice the stream's audio (`liveStopWait`); past that, `lateWords` sends the words so far
+  with an error, and a pause keeps the mic going. A stream that does not answer its open in `OPEN_WAIT` (10 s; 30 s for the first)
+  is given up and tried once more (`openFailed`). One WebSocket per stream: `GET /voice/live`
   with the upgrade (RFC 6455, `_ws_open`; the handshake needs the token, and an `Origin` that is the page's host). The page sends its
   audio as binary messages (16-bit mono PCM at 16 kHz, in order) and `{"type":"end"}` as a text message when the mic is off. The
   server sends `{"type":"open","live":true}` (or `false`, with `code` 501 for a speech server with no live streams, 503 with no

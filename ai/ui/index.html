@@ -461,6 +461,7 @@
   var rec = null; // the recording in progress: {stream, ctx, src, proc, chunks}
   var liveCur = null; // the live speech session on, or still giving its last words (see startRec)
   var micSending = false; // true while the mic sends an utterance (sendUtter): the submit takes it with the mic on
+  var micAgain = false;   // the mic was pressed while the last words of the recording before were still coming (see liveEnd)
   var current = null;  // the element the answer streams into
 
   // the look is a per-browser choice, remembered when the browser allows it
@@ -1859,7 +1860,12 @@
 
   form.addEventListener("submit", function (ev) {
     ev.preventDefault();
-    if (liveCur && !micSending) { add("error", "the mic is on: click it to stop, and let its last words come"); return; }
+    // the mic is on, or still giving its last words: the message goes once they are in (the mic stops if it is on), as the
+    // mic's own stop sends it. No error: the send is taken
+    if (liveCur && !micSending) {
+      if (rec) { stopRec(); } else { liveCur.sendWhenDone = true; }
+      return;
+    }
     if (pending.some(function (p) { return !p.path && !p.error; })) { add("error", "wait for the upload to finish"); return; }
     var files = pending.filter(function (p) { return p.path; }).map(function (p) { return p.path; });
     var s = text.value.trim();
@@ -1963,6 +1969,10 @@
   // the pause that ends an utterance: a level of PAUSE_RMS or more is speech, and PAUSE_SECONDS of quiet after it ends the
   // utterance; a stream is also ended after CUT_SECONDS of audio (the server takes 120 s a stream, and the quiet counts)
   var PAUSE_SECONDS = 1.2, PAUSE_RMS = 0.01, CUT_SECONDS = 100;
+  // a pause ends an utterance only after MIN_SPEECH seconds of speech (shorter sound is noise: its words are dropped). The last
+  // words have LAST_WORDS seconds and twice the stream's audio. A stream that does not open in OPEN_WAIT seconds is tried once
+  // more (FIRST_OPEN_WAIT for the first one, which may load the model)
+  var MIN_SPEECH = 1, LAST_WORDS = 20, OPEN_WAIT = 10, FIRST_OPEN_WAIT = 30;
 
   function startRec() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1989,7 +1999,10 @@
         ending: false,             // live: the utterance's stream is ending (its end sent, its done message not yet in)
         reopened: false,           // a stream after the first: an utterance has been sent
         voiced: false, quiet: 0,   // the sound since the last utterance: speech seen, and the samples of quiet after it
-        heard: 0                   // the samples the current stream has taken (its limit is CUT_SECONDS)
+        spoken: 0,                 // the samples of speech in the utterance (a pause after less than MIN_SPEECH drops it)
+        keep: true,                // the utterance of the pause just taken is sent; false: it was noise, its words go
+        heard: 0,                  // the samples the current stream has taken (its limit is CUT_SECONDS)
+        retries: 0, openTimer: 0   // the opens of the stream: one more try when it does not answer in time (see openFailed)
       };
       proc.onaudioprocess = function (ev) {
         var data = new Float32Array(ev.inputBuffer.getChannelData(0));
@@ -2038,6 +2051,14 @@
   function liveOpen(r) {
     var ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/voice/live");
     r.ws = ws;
+    // no open answer in time: this socket is given up, and the stream is tried once more (see openFailed)
+    clearTimeout(r.openTimer);
+    r.openTimer = setTimeout(function () {
+      if (r.ws !== ws || r.live !== null) { return; }
+      r.ws = null;
+      ws.close();
+      openFailed(r, "the speech server did not answer");
+    }, (r.reopened ? OPEN_WAIT : FIRST_OPEN_WAIT) * 1000);
     ws.onmessage = function (ev) {
       if (r.ws !== ws) { return; }  // a stream the recording has finished with (see utterDone)
       var j = null;
@@ -2047,14 +2068,17 @@
     };
     ws.onclose = function () {
       if (r.done || r.ws !== ws || r.live === false) { return; }
-      if (r.live === null && !r.reopened && !r.ending) {
+      if (r.ending) { lateWords(r); return; }  // the socket closed while its last words were due
+      if (r.live === null && !r.reopened) {
         // refused before its open message (the browser does not say why): the recording goes whole, as without a live stream
+        clearTimeout(r.openTimer);
         r.live = false;
         add("error", "live speech: the connection failed");
         if (r.stopping) { legacySend(r); }
         return;
       }
-      liveEnd(r, r.live === true ? "the connection closed" : "the connection failed");
+      if (r.live === null) { openFailed(r, "the connection failed"); return; }
+      liveEnd(r, "the connection closed");
     };
   }
 
@@ -2062,6 +2086,7 @@
   function liveMessage(r, j) {
     if (r.done) { return; }
     if (j.type === "open") {
+      clearTimeout(r.openTimer);
       if (!j.live) {
         if (r.reopened) { liveEnd(r, j.error || "the speech server refused the stream"); return; }
         r.live = false;
@@ -2070,6 +2095,7 @@
         return;
       }
       r.live = true;
+      r.retries = 0;
       if (liveCur === r) { r.prefix = text.value; text.readOnly = true; }
       r.pending = r.chunks;
       r.chunks = [];
@@ -2099,11 +2125,33 @@
     }
   }
 
-  // after the mic is off, the stream has 20 s to give its last words (its done message ends it)
+  // the last words have LAST_WORDS seconds and twice the stream's audio (the speech server can run slower than the audio): its done
+  // message ends the wait. Past it, lateWords
   function liveStopWait(r) {
     if (r.done) { return; }
     clearTimeout(r.stopTimer);
-    r.stopTimer = setTimeout(function () { liveEnd(r, "the last words did not come"); }, 20000);
+    r.stopTimer = setTimeout(function () { lateWords(r); }, (LAST_WORDS + 2 * r.heard / r.rate) * 1000);
+  }
+
+  // the last words did not come in time: the message goes with the words so far (a pause keeps the mic going, a stop ends it),
+  // and the error says so
+  function lateWords(r) {
+    if (r.done) { return; }
+    add("error", "live speech: the last words did not come, the message has the words so far");
+    if (r.ending && !r.stopping) { utterDone(r, null); } else { liveEnd(r, null); }
+  }
+
+  // a stream that did not open (its socket closed, or no answer in time) is tried once more; then the session ends
+  function openFailed(r, why) {
+    clearTimeout(r.openTimer);
+    if (r.done) { return; }
+    if (r.retries < 1) {
+      r.retries++;
+      r.heard = 0;
+      liveOpen(r);  // the audio waiting stays in the chunks, and goes out with the open answer
+      return;
+    }
+    liveEnd(r, why);
   }
 
   // the pause: speech (a level of PAUSE_RMS or more), then PAUSE_SECONDS of quiet, ends the utterance; so does a stream that
@@ -2111,15 +2159,17 @@
   function listen(r, data) {
     var i, sum = 0;
     for (i = 0; i < data.length; i++) { sum += data[i] * data[i]; }
-    if (Math.sqrt(sum / data.length) >= PAUSE_RMS) { r.voiced = true; r.quiet = 0; } else { r.quiet += data.length; }
+    if (Math.sqrt(sum / data.length) >= PAUSE_RMS) { r.voiced = true; r.quiet = 0; r.spoken += data.length; } else { r.quiet += data.length; }
     if (r.live !== true || r.ending || r.stopping || r.done) { return; }
-    if ((r.voiced && r.quiet >= PAUSE_SECONDS * r.rate) || r.heard >= CUT_SECONDS * r.rate) { pauseUtter(r); }
+    if (r.voiced && r.quiet >= PAUSE_SECONDS * r.rate) { pauseUtter(r, r.spoken >= MIN_SPEECH * r.rate); }
+    else if (r.heard >= CUT_SECONDS * r.rate) { pauseUtter(r, true); }
   }
 
   // the utterance ends on the server: its end goes out, and its done message (utterDone) sends the message. The audio until
   // the next stream is open waits in the chunks, and goes to that stream
-  function pauseUtter(r) {
+  function pauseUtter(r, keep) {
     r.ending = true;
+    r.keep = keep;
     liveFlush(r, true);
     r.live = null;
     liveStopWait(r);
@@ -2135,10 +2185,12 @@
     if (ws) { ws.close(); }
     if (err) { liveEnd(r, err); return; }
     if (r.stopping && !r.chunks.length) { liveEnd(r, null); return; }
-    if (!r.stopping) { sendUtter(); }
+    if (!r.stopping) {
+      if (r.keep) { sendUtter(); } else { dropWords(r); }  // too little speech for a message: noise
+    }
     r.prefix = text.value;
     r.words = "";
-    r.voiced = false; r.quiet = 0; r.heard = 0; r.endSent = false;
+    r.voiced = false; r.quiet = 0; r.spoken = 0; r.heard = 0; r.endSent = false;
     r.live = null;
     r.reopened = true;
     liveOpen(r);
@@ -2149,6 +2201,13 @@
     if (!text.value.trim()) { return; }
     micSending = true;
     try { form.requestSubmit(); } finally { micSending = false; }
+  }
+
+  // an utterance that was only noise: its words leave the box, which is as it was before them
+  function dropWords(r) {
+    if (liveCur !== r) { return; }
+    text.value = r.prefix;
+    text.dispatchEvent(new Event("input"));
   }
 
   function setMessage(r) {
@@ -2164,6 +2223,7 @@
     if (r.done) { return; }
     r.done = true;
     clearTimeout(r.stopTimer);
+    clearTimeout(r.openTimer);
     if (err) { add("error", "live speech: " + err); }
     if (liveCur === r) { liveCur = null; text.readOnly = false; }
     if (rec === r) { stopRec(); }
@@ -2171,6 +2231,8 @@
     // the mic was turned off and its last words are in the box: the message goes, as Enter would send it (not after an error,
     // and not with an empty box)
     if (r.sendWhenDone && !err && text.value.trim()) { form.requestSubmit(); }
+    // the mic was pressed while this recording was still giving its last words: the next recording starts now
+    if (micAgain) { micAgain = false; startRec(); }
   }
 
   // to 16 kHz, per block: a whole-number ratio (48 kHz) averages each group of samples, a low-pass before the cut; another ratio is
@@ -2266,7 +2328,10 @@
   });
 
   mic.addEventListener("click", function () {
-    if (rec) { stopRec(); } else { startRec(); }
+    if (rec) { stopRec(); return; }
+    // the last words of the recording before are still coming: this one starts when they are in (see liveEnd)
+    if (liveCur) { micAgain = true; return; }
+    startRec();
   });
   mic.disabled = true; // until the state says the recognizer is there
 
