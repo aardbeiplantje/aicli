@@ -1,7 +1,8 @@
 package live_speech;
 # Live speech: a WAV file's audio goes to the speech server's live recognizer (POST /v1/audio/streams of rocm-inference with
-# --nemotron). AI_ASR_URL names the server's transcriptions route, and the stream routes are beside it. The audio goes in pieces of
-# 80 ms (16-bit mono PCM at 16 kHz), one push at a time: a piece is answered once the server has encoded it. The events come back as
+# --nemotron). AI_ASR_URL names the server's transcriptions route, and the stream routes are beside it. The audio (16-bit mono PCM at 16
+# kHz) goes one push at a time, a push answered once the server has encoded it, with all the audio that came meanwhile (whole pieces
+# of 80 ms, at most 10 s). The events come back as
 # server-sent events, read from before the first push: transcript.word (a word with its id, its times, its status and the word it
 # replaces or follows), transcript.word_removed, and transcript.done (the whole text). Replayed in order, the word events give the
 # words: a final word is settled, a tentative or revised one may still change. Everything runs on the event loop (loop::http with
@@ -11,6 +12,7 @@ use strict; use warnings;
 no warnings 'once';  # $::ORIG_ENV and $::JSON are the chat's
 
 our $PIECE    = 2560;  # 80 ms of 16 kHz, 16-bit mono PCM: the stream's frame
+our $PUSH_MAX = 10 * 32000;  # the most audio one push takes: 10 s (the server takes 30 s), a whole number of pieces
 our $REVISE   = 8;     # seconds of audio a revision re-decodes: 0 for none, 2 to 60. At 32 s the server fell seconds behind on long speech
                        # (2026-12-10); on the ten clips 8 s and 32 s have WER 4.6% and 5.3% (none: 5.3%)
 # The look-ahead is not sent: the server's model says which it takes and its default (1 for the English model, 3 for the 40-locale
@@ -180,16 +182,19 @@ sub _listen {
     return;
 }
 
-# The pending audio goes out in pieces of $PIECE, one request at a time: the next one goes when the one before is answered. While the
-# audio is still coming, a piece goes only when more than one is pending, so the last piece is held back. At the end the rest goes
-# out in one piece that says so (?final=1). Nothing goes before the stream is open.
+# The pending audio goes out one request at a time: the next one goes when the one before is answered, with all the audio that came
+# meanwhile (whole pieces of $PIECE, at most $PUSH_MAX). The speech server takes a push between the rounds of its chat models, so one
+# piece a request fell seconds behind the mic during a chat's prefill (2026-12-12). While the audio is still coming, the last piece is
+# held back. At the end the rest goes out in a push that says so (?final=1). Nothing goes before the stream is open.
 sub _push {
     my ($job) = @_;
     return if $job->{finished} or $job->{busy} or !defined $job->{id};
     my $len = length $job->{pending};
-    my $final = $job->{ending} && $len <= $PIECE ? 1 : 0;
-    return unless $len > $PIECE or ($final and $len > 0);
-    my $piece = substr($job->{pending}, 0, $final ? $len : $PIECE, '');
+    my $final = $job->{ending} && $len <= $PUSH_MAX ? 1 : 0;
+    my $n = $final ? $len : $job->{ending} ? $PUSH_MAX : $PIECE * int(($len - 1) / $PIECE);
+    $n = $PUSH_MAX if $n > $PUSH_MAX;
+    return unless $n > 0;
+    my $piece = substr($job->{pending}, 0, $n, '');
     $job->{busy} = 1;
     $job->{reqs}{push} = _request($job, method => 'post',
         url => "$job->{base}/v1/audio/streams/$job->{id}/audio".($final ? '?final=1' : ''),

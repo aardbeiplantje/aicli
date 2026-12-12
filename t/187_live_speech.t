@@ -57,7 +57,7 @@ my @events = (
 # the words as the server commits them: the pieces, the events in order, the done text, the stream closed
 {
     unlink $log;
-    my $pcm = "\x01\x00" x 5000;  # 10000 bytes: three pieces of 2560 and the last of 2320
+    my $pcm = "\x01\x00" x 5000;  # 10000 bytes: one push, the stream's audio is all there before it opens
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
     my (@snaps, $text, $err, $done);
     live_speech::transcribe($pcm,
@@ -69,11 +69,43 @@ my @events = (
     is_deeply(\@snaps, ['hello/tentative', 'hello/tentative world/tentative', 'hello/tentative word/final',
         'hello/final word/final', 'hello/final word/final'], 'the words after each event: a replacement in place, the final ones');
     my @pushes = grep {m/^push /} log_lines();
-    is_deeply([map {m/len=(\d+)/ && $1} @pushes], [2560, 2560, 2560, 2320], 'the pieces: 80 ms each, the last the rest');
-    is_deeply([map {m/final=(\d)/ && $1} @pushes], [0, 0, 0, 1], 'only the last piece is final');
+    is_deeply([map {m/len=(\d+)/ && $1} @pushes], [10000], 'the audio that is there goes in one push');
+    is_deeply([map {m/final=(\d)/ && $1} @pushes], [1], 'the last push is final');
     my $t0 = time;
     loop::run(sub {(grep {$_ eq 'deleted'} log_lines()) or time - $t0 > 5});
     ok((grep {$_ eq 'deleted'} log_lines()), 'the stream is closed on the server when it is done');
+    FakeStreams::stop();
+}
+
+# a push takes at most $PUSH_MAX: more audio goes in several, the last of them final
+{
+    unlink $log;
+    local $live_speech::PUSH_MAX = 5120;
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events);
+    my $done;
+    live_speech::transcribe("\x01\x00" x 5000, done => sub { $done = 1 });
+    loop::run(sub {$done});
+    my @pushes = grep {m/^push /} log_lines();
+    is_deeply([map {m/len=(\d+)/ && $1} @pushes], [5120, 4880], 'push: at most PUSH_MAX, the rest after it');
+    is_deeply([map {m/final=(\d)/ && $1} @pushes], [0, 1], 'push: only the last is final');
+    FakeStreams::stop();
+}
+
+# a slow speech server: the audio that comes while a push runs goes in the next push, whole pieces, the last one held back
+{
+    unlink $log;
+    my ($opened, $done);
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, events => \@events, push_delay => 0.3);
+    my $job = live_speech::open_stream(open => sub {$opened = 1}, done => sub { $done = 1 });
+    loop::run(sub {$opened});
+    live_speech::push_audio($job, "\x01\x00" x 2500);  # 5000 bytes: one piece goes, 2440 are held
+    loop::run(sub {scalar(grep {m/^push /} log_lines())});
+    live_speech::push_audio($job, "\x01\x00" x 10240) for 1 .. 2;  # 40960 bytes more while it runs
+    loop::run(sub {scalar(grep {m/^push /} log_lines()) >= 2});
+    live_speech::end_audio($job);
+    loop::run(sub {$done});
+    is_deeply([map {m/len=(\d+)/ && $1} grep {m/^push /} log_lines()], [2560, 40960, 2440],
+        'a slow server: the audio that came meanwhile goes in one push, whole pieces; the rest at the end');
     FakeStreams::stop();
 }
 
