@@ -199,6 +199,7 @@ sub _push {
             $job->{busy} = 0;
             return if $job->{finished};
             return _finish($job, undef, _why($r, 'a piece of audio')) if _failed($r);
+            $job->{acked} += length $piece;
             _push($job) unless $final;
         },
     );
@@ -230,7 +231,15 @@ sub text_of {
 sub _new_job {
     my (%cb) = @_;
     return {base => base_url(), cb => \%cb, words => [], reqs => {}, finished => 0, opened => 0, buf => '',
-            pending => '', busy => 0, ending => 0, total => 0};
+            pending => '', busy => 0, ending => 0, total => 0, acked => 0};
+}
+
+# The seconds of audio the speech server has not taken yet: what came in (push_audio) less what it answered (a piece is answered when
+# the model has run it). It grows while the GPU is busy with something else, such as a chat's prefill.
+sub backlog {
+    my ($job) = @_;
+    return 0 unless $job and !$job->{finished};
+    return ($job->{total} - $job->{acked}) / 32000;
 }
 
 # Opens a live stream (its audio comes in with push_audio, and ends with end_audio). Returns the job, for cancel().

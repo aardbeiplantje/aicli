@@ -15,7 +15,7 @@ use Time::HiRes ();
 
 my $pid;
 
-# start(log => FILE, events => [...], no_streams => 0|1). Returns the AI_ASR_URL the speech server answers to (its transcriptions route).
+# start(log => FILE, events => [...], no_streams => 0|1, push_delay => SECONDS). Returns the AI_ASR_URL the speech server answers to (its transcriptions route).
 sub start {
     my (%o) = @_;
     my $srv = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => $o{port} // 0, ReuseAddr => 1)
@@ -148,6 +148,7 @@ sub serve {
     if($method eq 'POST' and $path =~ m{\A/v1/audio/streams/(str_\w+)/audio(\?final=1)?\z}){
         my $final = defined $2 ? 1 : 0;
         _log($log, "push len=".length($body)." final=$final stream=$1") if $log;
+        Time::HiRes::sleep($o->{push_delay}) if $o->{push_delay};  # a model that is slow (or busy): each piece takes this long
         return _reply($c, 200, qq({"id":"$1","object":"audio.stream.piece","frames":1,"decoded":1,"ended":).($final ? 'true' : 'false').'}');
     }
     if($method eq 'GET' and $path =~ m{\A/v1/audio/streams/(str_\w+)/events\z}){

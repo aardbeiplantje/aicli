@@ -839,6 +839,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_SEARCH_RESULTS` | results per search | 8 |
 | `AI_WEB_TIMEOUT` | seconds for a web request | 30 |
 | `AI_WEB_MAX_SIZE` | max bytes of a fetched page, the rest is cut | 2000000 |
+| `AI_WEB_MAX_TEXT` | max bytes of a fetched page's text given to the model (its head is kept, at a space, and the cut is said); a page stays in the chat, and a large one makes the prefill long. 0: no cut | 20000 |
 | `AI_WEB_USER_AGENT`, `AI_WEB_LANGUAGE` | User-Agent and Accept-Language of `fetch` | |
 | `DEBUG`, `AI_LOG` | debug logging, and a file for it | 0, stderr |
 | `AI_UID`, `AI_GID`, `AI_GROUPS` | started as root (docker): the user, group and supplementary groups to become | `UID`/`GID`, else 1000; the groups of the process |

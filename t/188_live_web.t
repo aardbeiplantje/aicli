@@ -213,6 +213,22 @@ is(status_of($r), 400, 'a plain GET of the live mic is not a socket: 400');
     FakeStreams::stop();
 }
 
+# --- the lag: the audio the speech server has not taken yet, in whole seconds, said when it changes ----------
+{
+    unlink $log;
+    local $ui::LIVE_LAG_EVERY = 0.05;
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1, push_delay => 0.5);
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($sock, 'open');
+    ui::_feed($sock->{cn}, client_frame(2, $piece x 38));  # 3.04 s: the pieces go one at a time, each answered in 0.5 s
+    ok(wait_msg($sock, 'lag'), 'lag: a stream behind the mic says so');
+    is((msgs_of($sock, 'lag'))[0]{seconds}, 3, 'lag: the seconds of audio not taken yet, rounded');
+    ui::_close($sock->{cn});
+    pump(0.3);
+    ok((grep {$_ eq 'deleted'} FakeStreams::_lines($log)), 'lag: the page closes the socket (its cancel): the stream is closed');
+    FakeStreams::stop();
+}
+
 # --- the page closes the socket before its end: the stream is closed on the speech server ----------
 {
     unlink $log;

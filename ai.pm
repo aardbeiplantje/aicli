@@ -6536,6 +6536,15 @@ sub fetch_6e1b {
         my $body = $r->{body};
         $body = ai::html_to_text($body, $type)
             if $type =~ m/html/i or (!length($type) and $body =~ m/\A\s*<(?:!doctype|html)\b/i);
+        # the text is cut at AI_WEB_MAX_TEXT bytes, its head kept: a page stays in the chat, and a large one makes each turn's
+        # prefill long (the context is reused, but the page is prefilled once, and again when the model changes)
+        my $max = $::ORIG_ENV{AI_WEB_MAX_TEXT} // 20000;
+        if($max and length($body) > $max){
+            my $head = substr($body, 0, $max);
+            $head =~ s/[ \t\n]+[^ \t\n]{0,200}\z//;  # at a space: not in a word, nor in the bytes of a character
+            return "URL: $r->{url_final}\n\n$head\n[... cut here: ".(length($body) - length($head))
+                .($r->{too_big} ? " or more" : "")." bytes of the page's text are left out (AI_WEB_MAX_TEXT) ...]\n";
+        }
         return "URL: $r->{url_final}\n\n$body"
             .($r->{too_big} ? "\n[... cut here, there is more than $r->{max_size} bytes ...]\n" : "");
     }, url => $url);

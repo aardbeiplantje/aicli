@@ -206,6 +206,7 @@
   .tag button:disabled { color: var(--line); border-color: var(--line); cursor: default; opacity: 0.6; }
   /* waiting: a spinner and the seconds while a request has no answer yet */
   .wait { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+  #miccancel { font-size: 12px; padding: 1px 8px; margin-left: 10px; color: var(--err); border-color: var(--err); border-radius: 4px; }
 
   /* simple: the terminal */
   html[data-look="simple"] body { font-family: var(--mono); font-size: calc((var(--text, 17px) - 1px) * var(--fscale, 1)); line-height: 1.5; }
@@ -396,6 +397,7 @@
 <main>
   <div id="log"></div>
   <div id="wait" class="wait" hidden><span id="wait-spin" class="think-spin"></span><span id="wait-label"></span></div>
+  <div id="micstate" class="wait" hidden><span id="mic-spin" class="think-spin"></span><span id="mic-label"></span><button id="miccancel" type="button" title="drop these words and close the speech stream: nothing is sent">cancel</button></div>
   <form id="form">
     <div id="chips" class="chips"></div>
     <textarea id="text" rows="2" placeholder="Message" aria-label="message" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false"></textarea>
@@ -1973,6 +1975,36 @@
   // words have LAST_WORDS seconds and twice the stream's audio. A stream that does not open in OPEN_WAIT seconds is tried once
   // more (FIRST_OPEN_WAIT for the first one, which may load the model)
   var MIN_SPEECH = 1, LAST_WORDS = 20, OPEN_WAIT = 10, FIRST_OPEN_WAIT = 30;
+  // the mic's line says "transcribing, N s behind" when the speech server has LAG_SHOW seconds or more of the audio still to take
+  var LAG_SHOW = 2;
+
+  // the mic's line, under the chat: what the speech is doing (listening, or how far the transcription is behind the mic: the GPU
+  // may be busy with a reply), with a cancel (cancelRec). Shown while a recording is on, or while its last words are still coming
+  var micEl = document.getElementById("micstate");
+  var micSpin = document.getElementById("mic-spin");
+  var micLabel = document.getElementById("mic-label");
+  var micTimer = null, micI = 0;
+  function micLine() {
+    var r = liveCur;
+    if (!r || r.done) {
+      if (micTimer) { clearInterval(micTimer); micTimer = null; }
+      micEl.hidden = true;
+      return;
+    }
+    var lag = r.lag >= 1 ? ", " + r.lag + " s behind" : "";
+    var label;
+    if (r.live === false) { label = "recording (it goes when the mic stops)"; }
+    else if (r.stopping || r.ending) { label = "transcribing the last words" + lag; }
+    else if (r.live === null && !r.reopened) { label = "starting the speech recognizer"; }
+    else if (r.lag >= LAG_SHOW) { label = "transcribing" + lag; }
+    else { label = "listening"; }
+    micLabel.textContent = label;
+    if (!micTimer) {
+      micTimer = setInterval(function () { micI = (micI + 1) % FRAMES.length; micSpin.textContent = FRAMES[micI]; }, 90);
+    }
+    if (micEl.hidden) { micEl.hidden = false; scrollEnd(); }
+  }
+  document.getElementById("miccancel").addEventListener("click", cancelRec);
 
   function startRec() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -2002,7 +2034,8 @@
         spoken: 0,                 // the samples of speech in the utterance (a pause after less than MIN_SPEECH drops it)
         keep: true,                // the utterance of the pause just taken is sent; false: it was noise, its words go
         heard: 0,                  // the samples the current stream has taken (its limit is CUT_SECONDS)
-        retries: 0, openTimer: 0   // the opens of the stream: one more try when it does not answer in time (see openFailed)
+        retries: 0, openTimer: 0,  // the opens of the stream: one more try when it does not answer in time (see openFailed)
+        lag: 0                     // the seconds of audio the speech server has not taken yet (its lag message; see micLine)
       };
       proc.onaudioprocess = function (ev) {
         var data = new Float32Array(ev.inputBuffer.getChannelData(0));
@@ -2016,11 +2049,23 @@
       mic.classList.add("rec");
       mic.setAttribute("aria-pressed", "true");
       liveOpen(r);
+      micLine();
     }).catch(function (err) { ctx.close(); add("error", "microphone: " + err.message); });
   }
 
   function stopRec() {
     var r = rec;
+    micOff(r);
+    if (r.live === false) { legacySend(r); return; }
+    r.stopping = true;
+    r.sendWhenDone = true;
+    if (r.live === true) { liveFlush(r, true); }  // (while opening, the open answer does it)
+    liveStopWait(r);
+    micLine();
+  }
+
+  // the microphone is off: its tracks stop, and the button is as before
+  function micOff(r) {
     rec = null;
     mic.classList.remove("rec");
     mic.setAttribute("aria-pressed", "false");
@@ -2028,17 +2073,28 @@
     r.src.disconnect();
     r.stream.getTracks().forEach(function (t) { t.stop(); });
     r.ctx.close();
-    if (r.live === false) { legacySend(r); return; }
-    r.stopping = true;
-    r.sendWhenDone = true;
-    if (r.live === true) { liveFlush(r, true); }  // (while opening, the open answer does it)
-    liveStopWait(r);
+  }
+
+  // the cancel of the mic's line: the mic goes off, the words of this utterance leave the box (it is as it was before them),
+  // nothing is sent, and the socket closes, which drops the stream on the server with the audio it has not taken yet (ui.pm's
+  // _live_drop). The messages the mic sent before stay sent
+  function cancelRec() {
+    var r = liveCur || rec;
+    micAgain = false;
+    if (!r) { return; }
+    if (rec === r) { micOff(r); }
+    r.sendWhenDone = false;
+    r.chunks = [];
+    r.pending = [];
+    if (r.words) { dropWords(r); }
+    liveEnd(r, null);
   }
 
   // the whole recording, as WAV, to the server (the path without a live stream)
   function legacySend(r) {
     clearTimeout(r.stopTimer);
     if (liveCur === r) { liveCur = null; }
+    micLine();
     var wav = encodeWav(r.chunks.map(function (c) { return resample(c, r.rate); }), 16000);
     r.chunks = [];
     fetch("/voice", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav }).then(function (resp) {
@@ -2074,7 +2130,7 @@
         clearTimeout(r.openTimer);
         r.live = false;
         add("error", "live speech: the connection failed");
-        if (r.stopping) { legacySend(r); }
+        if (r.stopping) { legacySend(r); } else { micLine(); }
         return;
       }
       if (r.live === null) { openFailed(r, "the connection failed"); return; }
@@ -2091,7 +2147,7 @@
         if (r.reopened) { liveEnd(r, j.error || "the speech server refused the stream"); return; }
         r.live = false;
         if (j.code !== 501) { add("error", "live speech: " + j.error); }
-        if (r.stopping) { legacySend(r); }
+        if (r.stopping) { legacySend(r); } else { micLine(); }
         return;
       }
       r.live = true;
@@ -2100,6 +2156,12 @@
       r.pending = r.chunks;
       r.chunks = [];
       liveFlush(r, r.stopping);
+      micLine();
+      return;
+    }
+    if (j.type === "lag") {
+      r.lag = j.seconds || 0;
+      micLine();
       return;
     }
     if (j.type === "words" || j.type === "done") {
@@ -2148,6 +2210,7 @@
     if (r.retries < 1) {
       r.retries++;
       r.heard = 0;
+      r.lag = 0;
       liveOpen(r);  // the audio waiting stays in the chunks, and goes out with the open answer
       return;
     }
@@ -2173,6 +2236,7 @@
     liveFlush(r, true);
     r.live = null;
     liveStopWait(r);
+    micLine();
   }
 
   // the utterance's last words are in: the message goes to the chat (as Enter sends it), and the next stream opens for the
@@ -2190,10 +2254,11 @@
     }
     r.prefix = text.value;
     r.words = "";
-    r.voiced = false; r.quiet = 0; r.spoken = 0; r.heard = 0; r.endSent = false;
+    r.voiced = false; r.quiet = 0; r.spoken = 0; r.heard = 0; r.endSent = false; r.lag = 0;
     r.live = null;
     r.reopened = true;
     liveOpen(r);
+    micLine();
   }
 
   // the message as the mic sends it: the submit takes it while the mic is on, and the server queues it if a reply is running
@@ -2228,6 +2293,7 @@
     if (liveCur === r) { liveCur = null; text.readOnly = false; }
     if (rec === r) { stopRec(); }
     if (r.ws) { r.ws.close(); }
+    micLine();
     // the mic was turned off and its last words are in the box: the message goes, as Enter would send it (not after an error,
     // and not with an empty box)
     if (r.sendWhenDone && !err && text.value.trim()) { form.requestSubmit(); }

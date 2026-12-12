@@ -1522,10 +1522,13 @@ sub _locate {
 # The live mic: the page opens a WebSocket for each recording (GET /voice/live, RFC 6455). It sends the recording's audio as binary
 # messages (16-bit mono PCM at 16 kHz) and {"type":"end"} as a text message when the mic is off. The server sends
 # {"type":"open","live":true} (or false, with "code" 501 for a speech server with no live streams, and the reason), then
-# {"type":"words","text":...} as the words are committed, then {"type":"done","text":...,"error":...} and the close. A socket the
-# page does not use for $LIVE_IDLE seconds is closed, and its stream with it.
+# {"type":"words","text":...} as the words are committed, then {"type":"done","text":...,"error":...} and the close. Each
+# $LIVE_LAG_EVERY seconds, when it changed, {"type":"lag","seconds":N} says how much of the audio the speech server has not taken
+# yet (whole seconds). A socket the page does not use for $LIVE_IDLE seconds is closed, and its stream with it; the page closes it
+# to cancel, which drops the stream and its audio.
 our $LIVE_IDLE = 120;           # seconds without audio or a message
 our $LIVE_MAX_BYTES = 120 * 32000; # 120 seconds of 16-bit mono PCM at 16 kHz
+our $LIVE_LAG_EVERY = 1;        # seconds between the lag checks
 
 # --- WebSocket (RFC 6455): the frames of the socket -----------------------------------------------------
 
@@ -1557,6 +1560,7 @@ sub _ws_open {
     return if $cn->{closed};
     _live_start($cn);
     _ws_idle($cn, $LIVE_IDLE);
+    _ws_lag($cn);
     return;
 }
 
@@ -1736,6 +1740,23 @@ sub _ws_idle {
         my $left = $LIVE_IDLE - (Time::HiRes::time() - $cn->{live}{at});
         return _ws_idle($cn, $left) if $left > 0;
         _live_fail($cn, 'the stream was idle');
+    });
+    return;
+}
+
+# the audio the speech server has not taken yet, in whole seconds: the page shows it ("transcribing, N s behind"). Said when it
+# changes, until the socket closes
+sub _ws_lag {
+    my ($cn) = @_;
+    loop::timer($LIVE_LAG_EVERY, sub {
+        return if $cn->{closed} or $cn->{ws_closing} or !$cn->{live};
+        my $l = $cn->{live};
+        my $lag = int(live_speech::backlog($l->{job}) + 0.5);
+        if($lag != ($l->{lag} // 0)){
+            $l->{lag} = $lag;
+            _ws_json($cn, {type => 'lag', seconds => $lag});
+        }
+        _ws_lag($cn);
     });
     return;
 }

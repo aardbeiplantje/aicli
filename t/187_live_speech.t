@@ -193,11 +193,15 @@ my @events = (
     loop::timer(0.3, sub {$waited = 1});
     loop::run(sub {$waited});
     is(scalar(grep {m/^push /} log_lines()), 0, 'push_audio: a part of a piece waits for the rest');
+    is(live_speech::backlog($job), 2000 / 32000, 'backlog: the audio the server has not taken, in seconds');
     live_speech::push_audio($job, "\x01\x00" x 1500);  # 5000 bytes: one piece goes, 2440 are held
     loop::run(sub {scalar(grep {m/^push /} log_lines())});
     is_deeply([map {m/len=(\d+)/ && $1} grep {m/^push /} log_lines()], [2560], 'push_audio: a full piece goes, the rest is held');
+    loop::run(sub {$job->{acked}});
+    is(live_speech::backlog($job), 2440 / 32000, 'backlog: a piece the server answered is taken');
     live_speech::end_audio($job);
     loop::run(sub {$done});
+    is(live_speech::backlog($job), 0, 'backlog: none once the stream is over');
     is($text, 'hello word', 'end_audio: the done text of the stream');
     my @pushes = grep {m/^push /} log_lines();
     is_deeply([map {m/len=(\d+)/ && $1} @pushes], [2560, 2440], 'end_audio: the rest goes as the last piece');

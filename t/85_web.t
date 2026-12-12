@@ -120,6 +120,7 @@ sub mock_web {
         "https://example.org/data"  => {type => "application/json", body => '{"a":1}'},
         "https://example.org/img"   => {type => "image/png", body => "\x89PNG"},
         "https://example.org/big"   => {type => "text/plain", body => "x" x 5000},
+        "https://example.org/long"  => {type => "text/plain", body => join(" ", ("word") x 100)},
         "https://example.org/gone"  => {code => 410, body => "<h1>Gone   for good</h1>"},
         "https://example.org/nohdr" => {type => "", body => "<!DOCTYPE html><p>sniffed</p>"},
     );
@@ -146,6 +147,20 @@ sub mock_web {
         is($err, undef, "fetch: a page over the limit is not an error");
         like($out, qr/\AURL: \S+\n\nx{1000}\n\[\.\.\. cut here, there is more than 1000 bytes \.\.\.\]\n\z/, "fetch: it is cut, and says so");
         is($ASKED[-1]{timeout}, 7, "fetch: AI_WEB_TIMEOUT");
+    }
+    {
+        local $::ORIG_ENV{AI_WEB_MAX_TEXT} = 22;
+        ($out, $err) = tool("fetch", "https://example.org/long");
+        is($out, "URL: https://example.org/long\n\nword word word word\n[... cut here: 480 bytes of the page's text are left"
+            ." out (AI_WEB_MAX_TEXT) ...]\n", "fetch: the text is cut at AI_WEB_MAX_TEXT, at a space, and says so");
+        local $::ORIG_ENV{AI_WEB_MAX_SIZE} = 1000;
+        local $::ORIG_ENV{AI_WEB_MAX_TEXT} = 100;
+        ($out, $err) = tool("fetch", "https://example.org/big");
+        like($out, qr/\n\nx{100}\n\[\.\.\. cut here: 900 or more bytes of the page's text are left out/,
+            "fetch: a word longer than the cut is cut in it; a download that was cut too says 'or more'");
+        local $::ORIG_ENV{AI_WEB_MAX_TEXT} = 0;
+        ($out, $err) = tool("fetch", "https://example.org/long");
+        is($out, "URL: https://example.org/long\n\n".join(" ", ("word") x 100), "fetch: AI_WEB_MAX_TEXT=0: no cut");
     }
     tool("fetch", "example.org/page");
     is($ASKED[-1]{url}, "https://example.org/page", "fetch: a bare host gets https://");
