@@ -115,7 +115,8 @@ sub _request {
 sub _finish {
     my ($job, $text, $err) = @_;
     return if $job->{finished}++;
-    my @reqs = grep {defined} values %{$job->{reqs}};
+    # a stream still opening keeps its open request: its answer names the stream, which _open deletes on the server
+    my @reqs = grep {defined} map {$job->{reqs}{$_}} grep {$_ ne 'open' || $job->{opened}} keys %{$job->{reqs}};
     my ($id, $base) = ($job->{id}, $job->{base});
     loop::timer(0, sub {
         loop::http_abort($_) for @reqs;
@@ -257,7 +258,13 @@ sub _open {
         headers => _headers('Content-Type: application/json', 'Accept: application/json'), timeout => 30,
         on_done => sub {
             my ($r) = @_;
-            return if $job->{finished};
+            if($job->{finished}){
+                # cancelled while it was opening: the stream the server made is deleted here, or it holds a slot until its idle time
+                my $d = _failed($r) ? undef : eval {_json()->decode($r->{body} // '')};
+                _request($job, method => 'delete', url => "$job->{base}/v1/audio/streams/$d->{id}", timeout => 15, on_done => sub {})
+                    if ref $d eq 'HASH' and defined $d->{id} and $d->{id} =~ m/\Astr_[0-9a-f]+\z/;
+                return;
+            }
             $job->{code} = $r->{code} // 0;
             return _finish($job, undef, _why($r, 'opening the stream')) if _failed($r);
             my $d = eval {_json()->decode($r->{body} // '')};

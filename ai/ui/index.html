@@ -1953,11 +1953,10 @@
       .then(renderChips);
   }
 
-  // speech: the browser records 16 kHz mono. With a recognizer that streams (the live routes of the server: rocm-inference
+  // speech: the browser records 16 kHz mono. With a recognizer that streams (the live socket of the server: rocm-inference
   // --nemotron), the words go into the message box as they are said, and the box is read-only while the mic is on; the
   // message is sent once the mic is off and its last words are in (as Enter would send it, see liveEnd). Without one, the
   // recording is sent as WAV when the mic stops and the server's text goes to the chat, as it did before.
-  var LIVE_BATCH = 320000; // most bytes a request carries: 10 s of 16 kHz, 16-bit mono (the audio that came in while the one before was on its way)
 
   function startRec() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1975,10 +1974,11 @@
       var r = {
         stream: stream, ctx: ctx, src: src, proc: proc, rate: ctx.sampleRate,
         chunks: [],                // the audio until the stream is open; the whole recording when there is no live stream
-        pending: [], bytes: new Uint8Array(0), // live: the audio not yet converted, and the PCM not yet sent
+        pending: [],               // live: the audio not yet converted and sent
         live: null,                // null: opening; true: a live stream; false: none
-        id: null, sending: false, ending: false, failed: false, stopping: false,
-        prefix: "", words: "", timer: 0, busy: false, done: false, stopAt: 0,
+        ws: null, endSent: false,  // live: the socket, and whether its end is sent
+        stopping: false, stopTimer: 0,
+        prefix: "", words: "", done: false,
         sendWhenDone: false        // the mic was turned off by the user: the message goes when its last words are in
       };
       proc.onaudioprocess = function (ev) {
@@ -2006,13 +2006,14 @@
     r.ctx.close();
     if (r.live === false) { legacySend(r); return; }
     r.stopping = true;
-    r.stopAt = Date.now();
     r.sendWhenDone = true;
     if (r.live === true) { liveFlush(r, true); }  // (while opening, the open answer does it)
+    liveStopWait(r);
   }
 
   // the whole recording, as WAV, to the server (the path without a live stream)
   function legacySend(r) {
+    clearTimeout(r.stopTimer);
     if (liveCur === r) { liveCur = null; }
     var wav = encodeWav(r.chunks.map(function (c) { return resample(c, r.rate); }), 16000);
     r.chunks = [];
@@ -2021,86 +2022,69 @@
     }).catch(function (err) { add("error", String(err)); });
   }
 
-  // the live stream: opened for this recording; the answer decides between it and the whole recording
+  // the live stream: one WebSocket for the recording (ui.pm's _ws_open). The audio goes up as binary messages in the order it
+  // came; the server's messages come down: the open answer (live or not), the words as they are committed, the done message
   function liveOpen(r) {
-    fetch("/voice/live", { method: "POST" }).then(function (resp) {
-      return resp.json().catch(function () { return {}; }).then(function (j) {
-        if (!resp.ok || !j.id) {
-          r.live = false;
-          if (resp.status !== 501) { add("error", "live speech: " + (j.error || resp.statusText)); }
-          if (r.stopping) { legacySend(r); }
-          return;
-        }
-        r.id = j.id;
-        r.live = true;
-        r.pending = r.chunks;
-        r.chunks = [];
-        if (liveCur === r) { r.prefix = text.value; text.readOnly = true; }
-        liveFlush(r, r.stopping);
-        r.timer = setInterval(function () { livePoll(r); }, 250);
-      });
-    }).catch(function (err) {
-      r.live = false;
-      if (liveCur === r) { liveCur = null; }
-      add("error", "live speech: " + String(err));
-      if (r.stopping) { legacySend(r); }
-    });
+    var ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/voice/live");
+    r.ws = ws;
+    ws.onmessage = function (ev) {
+      var j = null;
+      try { j = JSON.parse(ev.data); } catch (err) { j = null; }
+      if (!j) { liveEnd(r, "a bad message from the server"); return; }
+      liveMessage(r, j);
+    };
+    ws.onclose = function () {
+      if (r.done || r.live === false) { return; }
+      if (r.live === null) {
+        // refused before its open message (the browser does not say why): the recording goes whole, as without a live stream
+        r.live = false;
+        add("error", "live speech: the connection failed");
+        if (r.stopping) { legacySend(r); }
+        return;
+      }
+      liveEnd(r, "the connection closed");
+    };
   }
 
-  // the converted audio goes out one request at a time (the order matters). Each request carries all the audio that came in while
-  // the one before was on its way (up to LIVE_BATCH): a request is a connection of its own, so pieces of a fixed size fell behind
-  // the mic, and the words came seconds late. The end follows the last of the audio.
-  function liveFlush(r, final) {
-    while (r.pending.length) { var d = r.pending.shift(); r.bytes = joinBytes(r.bytes, pcm16(resample(d, r.rate))); }
-    if (final) { r.ending = true; }
-    liveNext(r);
-  }
-
-  // the next request, when none is on its way and the stream is not over: the audio waiting, else the end
-  function liveNext(r) {
-    if (r.sending || r.failed || r.done || r.id === null) { return; }
-    var what = "/audio", body = null;
-    if (r.bytes.length) {
-      var n = Math.min(LIVE_BATCH, r.bytes.length);
-      body = r.bytes.slice(0, n);
-      r.bytes = r.bytes.slice(n);
-    } else if (r.ending && !r.endSent) {
-      r.endSent = true;
-      what = "/end";
-    } else {
+  // the server's messages: the open answer (the audio waiting goes out with it), the words, the done message
+  function liveMessage(r, j) {
+    if (r.done) { return; }
+    if (j.type === "open") {
+      if (!j.live) {
+        r.live = false;
+        if (j.code !== 501) { add("error", "live speech: " + j.error); }
+        if (r.stopping) { legacySend(r); }
+        return;
+      }
+      r.live = true;
+      if (liveCur === r) { r.prefix = text.value; text.readOnly = true; }
+      r.pending = r.chunks;
+      r.chunks = [];
+      liveFlush(r, r.stopping);
       return;
     }
-    r.sending = true;
-    liveSend(r, what, body);
+    if (j.type === "words" || j.type === "done") {
+      r.words = j.text || "";
+      if (liveCur === r) { setMessage(r); }
+      if (j.type === "done") { liveEnd(r, j.error || null); }
+    }
   }
 
-  function liveSend(r, what, body) {
-    fetch("/voice/live/" + r.id + what, {
-      method: "POST",
-      headers: body ? { "Content-Type": "application/octet-stream" } : {},
-      body: body || undefined
-    }).then(function (resp) {
-      if (!resp.ok) {
-        return resp.json().catch(function () { return {}; }).then(function (j) { liveEnd(r, j.error || resp.statusText); });
-      }
-      r.sending = false;
-      liveNext(r);
-    }).catch(function (err) { liveEnd(r, String(err)); });
+  // the audio waiting goes out as binary messages, in order; the end follows the last of it, once
+  function liveFlush(r, final) {
+    if (r.live !== true) { return; }
+    while (r.pending.length) { r.ws.send(pcm16(resample(r.pending.shift(), r.rate))); }
+    if (final && !r.endSent) {
+      r.endSent = true;
+      r.ws.send(JSON.stringify({ type: "end" }));
+    }
   }
 
-  // the words so far, as the message box has them: what the box had when the mic came on, then the words
-  function livePoll(r) {
-    if (r.busy || r.done) { return; }
-    if (r.stopping && Date.now() - r.stopAt > 20000) { liveEnd(r, "the last words did not come"); return; }
-    r.busy = true;
-    fetch("/voice/live/" + r.id).then(function (resp) {
-      return resp.json().then(function (j) {
-        if (!resp.ok) { liveEnd(r, j.error || resp.statusText); return; }
-        r.words = j.text || "";
-        if (liveCur === r) { setMessage(r); }
-        if (j.error) { liveEnd(r, j.error); } else if (j.done) { liveEnd(r, null); }
-      });
-    }).catch(function (err) { liveEnd(r, String(err)); }).then(function () { r.busy = false; });
+  // after the mic is off, the stream has 20 s to give its last words (its done message ends it)
+  function liveStopWait(r) {
+    if (r.done) { return; }
+    clearTimeout(r.stopTimer);
+    r.stopTimer = setTimeout(function () { liveEnd(r, "the last words did not come"); }, 20000);
   }
 
   function setMessage(r) {
@@ -2111,15 +2095,15 @@
     text.dispatchEvent(new Event("input"));
   }
 
-  // the session is over: the box is editable again, the stream is closed on the server (an error is said here)
+  // the session is over: the box is editable again, the socket is closed (an error is said here)
   function liveEnd(r, err) {
     if (r.done) { return; }
     r.done = true;
-    clearInterval(r.timer);
-    if (err) { r.failed = true; add("error", "live speech: " + err); }
+    clearTimeout(r.stopTimer);
+    if (err) { add("error", "live speech: " + err); }
     if (liveCur === r) { liveCur = null; text.readOnly = false; }
     if (rec === r) { stopRec(); }
-    if (r.id) { fetch("/voice/live/" + r.id, { method: "DELETE" }).catch(function () {}); }
+    if (r.ws) { r.ws.close(); }
     // the mic was turned off and its last words are in the box: the message goes, as Enter would send it (not after an error,
     // and not with an empty box)
     if (r.sendWhenDone && !err && text.value.trim()) { form.requestSubmit(); }

@@ -214,7 +214,7 @@ output streams over server-sent events, the input comes in by POST. The default
 port is 8080, on `127.0.0.1`. The address is printed with a token; open that
 address once and the browser keeps the token in a cookie (`aicli_token`,
 HttpOnly, SameSite=Lax: Strict is not sent after a link from another app, such as the QR code scan on a phone). The API of the page is `GET /events` (the stream),
-`POST /message`, `POST /voice` (a WAV recording), `POST /voice/live` (the web mic's live stream: its audio, `/end`, the words by `GET`, `DELETE`), `POST /abort`, `GET /state`,
+`POST /message`, `POST /voice` (a WAV recording), `GET /voice/live` (the web mic's live stream: a WebSocket, its audio in binary messages and the words back), `POST /abort`, `GET /state`,
 `POST /session` (`{"name": ...}` to switch, `{"new": true}` for a new session;
 the session select in the menu lists the sessions of every directory, newest
 first). It continues the last session used in this directory, as `-c` does,

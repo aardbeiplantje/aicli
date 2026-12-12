@@ -1,8 +1,9 @@
 #!/usr/bin/perl
-# the live mic of the web page (ui.pm's /voice/live routes): a stream is opened for a recording, its audio comes in pieces, the
-# words are read as they come, the end, the close. The account of a stream, the refusals (no token, no recognizer, a server with no
-# live streams, an odd length, too long, after the end), the idle sweep. The speech server is a fake with live streams
-# (t/lib/FakeStreams.pm, the live option): a word for each piece.
+# the live mic of the web page (ui.pm's /voice/live WebSocket): a socket per recording. The page's audio goes in as binary messages,
+# the words come back as they are committed, the end is a text message, and the done message closes the socket. The refusals (no
+# token, no origin of the page, no recognizer, a server with no live streams, an odd length, too long, after the end), the idle
+# close, and a socket that is closed before its end (its stream is closed on the speech server). The speech server is a fake with
+# live streams (t/lib/FakeStreams.pm, the live option): a word for each piece.
 use strict; use warnings;
 
 use Test::More;
@@ -18,6 +19,7 @@ use ai;
 use ui;
 use TestAI;
 use FakeStreams;
+use WSSocket qw(client_frame conn drain pump socket_of pull_socket msgs_of wait_msg last_words);
 
 my $tmp = TestAI::setup();
 my $log = "$tmp/live_streams.log";
@@ -29,179 +31,198 @@ $ui::OUTBOX    = [];
 $ui::active    = 'test-session';
 $ui::gate      = 'gate-secret';
 
-# a connection whose other end the test reads
-sub conn {
-    socketpair(my $a, my $b, Socket::AF_UNIX(), Socket::SOCK_STREAM(), Socket::PF_UNSPEC())
-        or die "socketpair: $!";
-    $a->blocking(0);
-    my $cn = {fh => $a, in => '', out => ''};
-    $ui::conn{fileno($a)} = $cn;
-    return ($cn, $b);
-}
-
-sub drain {
-    my ($b) = @_;
-    $b->blocking(0);
-    my $r = '';
-    while(1){
-        my $n = sysread($b, my $x, 65536);
-        last unless $n;
-        $r .= $x;
-    }
-    return $r;
-}
-
-sub status_of { my ($r) = @_; return ($r =~ m{^HTTP/1\.1 (\d+) }) ? $1 : undef }
-sub body_of   { my ($r) = @_; my ($h, $b) = split /\r\n\r\n/, $r, 2; return $b // '' }
-sub json_of   { my ($r) = @_; my $d = eval {$::JSON->decode(body_of($r))}; return ref $d eq 'HASH' ? $d : {} }
-
-# the event loop runs for a moment: the stream's events come in
-sub pump {
-    my ($secs) = @_;
-    my $t = 0;
-    loop::timer($secs, sub {$t = 1});
-    loop::run(sub {$t});
-    return;
-}
-
-# a request; the answer may come later (the stream is opened on the speech server), so the loop runs until it is written
+# a plain request (no upgrade): the answer is written, and the connection closed
 sub request {
     my ($method, $path, %o) = @_;
     my ($cn, $b) = conn();
-    my $body = $o{body} // '';
     my $head = "$method $path HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n";
     $head .= "Cookie: aicli_token=$o{cookie}\r\n" if defined $o{cookie};
-    $head .= $o{raw} if defined $o{raw};
-    $head .= "Content-Length: ".length($body)."\r\n\r\n";
-    ui::_feed($cn, $head.$body);
+    $head .= "Content-Length: 0\r\n\r\n";
+    ui::_feed($cn, $head);
     my $gave_up = 0;
     loop::timer(10, sub {$gave_up = 1});
     loop::run(sub {$cn->{close_after} or $gave_up});  # _respond sets it when the answer is written
     return drain($b);
 }
 
+sub status_of { my ($r) = @_; return ($r =~ m{^HTTP/1\.1 (\d+) }) ? $1 : undef }
+
 my $OK = $TOKEN;
 my $A = 'a' x 32;
-my $B = 'b' x 32;
 my $as_a = "X-Aicli-Gate: gate-secret\r\nX-Aicli-Account: $A\r\n";
-my $as_b = "X-Aicli-Gate: gate-secret\r\nX-Aicli-Account: $B\r\n";
 my $piece = "\x01\x00" x 1280; # 2560 bytes: 80 ms
 
-my $r;
+my ($r, $s);
 
-# --- the token, the recognizer -------------------------------------------------------
-$r = request('POST', '/voice/live');
+# --- the handshake and the refusals --------------------------------------------------------
+$r = request('GET', '/voice/live');
 is(status_of($r), 401, 'the live mic needs the token');
+
+$r = request('GET', '/voice/live', cookie => $OK);
+is(status_of($r), 400, 'a plain GET of the live mic is not a socket: 400');
+
+{
+    my $sock = socket_of(cookie => $OK, origin => 'http://evil.example');
+    pump(0.05);
+    pull_socket($sock);
+    is($sock->{status}, 403, 'a page of another site may not open the socket (403)');
+}
 
 {
     local $::ORIG_ENV{AI_ASR_URL} = undef;
-    $r = request('POST', '/voice/live', cookie => $OK);
-    is(status_of($r), 503, 'no speech recognizer: the mic is not available');
+    my $sock = socket_of(cookie => $OK);
+    pump(0.05);
+    pull_socket($sock);
+    is($sock->{status}, 101, 'the socket is switched to (101)');
+    my ($m) = msgs_of($sock, 'open');
+    is($m && $m->{live}, $::JSON->false, 'no speech recognizer: the open message says the mic has no live stream');
+    is($m && $m->{code}, 503, 'no speech recognizer: code 503');
+    is_deeply($sock->{closes}, [1000], 'no speech recognizer: the socket is closed');
 }
 
 {
     unlink $log;
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, no_streams => 1);
-    $r = request('POST', '/voice/live', cookie => $OK);
-    is(status_of($r), 501, 'a server with no live streams: 501, the page sends the recording whole');
-    is(json_of($r)->{live}, $::JSON->false, 'and says it has no live stream');
+    my $sock = socket_of(cookie => $OK);
+    ok(wait_msg($sock, 'open'), 'no live streams: the open message comes');
+    my ($m) = msgs_of($sock, 'open');
+    is($m->{live}, $::JSON->false, 'a server with no live streams: the open message says so');
+    is($m->{code}, 501, 'a server with no live streams: code 501, the page sends the recording whole');
+    is_deeply($sock->{closes}, [1000], 'a server with no live streams: the socket is closed');
     FakeStreams::stop();
 }
 
-# --- a stream: its audio in pieces, the words as they come, the end, the close ---------
+# --- a stream: its audio in messages, the words as they come, the end, the close -------------
 {
     unlink $log;
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
     local $::ORIG_ENV{AI_ASR_LANGUAGE} = undef;  # the default speech language, en
 
-    $r = request('POST', '/voice/live', cookie => $OK, raw => $as_a);
-    is(status_of($r), 201, 'open: the stream is open');
-    my $id = json_of($r)->{id};
-    ok(defined $id && $id =~ m/\Al\d+_[0-9a-f]+\z/, 'open: the stream has an id of the server');
+    $s = socket_of(cookie => $OK, raw => $as_a);
+    ok(wait_msg($s, 'open'), 'open: the stream is open');
+    my ($m) = msgs_of($s, 'open');
+    is($m->{live}, $::JSON->true, 'open: the message says the stream is live');
+    is($s->{status}, 101, 'open: the socket is switched to (101)');
     open(my $lf, '<', $log) or die "$log: $!";
     my ($open_line) = grep {m/^open /} map {chomp; $_} <$lf>;
     close($lf);
     is($open_line, 'open language=en lookahead=none', 'open: the mic sends the speech language, the default en, and no look-ahead');
 
-    $r = request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => "\x01\x00\x01");
-    is(status_of($r), 400, 'audio: an odd number of bytes is refused');
-
-    for my $n (1 .. 3) {
-        $r = request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => $piece);
-        is(status_of($r), 202, "audio: piece $n is queued");
-    }
-
-    # the words come as the pieces are encoded, one piece behind: the last piece waits for the next one or the end (its flag)
-    my $text = '';
-    for (1 .. 60) {
-        pump(0.05);
-        $text = json_of(request('GET', "/voice/live/$id", cookie => $OK, raw => $as_a))->{text} // '';
-        last if $text =~ m/w2/;
-    }
-    is($text, 'w1 w2', 'the words so far are read back: one for each piece but the last');
-
-    $r = request('POST', "/voice/live/$id/end", cookie => $OK, raw => $as_a);
-    is(status_of($r), 202, 'end: the stream is ended');
-    $r = request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => $piece);
-    is(status_of($r), 409, 'audio after the end: refused');
-
-    my $got = {};
-    for (1 .. 60) {
-        pump(0.05);
-        $got = json_of(request('GET', "/voice/live/$id", cookie => $OK, raw => $as_a));
-        last if $got->{done};
-    }
-    is($got->{done}, $::JSON->true, 'the stream is done');
-    is($got->{text}, 'w1 w2 w3', 'the done text is the stream\'s text, the last piece included');
-
-    $r = request('DELETE', "/voice/live/$id", cookie => $OK, raw => $as_a);
-    is(status_of($r), 200, 'delete: the stream is closed');
-    $r = request('GET', "/voice/live/$id", cookie => $OK, raw => $as_a);
-    is(status_of($r), 404, 'after the delete: the stream is gone');
+    ui::_close($s->{cn});
     FakeStreams::stop();
 }
 
-# --- an account's streams are its own ----------------------------------------------------
+# --- an odd length of audio ends the stream (on a server of its own) ----------------------------
 {
     unlink $log;
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
-    $r = request('POST', '/voice/live', cookie => $OK, raw => $as_a);
-    my $id = json_of($r)->{id};
-    ok(defined $id, 'accounts: account a opens a stream');
-    is(status_of(request('GET', "/voice/live/$id", cookie => $OK, raw => $as_b)), 404, 'accounts: account b does not see it');
-    is(status_of(request('GET', "/voice/live/$id", cookie => $OK)), 404, 'accounts: the local operator does not see it either');
-    is(status_of(request('GET', "/voice/live/$id", cookie => $OK, raw => $as_a)), 200, 'accounts: account a does');
-    is(status_of(request('DELETE', "/voice/live/$id", cookie => $OK, raw => $as_b)), 404, 'accounts: account b cannot close it');
-    request('DELETE', "/voice/live/$id", cookie => $OK, raw => $as_a);
+    my $odd = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($odd, 'open');
+    ui::_feed($odd->{cn}, client_frame(2, "\x01\x00\x01"));
+    ok(wait_msg($odd, 'done'), 'audio: an odd number of bytes ends the stream');
+    like(((msgs_of($odd, 'done'))[0]{error} // ''), qr/whole number of samples/, 'audio: the reason is the odd length');
+    is_deeply($odd->{closes}, [1000], 'audio: and the socket is closed');
     FakeStreams::stop();
 }
 
-# --- the limit: a stream is at most the limit of audio --------------------------------------
+{
+    unlink $log;
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
+    local $::ORIG_ENV{AI_ASR_LANGUAGE} = undef;
+
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($sock, 'open');
+    ui::_feed($sock->{cn}, client_frame(2, $piece)) for 1 .. 3;
+    ok(wait_msg($sock, 'words'), 'words: the first words come');
+    my $text = '';
+    for (1 .. 60) {
+        pump(0.05);
+        pull_socket($sock);
+        $text = last_words($sock) // '';
+        last if $text =~ m/w2/;
+    }
+    is($text, 'w1 w2', 'words: the words so far are sent, one for each piece but the last');
+
+    ui::_feed($sock->{cn}, client_frame(1, '{"type":"end"}'));
+    ok(wait_msg($sock, 'done'), 'end: the stream is ended');
+    my ($done) = msgs_of($sock, 'done');
+    is($done->{text}, 'w1 w2 w3', 'the done text is the stream\'s text, the last piece included');
+    is($done->{error}, undef, 'the done message has no error');
+    ui::_feed($sock->{cn}, client_frame(2, $piece));
+    pump(0.05);
+    pull_socket($sock);
+    is_deeply($sock->{closes}, [1000], 'the socket is closed after the done message');
+    pump(0.3);
+    ok((grep {$_ eq 'deleted'} FakeStreams::_lines($log)), 'the stream is closed on the speech server');
+    FakeStreams::stop();
+}
+
+# --- the page's end with no audio: the stream is over at once, with no words ----------------------
+{
+    unlink $log;
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($sock, 'open');
+    ui::_feed($sock->{cn}, client_frame(1, '{"type":"end"}'));
+    ok(wait_msg($sock, 'done'), 'no audio: the end ends the stream');
+    is((msgs_of($sock, 'done'))[0]{text}, '', 'no audio: the done text is empty');
+    FakeStreams::stop();
+}
+
+# --- the limit: a stream is at most the limit of audio -------------------------------------------
 {
     unlink $log;
     local $ui::LIVE_MAX_BYTES = 5000;
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
-    $r = request('POST', '/voice/live', cookie => $OK, raw => $as_a);
-    my $id = json_of($r)->{id};
-    is(status_of(request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => $piece)), 202, 'limit: the first piece is in');
-    is(status_of(request('POST', "/voice/live/$id/audio", cookie => $OK, raw => $as_a, body => $piece)), 413, 'limit: past it, 413');
-    request('DELETE', "/voice/live/$id", cookie => $OK, raw => $as_a);
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($sock, 'open');
+    ui::_feed($sock->{cn}, client_frame(2, $piece));
+    pump(0.05);
+    pull_socket($sock);
+    ok(!msgs_of($sock, 'done'), 'limit: the first piece is in');
+    ui::_feed($sock->{cn}, client_frame(2, $piece));
+    ok(wait_msg($sock, 'done'), 'limit: past it, the stream ends');
+    like((msgs_of($sock, 'done'))[0]{error} // '', qr/longer than 120 seconds/, 'limit: the reason is the length');
     FakeStreams::stop();
 }
 
-# --- an idle stream is closed on the server ---------------------------------------------------
+# --- after the end, audio is refused -------------------------------------------------------------
 {
     unlink $log;
     local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
-    $r = request('POST', '/voice/live', cookie => $OK, raw => $as_a);
-    my $id = json_of($r)->{id};
-    {
-        local $ui::LIVE_IDLE = 0;
-        ui::_live_sweep();
-    }
-    is(status_of(request('GET', "/voice/live/$id", cookie => $OK, raw => $as_a)), 404, 'idle: a stream not used is dropped');
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($sock, 'open');
+    ui::_feed($sock->{cn}, client_frame(2, $piece));
+    ui::_feed($sock->{cn}, client_frame(1, '{"type":"end"}'));
+    ui::_feed($sock->{cn}, client_frame(2, $piece));
+    ok(wait_msg($sock, 'done'), 'after the end: the stream is over');
+    like((msgs_of($sock, 'done'))[0]{error} // '', qr/over/, 'after the end: the audio is refused, with the reason');
+    FakeStreams::stop();
+}
+
+# --- an idle socket is closed, and its stream with it -------------------------------------------
+{
+    unlink $log;
+    local $ui::LIVE_IDLE = 0;
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    ok(wait_msg($sock, 'done'), 'idle: a socket with no audio is closed');
+    like((msgs_of($sock, 'done'))[0]{error} // '', qr/idle/, 'idle: the reason is the idle time');
     pump(0.3);
-    ok((grep {$_ eq 'deleted'} FakeStreams::_lines($log)), 'idle: and closed on the speech server');
+    ok((grep {$_ eq 'deleted'} FakeStreams::_lines($log)), 'idle: and its stream is closed on the speech server');
+    FakeStreams::stop();
+}
+
+# --- the page closes the socket before its end: the stream is closed on the speech server ----------
+{
+    unlink $log;
+    local $::ORIG_ENV{AI_ASR_URL} = FakeStreams::start(log => $log, live => 1);
+    my $sock = socket_of(cookie => $OK, raw => $as_a);
+    wait_msg($sock, 'open');
+    ui::_feed($sock->{cn}, client_frame(2, $piece));
+    ui::_close($sock->{cn});
+    pump(0.3);
+    ok((grep {$_ eq 'deleted'} FakeStreams::_lines($log)), 'closed by the page: its stream is closed on the speech server');
     FakeStreams::stop();
 }
 

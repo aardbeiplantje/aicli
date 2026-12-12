@@ -64,6 +64,10 @@ async function until(fn, ms = 15000) {
     posts.push(path + ' ' + (r.headers()['content-type'] || ''));
     if (path === '/message') { messages.push(r.postData() || ''); }
   });
+  // the live stream is a WebSocket (ui.pm's _ws_open): it is recorded as a request of its own
+  p.on('websocket', ws => {
+    if (new URL(ws.url()).pathname === '/voice/live') { posts.push('/voice/live websocket'); }
+  });
   const count = prefix => posts.filter(x => x.startsWith(prefix)).length;
 
   await p.goto(url + '/?token=' + token);

@@ -340,8 +340,8 @@ environment sets the token. Routes: C</events> (the stream), C<POST /message>,
 C<POST /abort>, C</state>, C<GET /file> (a file of the session's project: a
 picture or a sound inline, a model (C<glb>, C<stl>) with a button for its 3D view, anything else a download), C<POST /voice> (a WAV
 recording, recognized
-by C<AI_ASR_FILE_URL> (else C<AI_ASR_URL>) and sent to the chat as soon as it is ready), C<POST /voice/live> (the web mic's
-live stream: its audio, then C<.../end>; the words by C<GET>, and C<DELETE> closes it), C<POST /session>
+by C<AI_ASR_FILE_URL> (else C<AI_ASR_URL>) and sent to the chat as soon as it is ready), C<GET /voice/live> (the web mic's
+live stream, a WebSocket: its audio in binary messages, C<{"type":"end"}> to end it, the words back as messages), C<POST /session>
 (switch to another session by its name, or C<{"new": true}> for a new one).
 The session last used in this directory is continued, as with C<-c>, unless
 C<--new> or C<AI_SESSION> says otherwise. The page shows the conversation of

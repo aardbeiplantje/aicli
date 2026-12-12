@@ -20,6 +20,7 @@ use Errno ();
 use Socket ();
 use IO::Socket::UNIX ();
 use MIME::Base64 ();
+use Digest::SHA ();  # the WebSocket handshake (a core module)
 use live_speech;
 
 our ($listen, $token, $port, $bind, $html_file, $theme_file, $highlight_file, $gate);
@@ -1351,7 +1352,7 @@ sub _read {
             return _close($cn);
         }
         return _close($cn) if $n == 0;
-        return if $cn->{streaming} or $cn->{handled}; # nothing more is read from them
+        return if $cn->{streaming} or ($cn->{handled} and !$cn->{ws}); # nothing more is read from them (a socket's frames are)
         _feed($cn, $buf);
         # TLS can hold decrypted bytes the socket will not report again
         return unless $cn->{ssl} and Net::SSLeay::pending($cn->{ssl});
@@ -1404,6 +1405,7 @@ sub _flush {
 sub _close {
     my ($cn) = @_;
     return if $cn->{closed}++;
+    _live_drop($cn);
     ai::web_note("page left the stream") if $cn->{streaming};
     my $fh = $cn->{fh};
     loop::unwatch($fh);
@@ -1431,6 +1433,11 @@ my $p_is_upload = sub { my ($m, $path) = @_; return $m eq 'POST' && $path =~ m{^
 sub _feed {
     my ($cn, $bytes) = @_;
     $cn->{in} .= $bytes;
+    # a socket: its bytes are frames (see _ws_in); nothing is kept once it is closing
+    if($cn->{ws}){
+        $cn->{in} = '' if $cn->{ws_closing};
+        return _ws_in($cn);
+    }
     my $i = index($cn->{in}, "\r\n\r\n");
     if($i < 0){
         return _respond($cn, 431, 'text/plain', "request headers too big\n") if length($cn->{in}) > 16384;
@@ -1454,6 +1461,11 @@ sub _feed {
     my $body = substr($cn->{in}, $start, $cl);
     $cn->{handled} = 1;
     _dispatch($cn, $m, $path, \%h, $body);
+    # a WebSocket upgrade: what follows the request is the socket's frames
+    if($cn->{ws}){
+        substr($cn->{in}, 0, $start + $cl, '');
+        return _ws_in($cn);
+    }
     return;
 }
 
@@ -1507,102 +1519,233 @@ sub _locate {
     return;
 }
 
-# The live mic: the page opens a stream of the recognizer for each recording (POST /voice/live), sends its audio in pieces (POST
-# /voice/live/ID/audio, 16-bit mono PCM at 16 kHz), ends it (POST .../end), and reads the words as they are committed (GET
-# /voice/live/ID). The words go into the page's message box; the page sends them as a message as before. A stream the page does
-# not use for $LIVE_IDLE seconds is closed, and a finished one is kept that long for the page to read its text.
-our %LIVE;                      # id => {acct, job, at, words, done, text, err, bytes}
-our $LIVE_SEQ = 0;
-our $LIVE_IDLE = 120;           # seconds without a request
+# The live mic: the page opens a WebSocket for each recording (GET /voice/live, RFC 6455). It sends the recording's audio as binary
+# messages (16-bit mono PCM at 16 kHz) and {"type":"end"} as a text message when the mic is off. The server sends
+# {"type":"open","live":true} (or false, with "code" 501 for a speech server with no live streams, and the reason), then
+# {"type":"words","text":...} as the words are committed, then {"type":"done","text":...,"error":...} and the close. A socket the
+# page does not use for $LIVE_IDLE seconds is closed, and its stream with it.
+our $LIVE_IDLE = 120;           # seconds without audio or a message
 our $LIVE_MAX_BYTES = 120 * 32000; # 120 seconds of 16-bit mono PCM at 16 kHz
 
-sub _live_sweep {
-    my $now = Time::HiRes::time();
-    for my $id (keys %LIVE) {
-        next if $now - $LIVE{$id}{at} < $LIVE_IDLE;
-        live_speech::cancel($LIVE{$id}{job}) if $LIVE{$id}{job};
-        delete $LIVE{$id};
+# --- WebSocket (RFC 6455): the frames of the socket -----------------------------------------------------
+
+our $WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+our $WS_MAX_MESSAGE = 1_000_000; # bytes of one message from the page (a piece is 2.5 KB, 10 s of audio is 320 KB)
+
+# the upgrade: the handshake is answered, and the connection is a socket from then on (its bytes are frames, see _ws_in)
+sub _ws_open {
+    my ($cn, $acct, $h) = @_;
+    my $key = $h->{'sec-websocket-key'} // '';
+    return _respond($cn, 400, 'text/plain', "a WebSocket handshake is wanted\n")
+        unless ($h->{upgrade} // '') =~ m/\Awebsocket\z/i
+            and ($h->{connection} // '') =~ m/\bupgrade\b/i
+            and ($h->{'sec-websocket-version'} // '') eq '13'
+            and $key =~ m{\A[A-Za-z0-9+/]{22}==\z};
+    # a page of another site may not read the socket (no CORS applies to a WebSocket): the host must be the one asked for
+    if(defined $h->{origin}){
+        my ($origin_host) = $h->{origin} =~ m{\Ahttps?://(.+)\z};
+        return _respond($cn, 403, 'text/plain', "wrong origin\n")
+            unless defined $origin_host and $origin_host eq ($h->{host} // '');
     }
+    $cn->{handled} = 1;
+    $cn->{ws} = 1;
+    $cn->{live} = {acct => $acct, words => [], bytes => 0, at => Time::HiRes::time(), ended => 0};
+    my $accept = MIME::Base64::encode_base64(Digest::SHA::sha1($key.$WS_GUID), '');
+    $cn->{out} .= "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        ."Sec-WebSocket-Accept: $accept\r\n\r\n";
+    _flush($cn);
+    return if $cn->{closed};
+    _live_start($cn);
+    _ws_idle($cn, $LIVE_IDLE);
     return;
 }
 
-# the stream of an id, when it belongs to the account (undef otherwise); a request keeps it alive
-sub _live_mine {
-    my ($acct, $id) = @_;
-    my $l = $LIVE{$id // ''} or return undef;
-    return undef unless ($l->{acct} // '') eq ($acct // '');
-    $l->{at} = Time::HiRes::time();
-    return $l;
+# one frame of the server (not masked, as RFC 6455 wants from a server): opcode 1 text, 2 binary, 8 close, 10 pong
+sub _ws_frame {
+    my ($op, $data) = @_;
+    $data //= '';
+    my $n = length $data;
+    my $head = $n < 126 ? pack('CC', 0x80 | $op, $n)
+        : $n < 65536 ? pack('CCn', 0x80 | $op, 126, $n)
+        : pack('CCQ>', 0x80 | $op, 127, $n);
+    return $head.$data;
 }
 
-sub _live_open {
-    my ($cn, $acct) = @_;
-    return _json($cn, 503, {error => 'the mic is not available: no speech recognizer is set (AI_ASR_URL)'})
+# a message of the server (JSON, a text frame), unless the socket is closing
+sub _ws_json {
+    my ($cn, $data) = @_;
+    return if $cn->{closed} or $cn->{ws_closing};
+    _queue($cn, _ws_frame(1, $::JSON->encode($data)));
+    return;
+}
+
+# the close frame: the socket is closed once it is out (the stream, if any, is cancelled by _close)
+sub _ws_close {
+    my ($cn, $code, $reason) = @_;
+    return if $cn->{closed} or $cn->{ws_closing};
+    $cn->{ws_closing} = 1;
+    $cn->{close_after} = 1;
+    _queue($cn, _ws_frame(8, pack('n', $code).($reason // '')));
+    return;
+}
+
+# the last message of a stream, then the close
+sub _ws_end {
+    my ($cn, $data) = @_;
+    _ws_json($cn, $data);
+    _ws_close($cn, 1000, '');
+    return;
+}
+
+# a stream that is over with an error (or none): the page gets the words so far, and the reason
+sub _live_fail {
+    my ($cn, $why) = @_;
+    my $l = $cn->{live} or return;
+    _ws_end($cn, {type => 'done', text => live_speech::text_of($l->{words}), error => $why});
+    return;
+}
+
+# a protocol error of the page: the socket is closed with the reason
+sub _ws_fail {
+    my ($cn, $code, $why) = @_;
+    log::info("live socket: $why");
+    _ws_close($cn, $code, $why);
+    return;
+}
+
+# the socket's stream, opened on the speech server: the open message says whether it is live, the words come as they are
+# committed, and the done message ends it
+sub _live_start {
+    my ($cn) = @_;
+    my $l = $cn->{live};
+    return _ws_end($cn, {type => 'open', live => \0, code => 503,
+        error => 'the mic is not available: no speech recognizer is set (AI_ASR_URL)'})
         unless defined live_speech::base_url();
-    _live_sweep();
-    my $id = 'l'.(++$LIVE_SEQ).'_'.sprintf('%06x', int rand 0xffffff);
-    my $l = $LIVE{$id} = {acct => $acct, at => Time::HiRes::time(), words => [], done => 0, bytes => 0};
     # the speech language the account chose on the page (its default: en, or AI_ASR_LANGUAGE), as the recognizer takes it
-    my $owner = _locale_of($acct);
+    my $owner = _locale_of($l->{acct});
     my $language = ai::asr_language(defined $owner ? ai::locale_settings($owner)->{speech_language} : undef);
-    my $job = live_speech::open_stream(
+    $l->{job} = live_speech::open_stream(
         language => $language,
         open => sub {
             my ($job, $why, $code) = @_;
             if(defined $why){
-                delete $LIVE{$id};
-                return $code == 404
-                    ? _json($cn, 501, {error => 'the speech server has no live streams (rocm-inference with --nemotron)', live => \0})
-                    : _json($cn, 502, {error => $why, live => \0});
+                return _ws_end($cn, {type => 'open', live => \0, code => $code == 404 ? 501 : 502,
+                    error => $code == 404 ? 'the speech server has no live streams (rocm-inference with --nemotron)' : $why});
             }
-            $l->{job} = $job;
-            if($cn->{closed}){
-                live_speech::cancel($job);
-                delete $LIVE{$id};
-                return;
-            }
-            return _json($cn, 201, {id => $id, live => \1});
+            _ws_json($cn, {type => 'open', live => \1});
         },
-        update => sub { $l->{words} = $_[0] },
-        done   => sub { my ($text, $err) = @_; $l->{done} = 1; $l->{text} = $text; $l->{err} = $err; },
+        update => sub { _ws_json($cn, {type => 'words', text => live_speech::text_of($_[0])}) },
+        done   => sub { my ($text, $err) = @_; _ws_end($cn, {type => 'done', text => $text // '', error => $err}) },
     );
-    $l->{job} //= $job;
     return;
 }
 
+# audio from the page: 16-bit mono PCM, a whole number of samples, within the limit, before the end
 sub _live_audio {
-    my ($cn, $acct, $id, $body) = @_;
-    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
-    return _json($cn, 400, {error => 'the audio is 16-bit mono PCM: a whole number of samples'}) if length($body) % 2;
-    return _json($cn, 413, {error => 'the stream is longer than 120 seconds'}) if $l->{bytes} + length($body) > $LIVE_MAX_BYTES;
-    return _json($cn, 409, {error => 'the stream is over'}) unless $l->{job} and live_speech::push_audio($l->{job}, $body);
-    $l->{bytes} += length $body;
-    return _json($cn, 202, {queued => length $body});
+    my ($cn, $pcm) = @_;
+    my $l = $cn->{live};
+    return _live_fail($cn, 'the audio is 16-bit mono PCM: a whole number of samples') if length($pcm) % 2;
+    return _live_fail($cn, 'the stream is longer than 120 seconds') if $l->{bytes} + length($pcm) > $LIVE_MAX_BYTES;
+    return _live_fail($cn, 'the stream is over') if $l->{ended} or !$l->{job} or !live_speech::push_audio($l->{job}, $pcm);
+    $l->{bytes} += length $pcm;
+    return;
 }
 
-sub _live_end {
-    my ($cn, $acct, $id) = @_;
-    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
+# the page's end: the rest of the audio goes out, and the stream ends when the server has the whole of it
+sub _live_end_audio {
+    my ($cn) = @_;
+    my $l = $cn->{live};
+    return if $l->{ended};
+    $l->{ended} = 1;
     live_speech::end_audio($l->{job}) if $l->{job};
-    return _json($cn, 202, {ok => \1});
+    return;
 }
 
-sub _live_get {
-    my ($cn, $acct, $id) = @_;
-    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
-    return _json($cn, 200, {
-        text  => $l->{done} ? ($l->{text} // '') : live_speech::text_of($l->{words}),
-        done  => $l->{done} ? \1 : \0,
-        error => $l->{err},
+# a whole message from the page: binary is audio, text a JSON object with the type
+sub _ws_message {
+    my ($cn, $op, $msg) = @_;
+    $cn->{live}{at} = Time::HiRes::time() if $cn->{live};
+    return _live_audio($cn, $msg) if $op == 2;
+    my $d = eval {$::JSON->decode($msg)};
+    return _ws_fail($cn, 1003, 'a text message is a JSON object') unless ref $d eq 'HASH';
+    return _live_end_audio($cn) if ($d->{type} // '') eq 'end';
+    return _ws_fail($cn, 1003, 'a message of an unknown type');
+}
+
+# one frame from the page (masked, as RFC 6455 wants from a client); control frames (8, 9, 10) are answered here
+sub _ws_frame_in {
+    my ($cn, $op, $fin, $data) = @_;
+    if($op == 8){ _ws_close($cn, 1000, ''); return }
+    if($op == 9){ _queue($cn, _ws_frame(10, $data)) unless $cn->{ws_closing}; return }
+    return if $op == 10;
+    # a message: its first frame has the opcode, the continuation frames the rest
+    my $mop;
+    if($op == 0){
+        return _ws_fail($cn, 1002, 'a continuation without a message') unless defined $cn->{ws_op};
+        $mop = $cn->{ws_op};
+        $cn->{ws_buf} .= $data;
+    } elsif($op == 1 or $op == 2){
+        return _ws_fail($cn, 1002, 'a message before the last one ended') if defined $cn->{ws_op};
+        $mop = $op;
+        $cn->{ws_buf} = $data;
+    } else {
+        return _ws_fail($cn, 1002, 'a reserved opcode');
+    }
+    $cn->{ws_op} = $mop;
+    return _ws_fail($cn, 1009, 'the message is too big') if length($cn->{ws_buf}) > $WS_MAX_MESSAGE;
+    return unless $fin;
+    my $msg = delete $cn->{ws_buf};
+    delete $cn->{ws_op};
+    _ws_message($cn, $mop, $msg);
+    return;
+}
+
+# the whole frames the page has sent (in $cn->{in}); a frame that is not whole yet waits for the next read
+sub _ws_in {
+    my ($cn) = @_;
+    while(!$cn->{closed} and !$cn->{ws_closing}){
+        return if length($cn->{in}) < 2;
+        my ($b0, $b1) = unpack('CC', $cn->{in});
+        return _ws_fail($cn, 1002, 'the frames of the page are masked') unless $b1 & 0x80;
+        return _ws_fail($cn, 1002, 'reserved bits are set') if $b0 & 0x70;
+        my $op = $b0 & 0x0f;
+        my $fin = $b0 & 0x80;
+        my $len = $b1 & 0x7f;
+        my $hl = 2;
+        if($len == 126){ return if length($cn->{in}) < 4; $len = unpack('n', substr($cn->{in}, 2, 2)); $hl = 4 }
+        elsif($len == 127){ return if length($cn->{in}) < 10; $len = unpack('Q>', substr($cn->{in}, 2, 8)); $hl = 10 }
+        if($op >= 8){
+            return _ws_fail($cn, 1002, 'a control frame is too big or split') if $len > 125 or !$fin;
+        }
+        return _ws_fail($cn, 1009, 'the message is too big') if $len > $WS_MAX_MESSAGE;
+        return if length($cn->{in}) < $hl + 4 + $len;
+        my $mask = substr($cn->{in}, $hl, 4);
+        my $data = substr($cn->{in}, $hl + 4, $len);
+        substr($cn->{in}, 0, $hl + 4 + $len, '');
+        $data ^= substr($mask x (int($len / 4) + 1), 0, $len);
+        _ws_frame_in($cn, $op, $fin, $data);
+    }
+    return;
+}
+
+# a socket with no audio and no message for $LIVE_IDLE seconds is closed (the stream with it)
+sub _ws_idle {
+    my ($cn, $delay) = @_;
+    loop::timer($delay, sub {
+        return if $cn->{closed} or $cn->{ws_closing} or !$cn->{live};
+        my $left = $LIVE_IDLE - (Time::HiRes::time() - $cn->{live}{at});
+        return _ws_idle($cn, $left) if $left > 0;
+        _live_fail($cn, 'the stream was idle');
     });
+    return;
 }
 
-sub _live_delete {
-    my ($cn, $acct, $id) = @_;
-    my $l = _live_mine($acct, $id) or return _json($cn, 404, {error => 'no such live stream of yours'});
+# the socket is gone: its stream is cancelled (a stream that is over is not changed by it)
+sub _live_drop {
+    my ($cn) = @_;
+    my $l = delete $cn->{live} or return;
     live_speech::cancel($l->{job}) if $l->{job};
-    delete $LIVE{$id};
-    return _json($cn, 200, {ok => \1});
+    return;
 }
 
 sub _cookie {
@@ -2022,16 +2165,8 @@ sub _dispatch {
         return _json($cn, 400, {error => ($last_error || 'the project cannot be used')}) unless _project($rel);
         return _json($cn, 200, {session => _shown_active($acct)});
     }
-    # the live mic (see _live_open)
-    if($p eq '/voice/live' and $m eq 'POST'){ return _live_open($cn, $acct) }
-    if($p =~ m{\A/voice/live/(l\d+_[0-9a-f]+)(/audio|/end)?\z}){
-        my ($id, $what) = ($1, $2 // '');
-        return _live_audio($cn, $acct, $id, $body) if $what eq '/audio' and $m eq 'POST';
-        return _live_end($cn, $acct, $id) if $what eq '/end' and $m eq 'POST';
-        return _live_get($cn, $acct, $id) if $what eq '' and $m eq 'GET';
-        return _live_delete($cn, $acct, $id) if $what eq '' and $m eq 'DELETE';
-        return _json($cn, 405, {error => 'not for this method'});
-    }
+    # the live mic: a WebSocket (see _ws_open)
+    if($p eq '/voice/live' and $m eq 'GET'){ return _ws_open($cn, $acct, $h) }
     if($p eq '/voice' and $m eq 'POST'){
         my $type = $h->{'content-type'} // '';
         return _json($cn, 415, {error => "a recording (audio/wav) is wanted"})
