@@ -460,6 +460,7 @@
   var mic = document.getElementById("mic");
   var rec = null; // the recording in progress: {stream, ctx, src, proc, chunks}
   var liveCur = null; // the live speech session on, or still giving its last words (see startRec)
+  var micSending = false; // true while the mic sends an utterance (sendUtter): the submit takes it with the mic on
   var current = null;  // the element the answer streams into
 
   // the look is a per-browser choice, remembered when the browser allows it
@@ -1858,7 +1859,7 @@
 
   form.addEventListener("submit", function (ev) {
     ev.preventDefault();
-    if (liveCur) { add("error", "the mic is on: click it to stop, and let its last words come"); return; }
+    if (liveCur && !micSending) { add("error", "the mic is on: click it to stop, and let its last words come"); return; }
     if (pending.some(function (p) { return !p.path && !p.error; })) { add("error", "wait for the upload to finish"); return; }
     var files = pending.filter(function (p) { return p.path; }).map(function (p) { return p.path; });
     var s = text.value.trim();
@@ -1955,8 +1956,13 @@
 
   // speech: the browser records 16 kHz mono. With a recognizer that streams (the live socket of the server: rocm-inference
   // --nemotron), the words go into the message box as they are said, and the box is read-only while the mic is on; the
-  // message is sent once the mic is off and its last words are in (as Enter would send it, see liveEnd). Without one, the
-  // recording is sent as WAV when the mic stops and the server's text goes to the chat, as it did before.
+  // message is sent once the mic is off and its last words are in (as Enter would send it, see liveEnd). A pause while the
+  // mic is on sends the message too (see listen): the mic stays on, and the next words go into a new stream. Without a
+  // streaming recognizer, the recording is sent as WAV when the mic stops and the server's text goes to the chat, as before.
+
+  // the pause that ends an utterance: a level of PAUSE_RMS or more is speech, and PAUSE_SECONDS of quiet after it ends the
+  // utterance; a stream is also ended after CUT_SECONDS of audio (the server takes 120 s a stream, and the quiet counts)
+  var PAUSE_SECONDS = 1.2, PAUSE_RMS = 0.01, CUT_SECONDS = 100;
 
   function startRec() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1979,11 +1985,16 @@
         ws: null, endSent: false,  // live: the socket, and whether its end is sent
         stopping: false, stopTimer: 0,
         prefix: "", words: "", done: false,
-        sendWhenDone: false        // the mic was turned off by the user: the message goes when its last words are in
+        sendWhenDone: false,       // the mic was turned off by the user: the message goes when its last words are in
+        ending: false,             // live: the utterance's stream is ending (its end sent, its done message not yet in)
+        reopened: false,           // a stream after the first: an utterance has been sent
+        voiced: false, quiet: 0,   // the sound since the last utterance: speech seen, and the samples of quiet after it
+        heard: 0                   // the samples the current stream has taken (its limit is CUT_SECONDS)
       };
       proc.onaudioprocess = function (ev) {
         var data = new Float32Array(ev.inputBuffer.getChannelData(0));
         if (r.live) { r.pending.push(data); liveFlush(r, false); } else { r.chunks.push(data); }
+        listen(r, data);
       };
       src.connect(proc);
       proc.connect(ctx.destination);
@@ -2028,21 +2039,22 @@
     var ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/voice/live");
     r.ws = ws;
     ws.onmessage = function (ev) {
+      if (r.ws !== ws) { return; }  // a stream the recording has finished with (see utterDone)
       var j = null;
       try { j = JSON.parse(ev.data); } catch (err) { j = null; }
       if (!j) { liveEnd(r, "a bad message from the server"); return; }
       liveMessage(r, j);
     };
     ws.onclose = function () {
-      if (r.done || r.live === false) { return; }
-      if (r.live === null) {
+      if (r.done || r.ws !== ws || r.live === false) { return; }
+      if (r.live === null && !r.reopened && !r.ending) {
         // refused before its open message (the browser does not say why): the recording goes whole, as without a live stream
         r.live = false;
         add("error", "live speech: the connection failed");
         if (r.stopping) { legacySend(r); }
         return;
       }
-      liveEnd(r, "the connection closed");
+      liveEnd(r, r.live === true ? "the connection closed" : "the connection failed");
     };
   }
 
@@ -2051,6 +2063,7 @@
     if (r.done) { return; }
     if (j.type === "open") {
       if (!j.live) {
+        if (r.reopened) { liveEnd(r, j.error || "the speech server refused the stream"); return; }
         r.live = false;
         if (j.code !== 501) { add("error", "live speech: " + j.error); }
         if (r.stopping) { legacySend(r); }
@@ -2066,14 +2079,20 @@
     if (j.type === "words" || j.type === "done") {
       r.words = j.text || "";
       if (liveCur === r) { setMessage(r); }
-      if (j.type === "done") { liveEnd(r, j.error || null); }
+      if (j.type === "done") {
+        if (r.ending) { utterDone(r, j.error || null); } else { liveEnd(r, j.error || null); }
+      }
     }
   }
 
   // the audio waiting goes out as binary messages, in order; the end follows the last of it, once
   function liveFlush(r, final) {
     if (r.live !== true) { return; }
-    while (r.pending.length) { r.ws.send(pcm16(resample(r.pending.shift(), r.rate))); }
+    while (r.pending.length) {
+      var block = r.pending.shift();
+      r.heard += block.length;
+      r.ws.send(pcm16(resample(block, r.rate)));
+    }
     if (final && !r.endSent) {
       r.endSent = true;
       r.ws.send(JSON.stringify({ type: "end" }));
@@ -2085,6 +2104,51 @@
     if (r.done) { return; }
     clearTimeout(r.stopTimer);
     r.stopTimer = setTimeout(function () { liveEnd(r, "the last words did not come"); }, 20000);
+  }
+
+  // the pause: speech (a level of PAUSE_RMS or more), then PAUSE_SECONDS of quiet, ends the utterance; so does a stream that
+  // has taken CUT_SECONDS of audio (see startRec). The mic stays on.
+  function listen(r, data) {
+    var i, sum = 0;
+    for (i = 0; i < data.length; i++) { sum += data[i] * data[i]; }
+    if (Math.sqrt(sum / data.length) >= PAUSE_RMS) { r.voiced = true; r.quiet = 0; } else { r.quiet += data.length; }
+    if (r.live !== true || r.ending || r.stopping || r.done) { return; }
+    if ((r.voiced && r.quiet >= PAUSE_SECONDS * r.rate) || r.heard >= CUT_SECONDS * r.rate) { pauseUtter(r); }
+  }
+
+  // the utterance ends on the server: its end goes out, and its done message (utterDone) sends the message. The audio until
+  // the next stream is open waits in the chunks, and goes to that stream
+  function pauseUtter(r) {
+    r.ending = true;
+    liveFlush(r, true);
+    r.live = null;
+    liveStopWait(r);
+  }
+
+  // the utterance's last words are in: the message goes to the chat (as Enter sends it), and the next stream opens for the
+  // words after the pause. If the mic was turned off meanwhile, the audio waiting goes with the next stream, which ends the session
+  function utterDone(r, err) {
+    clearTimeout(r.stopTimer);
+    r.ending = false;
+    var ws = r.ws;
+    r.ws = null;
+    if (ws) { ws.close(); }
+    if (err) { liveEnd(r, err); return; }
+    if (r.stopping && !r.chunks.length) { liveEnd(r, null); return; }
+    if (!r.stopping) { sendUtter(); }
+    r.prefix = text.value;
+    r.words = "";
+    r.voiced = false; r.quiet = 0; r.heard = 0; r.endSent = false;
+    r.live = null;
+    r.reopened = true;
+    liveOpen(r);
+  }
+
+  // the message as the mic sends it: the submit takes it while the mic is on, and the server queues it if a reply is running
+  function sendUtter() {
+    if (!text.value.trim()) { return; }
+    micSending = true;
+    try { form.requestSubmit(); } finally { micSending = false; }
   }
 
   function setMessage(r) {

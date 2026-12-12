@@ -204,7 +204,11 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
 - December 2026, the web page's live mic (`ai/ui/index.html`, `ui.pm`'s WebSocket routes `_ws_*`, `t/188`, `t/189`): while the mic is
   on, the words come into the message box as the speech server commits them. The box is read-only while the mic is on (Enter does
   not send; a click on the mic stops it, the last words come, the box is editable again, and the message is sent by itself: `liveEnd`
-  calls the form's submit once, after an error-free end and only with text in the box). One WebSocket per recording: `GET /voice/live`
+  calls the form's submit once, after an error-free end and only with text in the box). A pause while the mic is on sends the words
+  so far too (`listen` in the page: a level of `PAUSE_RMS` is speech, then `PAUSE_SECONDS` of quiet ends the utterance, and so does
+  `CUT_SECONDS` of audio in one stream). The page sends `{"type":"end"}` for that stream, takes its `done`, submits the text
+  (`sendUtter`, the same as Enter: the server queues it when a reply runs), and opens a new WebSocket for the words after it, with
+  the mic still on. One WebSocket per stream: `GET /voice/live`
   with the upgrade (RFC 6455, `_ws_open`; the handshake needs the token, and an `Origin` that is the page's host). The page sends its
   audio as binary messages (16-bit mono PCM at 16 kHz, in order) and `{"type":"end"}` as a text message when the mic is off. The
   server sends `{"type":"open","live":true}` (or `false`, with `code` 501 for a speech server with no live streams, 503 with no
