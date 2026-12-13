@@ -2283,12 +2283,13 @@ sub _dispatch {
     }
     if($p eq '/settings' and $m eq 'POST'){
         my $d = eval { $::JSON->decode($body // '') };
-        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, timezone, city, lat, lon, speech_language and thinking'})
+        return _json($cn, 400, {error => 'settings: a JSON object with any of temperature, measures, timezone, city, lat, lon, speech_language and thinking'})
             unless ref $d eq 'HASH';
         my $owner = _locale_of($acct);
         return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the settings for'})
             unless defined $owner;
-        my ($s, $err) = ai::locale_set($owner, $d);
+        # what changed: the page saves a field when it changes, and the rest stay as they are kept
+        my ($s, $err) = ai::locale_set($owner, {%{ai::locale_settings($owner)}, %$d});
         return _json($cn, 400, {error => $err}) unless $s;
         _send_account($owner);
         publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too

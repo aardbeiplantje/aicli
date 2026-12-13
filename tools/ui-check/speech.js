@@ -68,11 +68,11 @@ const sendRecording = (p, loud) => p.evaluate(async (loud) => {
   await p.waitForFunction(() => document.getElementById('log').textContent.includes('fake words from parakeet-v3 in en'), null, { timeout: 15000 });
   check(true, 'the recording is recognized with the chosen model and the default language (fake words from parakeet-v3 in en)');
 
-  // the language is one of the settings: a choice for the account, kept by the settings' save, and the next recording
-  // is recognized in it (the field is in the menu)
+  // the language is one of the settings: a choice for the account, saved when it changes (Enter), and the next
+  // recording is recognized in it (the field is in the menu)
   if (!(await p.isVisible('#speechlang'))) { await p.click('#menu-btn'); }
   await p.fill('#speechlang', 'NL');
-  await p.click('#setsave');
+  await p.press('#speechlang', 'Enter');
   await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
   check(keptLang() === 'nl', 'the language is saved with the settings, in lower case (nl)');
   check(await sendRecording(p, true) === 202, 'a sound recording in the chosen language is queued');
@@ -81,7 +81,7 @@ const sendRecording = (p, loud) => p.evaluate(async (loud) => {
 
   // auto: no language is sent, and the recognizer detects it (the fake one says "in auto" then)
   await p.fill('#speechlang', 'auto');
-  await p.click('#setsave');
+  await p.press('#speechlang', 'Enter');
   await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
   check(keptLang() === 'auto', 'auto is a choice like a code, and kept');
   check(await sendRecording(p, true) === 202, 'a sound recording with auto is queued');
@@ -94,7 +94,7 @@ const sendRecording = (p, loud) => p.evaluate(async (loud) => {
   await p.waitForFunction(() => document.getElementById('speechnote').textContent.startsWith('saved'), null, { timeout: 5000 });
   check(kept() === '', 'the default takes the choice back: nothing is kept');
   await p.fill('#speechlang', '');
-  await p.click('#setsave');
+  await p.press('#speechlang', 'Enter');
   await p.waitForFunction(() => document.getElementById('setnote').textContent.startsWith('saved'), null, { timeout: 5000 });
   check(keptLang() === '', 'an empty language takes its choice back: the default, en');
   check(await sendRecording(p, true) === 202, 'another sound recording is queued');

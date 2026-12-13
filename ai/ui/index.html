@@ -349,10 +349,9 @@
       </div>
       <div class="row">
         <input id="city" maxlength="80" placeholder="city, e.g. Utrecht" aria-label="city" autocomplete="off">
-        <button type="button" id="setlocate" title="look up the position of the city on the web (OpenStreetMap); the position is kept when you save">look up</button>
+        <button type="button" id="setlocate" title="look up the position of the city on the web (OpenStreetMap); the city and the position it finds are saved">look up</button>
         <input id="lat" inputmode="decimal" placeholder="latitude, e.g. 52.0907" aria-label="latitude" autocomplete="off">
         <input id="lon" inputmode="decimal" placeholder="longitude, e.g. 5.1214" aria-label="longitude" autocomplete="off">
-        <button type="button" id="setsave">save</button>
       </div>
       <div class="row">
         <button type="button" id="setpos" title="the position of this device (the phone's GPS, or the laptop's Wi-Fi): the location tool has it for an hour; not in the prompt, not in the chat">use my position</button>
@@ -1363,12 +1362,20 @@
     if (s.speech !== undefined) { showSpeech(s.speech); }
   }
 
-  // the settings of the account (the units and the place): a new session's prompt has them. A state with the
-  // values the form shows leaves the form as it is, so an edit that is not saved yet stays
+  // the settings of the account (the units, the place, the speech language, the thinking): a new session's prompt has
+  // the units and the place. Each field is saved when it changes: a select at once, a text field when it is left or
+  // Enter is pressed. A save sends what changed, and the server keeps the rest as it is. New settings (a save's answer,
+  // another page's save) come into the fields that show what was kept; a field with an edit that is not saved yet (one
+  // being typed, a refused one, a latitude with no longitude) keeps it, unless that edit is what was just saved
   var setNote = document.getElementById("setnote");
   var setLoaded = null;
+  var setShown = null;
   var setOn = false;
-  var setFields = ["tempunit", "measures", "timezone", "speechlang", "setthinking", "city", "setlocate", "lat", "lon", "setsave"];
+  var setFields = ["tempunit", "measures", "timezone", "speechlang", "setthinking", "city", "setlocate", "lat", "lon"];
+  // each field and the setting it shows
+  var setMap = [["tempunit", "temperature"], ["measures", "measures"], ["timezone", "timezone"],
+    ["speechlang", "speech_language"], ["setthinking", "thinking"], ["city", "city"], ["lat", "lat"], ["lon", "lon"]];
+  function setValue(loc, k) { return loc && loc[k] !== undefined && loc[k] !== null ? String(loc[k]) : ""; }
   // what default is for the thinking: the settings' default is AI_THINKING's (else the server's own), the menu's is
   // the account's setting, else that one
   function showThinkingDefaults(loc) {
@@ -1385,60 +1392,69 @@
       zoneList.appendChild(o);
     });
   }
-  function setLocale(loc) {
+  // saved: the change a save sent, when loc is its answer (those fields take the kept value, as the server wrote it)
+  function setLocale(loc, saved) {
     setOn = !!loc;
     setFields.forEach(function (id) { document.getElementById(id).disabled = !loc; });
     document.getElementById("setpos").disabled = !loc || !navigator.geolocation;
     var key = JSON.stringify(loc || null);
-    if (key === setLoaded) { return; }
+    if (key === setLoaded && !saved) { return; }
     setLoaded = key;
     showThinkingDefaults(loc);
-    setNote.textContent = loc ? "" : "no account of this page's session: nothing to keep";
+    if (!saved) { setNote.textContent = loc ? "" : "no account of this page's session: nothing to keep"; }
+    var shown = setShown;
+    setShown = loc;
     if (!loc) { return; }
-    document.getElementById("tempunit").value = loc.temperature;
-    document.getElementById("measures").value = loc.measures;
-    document.getElementById("timezone").value = loc.timezone;
-    document.getElementById("speechlang").value = loc.speech_language || "";
     document.getElementById("speechlang").placeholder = "speech language, default: " + loc.speech_language_default;
-    selectThinking(document.getElementById("setthinking"), String(loc.thinking || ""));
-    document.getElementById("city").value = loc.city;
-    document.getElementById("lat").value = loc.lat;
-    document.getElementById("lon").value = loc.lon;
+    setMap.forEach(function (f) {
+      var el = document.getElementById(f[0]);
+      if (shown && el.value !== setValue(shown, f[1]) && !(saved && f[1] in saved)) { return; }
+      if (f[0] === "setthinking") { selectThinking(el, setValue(loc, f[1])); } else { el.value = setValue(loc, f[1]); }
+    });
   }
-  // the place of the city, from the web: the position comes into the fields, and the save keeps it
+  // a change of the settings, kept now: the note says it is saved, or why not (the field keeps what was typed)
+  function saveSettings(change, done) {
+    setNote.textContent = "saving…";
+    fetch("/settings", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(change) }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
+      }).then(function (j) {
+        setLocale(j.locale, change);
+        setNote.textContent = done || "saved";
+      }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); });
+  }
+  // a field is saved alone, but the position (below)
+  setMap.forEach(function (f) {
+    if (f[1] === "lat" || f[1] === "lon") { return; }
+    document.getElementById(f[0]).addEventListener("change", function () {
+      var change = {};
+      change[f[1]] = this.value;
+      saveSettings(change);
+    });
+  });
+  // the position: latitude and longitude go together, so they are saved together, when both are given or both are empty
+  function savePlace() {
+    var lat = document.getElementById("lat").value.trim(), lon = document.getElementById("lon").value.trim();
+    if (!lat !== !lon) { setNote.textContent = "latitude and longitude go together: give the other one too, or empty both"; return; }
+    saveSettings({ lat: lat, lon: lon });
+  }
+  document.getElementById("lat").addEventListener("change", savePlace);
+  document.getElementById("lon").addEventListener("change", savePlace);
+  // the place of the city, from the web: the city and the position found are saved
   document.getElementById("setlocate").addEventListener("click", function () {
     var btn = this;
+    var city = document.getElementById("city").value;
     btn.disabled = true;
     setNote.textContent = "looking up…";
     fetch("/settings/locate", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ city: document.getElementById("city").value }) }).then(function (r) {
+      body: JSON.stringify({ city: city }) }).then(function (r) {
         return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
       }).then(function (j) {
         document.getElementById("lat").value = j.lat;
         document.getElementById("lon").value = j.lon;
-        setNote.textContent = "found " + (j.name || "the place") + ": save keeps it";
+        saveSettings({ city: city, lat: j.lat, lon: j.lon }, "found " + (j.name || "the place") + ": saved");
       }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); })
       .then(function () { btn.disabled = !setOn; });
-  });
-  document.getElementById("setsave").addEventListener("click", function () {
-    setNote.textContent = "saving…";
-    var body = {
-      temperature: document.getElementById("tempunit").value,
-      measures: document.getElementById("measures").value,
-      timezone: document.getElementById("timezone").value,
-      speech_language: document.getElementById("speechlang").value,
-      thinking: document.getElementById("setthinking").value,
-      city: document.getElementById("city").value,
-      lat: document.getElementById("lat").value,
-      lon: document.getElementById("lon").value
-    };
-    fetch("/settings", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body) }).then(function (r) {
-        return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
-      }).then(function (j) {
-        setLocale(j.locale);
-        setNote.textContent = "saved: a new session takes the units and the place; the thinking is at the next request";
-      }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); });
   });
 
   // the speech model of the mic: the models the recognizer lists that transcribe, and the default (whisper-v3:turbo, or

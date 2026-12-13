@@ -167,10 +167,14 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   Fahrenheit, metric or imperial), the time zone (an IANA name, checked against the zone files of the machine: `ai::zone_clean`,
   `$ZONEINFO`; the image has `tzdata`) and the place (a city, a latitude and a longitude) of the account of the active session.
   The place's "look up" (`POST /settings/locate`, `ui::_locate`, `t/178`) asks the geocoder `AI_GEO_URL` (Nominatim) through the
-  web proxy, one look-up at a time and not two in a second (429); the position comes into the fields, the save keeps it. The city
+  web proxy, one look-up at a time and not two in a second (429); the city and the position found are saved at once. The city
   goes to that service on the click only. "Use my position" (`POST /settings/position`, `ai::position_set`, `t/180`) keeps the
   browser's fix per account in `locale/<account>.position.json` with the server's time; the `location` tool reports it first while
   it is fresh (`AI_POSITION_MAX_AGE`, an hour), the page's state carries it (`position`). It is not in the prompt nor the chat.
+  The page has no save button (2026-12-13): each field is saved when it changes (a select at once, a text field when it is
+  left or Enter is pressed; the latitude and the longitude together), and `POST /settings` takes any of the fields and keeps
+  the rest as they are. A save's answer, or another page's, comes into the fields that show what was kept; a field with an
+  edit that is not saved yet keeps it.
   They are kept per account (`ai::locale_set`), the state event carries them (`locale`), and a new session's prompt has them
   in one line (`locale_line()`). A session made before keeps the prompt it started with. The date is not in the prompt any
   more (`AI_PROMPT_DATE` is gone): the `datetime` tool gives it (`t/177`), so the start of a request does not change with the month.
@@ -206,8 +210,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   read the copy in a worker, the files elsewhere (the master, the terminal); the thinking, both tools and the prompt's
   locale line use them. A save of the settings or the position sends the account's data to the workers of its
   sessions (`ui::_send_account`, `{"account"}`), so a change reaches the sessions there are now. The master reads the
-  files itself (the page's state, the mic's speech language). A save that does not name it (a page
-  of before) keeps it (`locale_set`). The state's `locale` has `thinking_default` (`AI_THINKING`, normalized; '' for
+  files itself (the page's state, the mic's speech language). A save that does not name it keeps it (`locale_set`). The state's `locale` has `thinking_default` (`AI_THINKING`, normalized; '' for
   the server's own) for the labels: the settings' default option, and the menu's (the account's, else that one).
 - December 2026, live speech (`/live FILE.wav`, `live_speech.pm`, `t/187`): a WAV file's audio goes to the speech server's live
   stream (rocm-inference `--nemotron`: `POST /v1/audio/streams`, the pieces, the server-sent events) one push at a time, each with
@@ -322,7 +325,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   there, in the main flow, never in a request). `check_voice()` asks the recognizer (AI_ASR_URL)
   for a GET at start and after a failed recognition: the state's `voice` (`ok`,
   `none`, `unreachable`) disables the mic on the page, and stderr says why.
-  The page's settings: `GET`/`POST /settings` (`_locale_of`: the active session's account; `ai::locale_set`), and the state event's `locale`. The listener is `IO::Socket::IP` with `ReuseAddr`, so a stop and a start on
+  The page's settings: `GET`/`POST /settings` (`_locale_of`: the active session's account; `ai::locale_set` over the kept settings, so a POST names only what changed), and the state event's `locale`. The listener is `IO::Socket::IP` with `ReuseAddr`, so a stop and a start on
   the same port work. TLS (`--tls-cert`, `--tls-key`): `_tls_context()` loads
   the certificate once; each client gets a `Net::SSLeay` object on its
   non-blocking socket. `_handshake()` runs on the loop (a 10 s limit),
@@ -924,7 +927,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/152_binary_display.t` | a tool result that is not text (NUL bytes, or not UTF-8) is shown as its size in both displays (`ai::binary_note`, `ai::is_binary`), the model still gets all of it; a text read shows its lines; a change to a binary file (`_changing`: old or new binary) is "a binary file" in the diff, a text change keeps its diff |
 | `t/175_revert_running.t` | a revert while a turn runs (worker.pm, ui.pm): the turn is cancelled (`$::ABORT`), the exchange stays until it has ended, then it comes out before the next input is taken (the history goes to the page), the revert is not refused; a revert with no turn takes the exchange out at once; a count that is not a number does nothing |
 | `t/177_datetime.t` | the `datetime` tool: offered with its three optional arguments (sub-agents too), the result is the clock in the user's zone (this machine's when none) with its zone name, then UTC (the clock is now); a native and a text call both run it; the zone argument, a clock time converted between zones (fixed dates), TZ put back, refusals (a zone not known, a time not a date and a clock) |
-| `t/176_locale.t` | the account's settings, now with `thinking` too (a level, on, off, a budget, '' the default; other values refused; a save without it keeps it; `POST /settings` with it, `thinking_default` from `AI_THINKING`) and `speech_language`: kept in lower case, `auto` kept, a value that is not a code or a list refused, the defaults, `POST /settings` with the speech language (kept with the rest, a refused one changes nothing, empty is the default, `speech_language_default` for the page's placeholder) |
+| `t/176_locale.t` | the account's settings, now with `thinking` too, and `POST /settings` with one field (the page saves a field when it changes; the rest stay as kept, a lone latitude refused, an empty object changes nothing) (a level, on, off, a budget, '' the default; other values refused; a save without it keeps it; `POST /settings` with it, `thinking_default` from `AI_THINKING`) and `speech_language`: kept in lower case, `auto` kept, a value that is not a code or a list refused, the defaults, `POST /settings` with the speech language (kept with the rest, a refused one changes nothing, empty is the default, `speech_language_default` for the page's placeholder) |
 | `t/186_remote_call_e2e.t` | a typed tool of a remote agent end to end: the broker and `ai.pl --agent --tools FILE` as processes; the agent's tools seen by the account (no flags, no programs), a call's argv built from the spec (fixed args, the flag, the positional word, a boolean false), the exit code, the job in the project's directory on the agent; refused: a range, a required argument, a value with a leading `-`, an unknown argument, a tool or an agent that is not there, another account's project |
 | `t/185_remote_call_tool.t` | the chat's `remote_list` and `remote_call` (`ai.pm`): offered only in the web interface, in a project of an account, with a broker; `remote_list` asks `remote_tools` and says the agents and their tools; `remote_call` asks `call` with the arguments as a JSON object and the session; the output is the result, a non-zero exit or a refusal the error; a bad argument is refused before anything is asked; a long output is cut; a sub-agent's call is a job |
 | `t/184_remote_call_hub.t` | the typed tools at the broker, without sockets: an agent announces its tools (checked, its own token, kept in the state file across a restart), the account's `remote_tools` (another account sees none), a `call` is checked against the agent's tools and refused before it is queued (an unknown agent, tool or argument, another account, a bad name, a timeout, no connection), a call goes to the named agent only (the other one's poll is not given it), its job has the tool and its arguments and no argv, its answer comes back, a named agent not connected is refused at once |
@@ -1028,8 +1031,9 @@ The checks are in `tools/ui-check/`:
 - `revert-picture.js`: a picture the model looked at (the image tool, after a job's result: "inspect" in the
   question) is not a question of the user: one revert takes the whole exchange out, and a reload shows it gone.
   Needs `AI_IMAGE=1 AI_VISION=1`, the fake services and a fresh fixture.
-- `settings.js`: the settings group of the menu on a project of the account `acme`: the defaults, a save kept for the
-  account, the values after a reload, a bad city refused, and a new session whose system prompt ends with the locale line.
+- `settings.js`: the settings group of the menu on a project of the account `acme`: the defaults, each field saved when it
+  changes (a select at once, a text field at Enter; a latitude with no longitude is not saved and stays in its field while
+  another is saved), the values after a reload, a bad city refused, and a new session whose system prompt ends with the locale line.
   The time zone, the look-up's failure (`AI_GEO_URL` on a closed port) and a refused zone too.
 - `textsize.js`: the chat's text size on a phone and a desktop: the default of each (the simple look 14 px and 16 px, the cards look 15 px and 17 px), the menu's size (small, large, auto) kept by a reload, the text box at 16 px (iOS zooms on less).
 - `theme-msx.js`: the `msx` theme (the MSX screen's colours, the monospace font): it is in the theme list, choosing it paints the page, a reload keeps it, system takes it back. It writes a screenshot (`AICLI_SHOT`) at deviceScaleFactor 2.

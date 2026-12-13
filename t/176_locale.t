@@ -316,6 +316,32 @@ my $local = {'x-aicli-gate' => undef, authorization => "Bearer $ui::token"};
     ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\",\"thinking\":\"\"}");
     is($d->{locale}{thinking}, '', 'an empty one is the default');
 
+    # the page saves a field the moment it changes: a POST of that field alone keeps the others as they are kept
+    @$ui::OUTBOX = ();
+    ($code, $d) = call('POST', '/settings', $aaa, '{"thinking":"off"}');
+    is($code, 200, 'one field alone: 200');
+    is($d->{locale}{thinking}, 'off', 'it is saved');
+    is_deeply([@{$d->{locale}}{qw(temperature timezone city lat lon speech_language)}],
+        ['celsius', 'Europe/Amsterdam', 'Utrecht', '52.0907', '5.1214', 'nl'], '...and the others stay as they were');
+    is(scalar(grep {exists $_->[1]{account}} @$ui::OUTBOX), 1, 'the workers of the account get the settings');
+    ($code, $d) = call('POST', '/settings', $aaa, '{"measures":"imperial"}');
+    is($d->{locale}{measures}, 'imperial', 'another field alone');
+    is($d->{locale}{thinking}, 'off', '...keeps the one saved before it');
+    ($code, $d) = call('POST', '/settings', $aaa, '{"lat":"","lon":""}');
+    is($code, 200, 'the position emptied (both together): 200');
+    is_deeply([@{$d->{locale}}{qw(lat lon city)}], ['', '', 'Utrecht'], '...and the city stays');
+    ($code, $d) = call('POST', '/settings', $aaa, '{"lat":"51.0543"}');
+    is($code, 400, 'a latitude with no longitude kept: 400');
+    like($d->{error}, qr/lat and lon go together/, '...with the reason');
+    ($code, $d) = call('POST', '/settings', $aaa, '{"city":"Ghent","lat":"51.0543","lon":"3.7174"}');
+    is_deeply([@{$d->{locale}}{qw(city lat lon measures)}], ['Ghent', '51.0543', '3.7174', 'imperial'],
+        'a look-up saves the city and its position, the rest stays');
+    ($code, $d) = call('POST', '/settings', $aaa, '{}');
+    is($code, 200, 'an empty object changes nothing: 200');
+    is($d->{locale}{city}, 'Ghent', '...the settings as they are');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"measures\":\"metric\",\"thinking\":\"\"}");
+    is($d->{locale}{city}, 'Utrecht', 'the whole object still saves all of them');
+
     ($code, $d) = call('GET', '/state', $aaa);
     is($d->{locale}{city}, 'Utrecht', 'the page state carries the account\'s settings');
 
