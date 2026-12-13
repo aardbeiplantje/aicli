@@ -121,9 +121,9 @@ use TestAI;
     ai::locale_set('acct', {thinking => 'low'});
     {
         # a worker's copy (read before its sandbox closed, changed by the master) wins over the settings file
-        local $ai::ACCOUNT_THINKING = 'medium';
+        local $ai::ACCOUNT = {settings => {%ai::LOCALE_DEFAULT, thinking => 'medium'}};
         is(ai::thinking_setting(), 'medium', "account: a worker's copy");
-        local $ai::ACCOUNT_THINKING = '';
+        local $ai::ACCOUNT = {settings => {%ai::LOCALE_DEFAULT}};
         is(ai::thinking_setting(), 'off', "account: a worker's copy of none: AI_THINKING, the file is not read");
     }
     local $ai::WORKSPACE = $root;

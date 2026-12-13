@@ -106,8 +106,9 @@ ok(!-e $outside, "the probe file was not made");
 }
 
 # --- reads limited (AI_SANDBOX_READ) and the state directory outside them (a deployment's /workspace/.aicli): the
-# account's thinking is read before the sandbox closes, and a change comes as a message. The settings' "off" was
-# ignored when the worker read them at each request
+# account's data (its settings, its device's position) is read before the sandbox closes, and a change comes as a
+# message. The worker read them at each request before: the settings' thinking "off" was ignored, the datetime tool
+# had this machine's zone, the location tool no place
 {
     my $base = "$FindBin::Bin/account-probe-$$";
     my $state = "$base/state";
@@ -119,7 +120,9 @@ ok(!-e $outside, "the probe file was not made");
     if (!$ppid) {
         close $prd;
         local $ai::BASE_DIR = $state;
-        ai::locale_set('acct', {thinking => 'off'}) or POSIX::_exit(5);
+        ai::locale_set('acct', {thinking => 'off', timezone => 'America/New_York', city => 'Utrecht', lat => '52.0907',
+            lon => '5.1214'}) or POSIX::_exit(5);
+        ai::position_set('acct', {lat => '52.1', lon => '5.2', accuracy => 12}) or POSIX::_exit(6);
         local $::ORIG_ENV{AI_SANDBOX_READ} = 'system';
         local $::ORIG_ENV{AI_THINKING} = 'high';
         $ai::ROOT = $root;
@@ -128,11 +131,20 @@ ok(!-e $outside, "the probe file was not made");
         worker::read_account();
         worker::confine() or POSIX::_exit(4);
         my $fh;
-        my %r = (readable => (open($fh, '<', "$state/locale/acct.json") ? 1 : 0), start => ai::thinking_setting() // '');
-        worker::_message({account_thinking => 'low'});
+        my $one = sub { my $t = $_[0] // ''; $t =~ s/\n/ | /g; $t =~ s/[ =]/_/g; $t };
+        my %r = (readable => (open($fh, '<', "$state/locale/acct.json") ? 1 : 0),
+            thinking => ai::thinking_setting() // '', datetime => $one->(eval {tools::datetime_4b8e([])} // "error: $@"),
+            location => $one->(eval {tools::location_c7e1([])} // "error: $@"), line => $one->(ai::locale_line()));
+        # the master's message: the account's data after a change
+        worker::_message({account => {settings => {%ai::LOCALE_DEFAULT, thinking => 'low', timezone => 'Asia/Tokyo'},
+            position => undef}});
         $r{changed} = ai::thinking_setting() // '';
-        worker::_message({account_thinking => ''});
+        $r{changed_zone} = $one->(eval {tools::datetime_4b8e([])} // "error: $@");
+        $r{changed_place} = $one->(eval {tools::location_c7e1([])} // "error: $@");
+        worker::_message({account => {settings => {%ai::LOCALE_DEFAULT}}});
         $r{none} = ai::thinking_setting() // '';
+        worker::_message({account => 'junk'});
+        $r{junk} = ai::thinking_setting() // '';
         print {$pwr} join(' ', map {"$_=$r{$_}"} sort keys %r)."\n";
         close $pwr;
         POSIX::_exit(0);
@@ -143,10 +155,18 @@ ok(!-e $outside, "the probe file was not made");
     is($? >> 8, 0, "account: the worker was confined, reads limited");
     my %r = map {split /=/, $_, 2} split ' ', $got;
     is($r{readable}, 0, "account: the settings are not readable in the sandbox");
-    is($r{start}, 'off', "account: the thinking was read before it closed: off");
-    is($r{changed}, 'low', "account: the master's message changes it");
-    is($r{none}, 'high', "account: none is the default again (AI_THINKING)");
-    unlink("$state/locale/acct.json");
+    is($r{thinking}, 'off', "account: the thinking was read before it closed: off");
+    like($r{datetime}, qr/^now_in_America\/New_York:/, "account: the datetime tool has the account's zone");
+    like($r{location}, qr/^place:_lat_52\.100000,_lon_5\.200000,_from_the_user's_device/, "account: the location tool has the device's position");
+    like($r{location}, qr/place_in_the_settings:_Utrecht,_lat_52\.0907,_lon_5\.1214/, "account: and the settings' place");
+    like($r{location}, qr/time_zone:_America\/New_York/, "account: and the zone");
+    like($r{line}, qr/time_zone_America\/New_York\._Location:_Utrecht/, "account: the prompt's locale line has them");
+    is($r{changed}, 'low', "account: the master's message changes the thinking");
+    like($r{changed_zone}, qr/^now_in_Asia\/Tokyo:/, "account: and the zone");
+    like($r{changed_place}, qr/^place:_none_set/, "account: and the place (none now, no position)");
+    is($r{none}, 'high', "account: no thinking in the settings is the default again (AI_THINKING)");
+    is($r{junk}, 'high', "account: a message that is not an object is the defaults");
+    unlink("$state/locale/acct.json", "$state/locale/acct.position.json");
     rmdir("$state/locale"); rmdir($state); rmdir($base);
 }
 

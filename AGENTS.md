@@ -197,11 +197,16 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   speech language (it is the mic's, not the chat's). Not checked with real speech since: see PLAN.md.
 - December 2026, the thinking is a setting of the account too (`locale/<account>.json`, `thinking`: '' for the
   default, else off, on, low, medium, high or a token budget; `ai::locale_clean`, `t/176`). `thinking_setting()` takes
-  the session's own (its `thinking` file), else the account's (`thinking_account()`), else `AI_THINKING`. A worker
-  reads the account's once, before its sandbox closes (`worker::read_account`, `$ai::ACCOUNT_THINKING`): with
-  `AI_SANDBOX_READ` it cannot read the state directory later, and reading it at each request ignored the settings'
-  "off" in the deployment. A save sends it to the workers of the account's sessions (`ui::_send_account_thinking`,
-  `{"account_thinking"}`, `t/103`, `t/190`), so a change reaches the sessions there are now. A save that does not name it (a page
+  the session's own (its `thinking` file), else the account's (`thinking_account()`), else `AI_THINKING`.
+- December 2026, a worker's copy of its account's data (`$ai::ACCOUNT`: the settings and the device's position, `t/103`,
+  `t/190`): a worker reads them once, before its sandbox closes (`worker::read_account`, `ai::account_read`). With
+  `AI_SANDBOX_READ` it cannot read the state directory after that, and reading the files at each use gave the defaults
+  in the deployment, with no error: the settings' thinking "off" was ignored, the `datetime` tool had this machine's
+  zone, the `location` tool no place. `account_settings()` and `account_position()` (its freshness checked at each use)
+  read the copy in a worker, the files elsewhere (the master, the terminal); the thinking, both tools and the prompt's
+  locale line use them. A save of the settings or the position sends the account's data to the workers of its
+  sessions (`ui::_send_account`, `{"account"}`), so a change reaches the sessions there are now. The master reads the
+  files itself (the page's state, the mic's speech language). A save that does not name it (a page
   of before) keeps it (`locale_set`). The state's `locale` has `thinking_default` (`AI_THINKING`, normalized; '' for
   the server's own) for the labels: the settings' default option, and the menu's (the account's, else that one).
 - December 2026, live speech (`/live FILE.wav`, `live_speech.pm`, `t/187`): a WAV file's audio goes to the speech server's live
@@ -985,7 +990,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/104_projects.t` | the projects under the root (hidden and files left out), a session made in one with its AGENTS.md and its workspace in its prompt, the switch to a project (the newest session, or a new one), the root |
 | `t/105_wrapper.t` | `aicli.sh --root`: the root mounted, the container started in the current project and named for the root; a directory outside the root refused; `--broker` mounts the broker's socket volume with no root needed and no pod root; without `--root` as before (a fake docker records the arguments) |
 | `t/102_sessions.t` | `ai.pl --ui` with two sessions: a worker each, two turns at the same time, a switch while one is busy, the abort of the active one only, ctrl-C ends the interface and its workers |
-| `t/103_worker_sandbox.t` | a session worker confined by landlock: writes in its workspace and session only, reads everywhere, a tool's child inherits the limit (the probe file is outside the test's temp directory) |
+| `t/103_worker_sandbox.t` | a session worker confined by landlock: writes in its workspace and session only, reads everywhere, a tool's child inherits the limit (the probe file is outside the test's temp directory); with reads limited (`AI_SANDBOX_READ`) and the state directory outside them, the account's data read before the sandbox closes: the thinking, the `datetime` tool's zone, the `location` tool's place and position, the prompt's locale line, and the master's message that changes them |
 | `t/101_worker.t` | a session worker over a socket pair: the state and the events of a turn, the message in the session's chat file, the models, a slash command refused, the end when the socket closes |
 | `t/99_models.t` | the models: what each one is (a list with kinds and capabilities: the models tool's words, the generators' tools; a 3D or image model refused by `model` and `set_model`, left out of the page's choices), every page of the list (Anthropic), one list for the others, several providers in one list (`provider/id`, the keys of each), resolving a choice, the session's provider, the context per provider, the `models` tool (a filter on the ids or the kinds, the current model, the context), the `model` tool (switch, an unknown id refused), the sub-agents without them |
 | `t/98_voice.t` | speech: the multipart upload, the recorder child stopped by SIGINT, the text of the recognizer, its errors (endpoint not reachable, HTTP status, no text), `/voice` |

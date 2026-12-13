@@ -6,8 +6,8 @@ package worker;
 #
 # The socket carries one JSON object per line:
 #   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model", "lang": "code"}, {"model": "provider/id"},
-#                     {"thinking": "level"}, {"account_thinking": "level"}, {"models": 1}, {"state": 1}, {"abort": 1},
-#                     {"rewind": N}
+#                     {"thinking": "level"}, {"account": {"settings": {...}, "position": {...}}}, {"models": 1},
+#                     {"state": 1}, {"abort": 1}, {"rewind": N}
 #   worker -> master: {"event": "text", "data": {"text": "..."}}, ...
 # The events are the ones of the web page (ui::publish). The worker ends when
 # the master closes the socket: after its turn, or at once when a turn runs.
@@ -37,12 +37,21 @@ sub confine {
     return 0;
 }
 
-# What the worker needs of its account's settings, read before confine(): the sandbox may not let it read the state
-# directory after that (AI_SANDBOX_READ). The thinking of the sessions on default; the master sends a change.
+# The account's data (its settings, its device's position), read before confine(): the sandbox may not let the worker
+# read the state directory after that (AI_SANDBOX_READ). The thinking of the sessions on default, the time zone of the
+# datetime tool, the place of the location tool and of the prompt come from this copy; the master sends each change.
 sub read_account {
-    $ai::ACCOUNT_THINKING = undef;
-    $ai::ACCOUNT_THINKING = ai::thinking_account() // '';
+    $ai::ACCOUNT = undef;
+    $ai::ACCOUNT = ai::account_read(ai::locale_account());
     return;
+}
+
+# the copy as the master sends it: the settings (the defaults when they are not an object), the position or none
+sub _account_copy {
+    my ($d) = @_;
+    $d = {} unless ref $d eq 'HASH';
+    return {settings => (ref $d->{settings} eq 'HASH' ? $d->{settings} : {%ai::LOCALE_DEFAULT}),
+        position => (ref $d->{position} eq 'HASH' ? $d->{position} : undef)};
 }
 
 sub serve {
@@ -118,10 +127,9 @@ sub _message {
             (my $why = $@ // '') =~ s/\s+\z//;
             ui::publish(failed => {text => $why});
         }
-    } elsif (exists $m->{account_thinking}) {
-        # the account's settings changed (the master): the thinking of this session when it has none of its own
-        my $v = $m->{account_thinking};
-        $ai::ACCOUNT_THINKING = (defined $v and !ref $v) ? "$v" : '';
+    } elsif (exists $m->{account}) {
+        # the account's settings or its device's position changed (the master): the worker's copy
+        $ai::ACCOUNT = _account_copy($m->{account});
     } elsif ($m->{models}) {
         push @ui::queue, {models => 1};
     } elsif (exists $m->{audio}) {

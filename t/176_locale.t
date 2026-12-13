@@ -301,8 +301,9 @@ my $local = {'x-aicli-gate' => undef, authorization => "Bearer $ui::token"};
         @$ui::OUTBOX = ();
         ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\",\"thinking\":\"High\"}");
         is($code, 200, 'the thinking is saved with the rest: 200');
-        is_deeply([grep {exists $_->[1]{account_thinking}} @$ui::OUTBOX], [[$ui::active, {account_thinking => 'high'}]],
-            'and sent to the workers of the account\'s sessions (the page\'s session)');
+        my @sent = grep {exists $_->[1]{account}} @$ui::OUTBOX;
+        is_deeply([map {$_->[0]} @sent], [$ui::active], 'and sent to the workers of the account\'s sessions (the page\'s session)');
+        is($sent[0] && $sent[0][1]{account}{settings}{thinking}, 'high', '...the settings as kept');
         is($d->{locale}{thinking}, 'high', 'in lower case, and it comes back');
         is($d->{locale}{thinking_default}, 'medium', 'with the default, AI_THINKING, for the page');
     }

@@ -126,8 +126,13 @@ my $bbb = {'x-aicli-account' => 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'};
     my ($code) = reply(dispatch('POST', '/project/new', $aaa, '{"name":"kappa"}'));
     is($code, 200, 'the login makes a project, and the page is on its session');
 
+    @$ui::OUTBOX = ();
     my ($c, $d) = reply(dispatch('POST', '/settings/position', $aaa, '{"lat":"52.0907","lon":"5.1214","accuracy":9.4}'));
     is($c, 200, 'POST /settings/position: 200 for the account of the page\'s session');
+    # the session's worker has its copy of the account's data (its sandbox may not read the file): it gets the new one
+    my @sent = grep {exists $_->[1]{account}} @$ui::OUTBOX;
+    is_deeply([map {$_->[0]} @sent], [$ui::active], 'the fix goes to the workers of the account\'s sessions');
+    is($sent[0] && $sent[0][1]{account}{position}{lat}, '52.090700', '...in the account\'s data');
     is($d->{position}{lat}, '52.090700', 'the fix comes back, to six decimals');
     is($d->{position}{accuracy}, 9, 'with its accuracy');
     ok(defined $d->{position}{age} && $d->{position}{age} <= 5, 'and its age in seconds, the server\'s clock');

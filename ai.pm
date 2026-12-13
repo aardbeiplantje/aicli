@@ -2073,17 +2073,10 @@ sub thinking_norm {
     return undef;
 }
 
-# A session worker's copy of its account's thinking ('' for none), undef: read the settings (the terminal, the tests).
-# The worker reads it once, before its sandbox closes: with AI_SANDBOX_READ it may not read the state directory after
-# that. The master sends it a change (worker.pm, {"account_thinking"}).
-our $ACCOUNT_THINKING;
-
 # the thinking the account of this session's project keeps (the page's settings), or undef: none, or no account
-# (the terminal, a session at the root)
+# (the terminal, a session at the root). A worker has its copy of the settings (account_settings, $ACCOUNT)
 sub thinking_account {
-    return thinking_norm($ACCOUNT_THINKING) if defined $ACCOUNT_THINKING;
-    my $account = locale_account() // return undef;
-    return thinking_norm(locale_settings($account)->{thinking});
+    return thinking_norm(account_settings()->{thinking});
 }
 
 # The session's own thinking setting (its file), or '' for none (the default: the account's, AI_THINKING, else the
@@ -2881,22 +2874,61 @@ sub position_set {
 # its time, or undef when there is none
 sub position_of {
     my ($account, $now) = @_;
+    return position_fresh(position_kept($account), $now);
+}
+
+# the fix of an account as it is kept, fresh or not: the fix with its time, or undef (none, or not valid)
+sub position_kept {
+    my ($account) = @_;
     my $file = position_file($account) // return undef;
     my $data = slurp($file) // return undef;
     my $fix  = eval {$::JSON->decode($data)};
     return undef unless ref $fix eq 'HASH' and defined $fix->{time} and $fix->{time} =~ m/\A\d+\z/;
     my ($clean) = position_clean($fix);
     return undef unless $clean;
+    return {%$clean, time => $fix->{time}};
+}
+
+# a kept fix while it is fresh, else undef
+sub position_fresh {
+    my ($fix, $now) = @_;
+    return undef unless ref $fix eq 'HASH' and defined $fix->{time} and $fix->{time} =~ m/\A\d+\z/;
     $now //= time();
     my $max = $::ORIG_ENV{AI_POSITION_MAX_AGE} // $POSITION_MAX_AGE;
     return undef if $now - $fix->{time} > $max or $fix->{time} > $now + 60;
-    return {%$clean, time => $fix->{time}};
+    return {%$fix};
+}
+
+# --- the account's data in a session worker: its settings and its device's position. A worker reads them once, before
+# its sandbox closes (with AI_SANDBOX_READ it may not read the state directory after that), and the master sends it
+# each change (worker.pm, {"account"}). $ACCOUNT is that copy ({settings => {...}, position => {...} or undef}), undef
+# where the files are read (the master, the terminal, the tests).
+our $ACCOUNT;
+
+# the data of an account, from its files (the master's message, the worker's start): the defaults for no account
+sub account_read {
+    my ($account) = @_;
+    return {settings => locale_settings($account), position => (defined $account ? position_kept($account) : undef)};
+}
+
+# the settings of this session's account (the defaults for none)
+sub account_settings {
+    return $ACCOUNT->{settings} if $ACCOUNT and ref $ACCOUNT->{settings} eq 'HASH';
+    return locale_settings(locale_account());
+}
+
+# the device's position of this session's account while it is fresh, or undef
+sub account_position {
+    my ($now) = @_;
+    return position_fresh($ACCOUNT->{position}, $now) if $ACCOUNT;
+    my $account = locale_account() // return undef;
+    return position_of($account, $now);
 }
 
 # the line of the system prompt, when there is something to tell: a unit that is not the default, or a place.
 # Nothing for the defaults (Celsius, metric, no place), so a user who set nothing has the prompt there was.
 sub locale_line {
-    my $s = locale_settings(locale_account());
+    my $s = account_settings();
     my @where = grep {length} ($s->{city}, length($s->{lat}) ? "lat $s->{lat}, lon $s->{lon}" : '');
     my $fahrenheit = $s->{temperature} eq 'fahrenheit';
     my $imperial   = $s->{measures} eq 'imperial';
@@ -8278,7 +8310,7 @@ sub datetime_label {
 sub datetime_4b8e {
     my ($t_args) = @_;
     my ($zone, $time, $from) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
-    my $home = ai::locale_settings(ai::locale_account())->{timezone} // '';
+    my $home = ai::account_settings()->{timezone} // '';
     my ($to, $zerr) = ai::zone_clean($zone);
     die "$zerr\n" if defined $zerr;
     my ($read, $ferr) = ai::zone_clean($from);
@@ -8388,13 +8420,12 @@ sub remote_call_b72e {
 }
 
 sub location_c7e1 {
-    my $s = ai::locale_settings(ai::locale_account());
+    my $s = ai::account_settings();
     my $city  = $s->{city} // '';
     my $place = join(', ', grep {length} ($city, length($s->{lat} // '') ? "lat $s->{lat}, lon $s->{lon}" : ''));
     my $zone  = $s->{timezone} // '';
     # the device's position, while it is fresh (the page's "use my position"): it comes first, the settings after it
-    my $account = ai::locale_account();
-    my $fix     = defined $account ? ai::position_of($account) : undef;
+    my $fix = ai::account_position();
     my @lines;
     if ($fix) {
         my $mins = int((time() - $fix->{time}) / 60);
