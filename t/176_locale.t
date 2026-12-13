@@ -37,7 +37,7 @@ my $JSON = JSON::XS->new->utf8->canonical;
 # --- what is kept: defaults, the rules ------------------------------------------------
 {
     my ($s) = ai::locale_clean({});
-    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
+    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
         'the defaults: Celsius, metric, no time zone, no place, the speech language by default');
     my ($f) = ai::locale_clean({temperature => 'Fahrenheit', measures => 'IMPERIAL'});
     is($f->{temperature}, 'fahrenheit', 'the unit is kept in lower case');
@@ -69,6 +69,15 @@ my $JSON = JSON::XS->new->utf8->canonical;
     like($esl, qr/speech language: a code/, 'a speech language that is not a code: refused');
     my (undef, $esl2) = ai::locale_clean({speech_language => ['nl']});
     like($esl2, qr/speech language: a code/, 'a speech language that is a list: refused');
+    # the thinking of the sessions on default: a level, on, off, a token budget, or '' for the default
+    for my $t (['Medium ', 'medium'], ['off', 'off'], ['4000', '4000'], ['', '']) {
+        my ($st) = ai::locale_clean({thinking => $t->[0]});
+        is($st->{thinking}, $t->[1], "the thinking '$t->[0]' is kept as '$t->[1]'");
+    }
+    for my $bad ('lots', '-5', '12345678', ['low']) {
+        my (undef, $et) = ai::locale_clean({thinking => $bad});
+        like($et, qr/thinking: off, on, low/, 'a thinking that is not one of them: refused ('.(ref $bad ? 'a list' : $bad).')');
+    }
     my (undef, $e5) = ai::locale_clean({lat => '52.0907'});
     like($e5, qr/go together/, 'a latitude with no longitude: refused');
     my (undef, $e6) = ai::locale_clean({lat => '91', lon => '0'});
@@ -120,18 +129,26 @@ my $JSON = JSON::XS->new->utf8->canonical;
 
 # --- what is stored, per account ----------------------------------------------------
 {
-    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
+    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
         'an account with no settings has the defaults');
     my ($s) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl'});
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl', thinking => 'low'});
     ok($s, 'a valid setting is kept');
     ok(-f "$ai::BASE_DIR/locale/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json", 'in the state dir, one file per account');
     is_deeply(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
-        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl'},
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl', thinking => 'low'},
         'and read back as they were kept');
     is_deeply(ai::locale_settings('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
-        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
+        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
         'the other account is not changed');
+
+    # a save that does not name the thinking (a page of before it was in the settings) keeps it; one that does changes it
+    ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam',
+        city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl'});
+    is(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')->{thinking}, 'low', 'a save with no thinking keeps the one there is');
+    my $in = {thinking => ''};
+    ai::locale_set('dddddddddddddddddddddddddddddddd', $in);
+    is_deeply($in, {thinking => ''}, 'the input is not changed');
 
     my (undef, $bad) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {temperature => 'kelvin'});
     like($bad, qr/temperature/, 'a setting that is not valid is not kept, and says why');
@@ -143,7 +160,7 @@ my $JSON = JSON::XS->new->utf8->canonical;
     ok(!-e "$ai::BASE_DIR/escape.json" && !-e "$ai::BASE_DIR/../escape.json", 'and no file is written outside the locale dir');
 
     ai::spew("$ai::BASE_DIR/locale/junk.json", "{not json");
-    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => ''},
+    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
         'a file that is not JSON gives the defaults');
 }
 
@@ -277,6 +294,23 @@ my $local = {'x-aicli-gate' => undef, authorization => "Bearer $ui::token"};
     is($d->{locale}{speech_language}, '', 'an empty one is the default');
     is(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')->{city}, 'Utrecht', 'and the other settings stay');
     ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\"}");
+
+    # the thinking of the sessions on default: saved with the rest, its default (AI_THINKING) comes with it
+    {
+        local $::ORIG_ENV{AI_THINKING} = 'Medium';
+        ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\",\"thinking\":\"High\"}");
+        is($code, 200, 'the thinking is saved with the rest: 200');
+        is($d->{locale}{thinking}, 'high', 'in lower case, and it comes back');
+        is($d->{locale}{thinking_default}, 'medium', 'with the default, AI_THINKING, for the page');
+    }
+    ($code, $d) = call('GET', '/settings', $aaa);
+    is($d->{locale}{thinking_default}, '', 'no AI_THINKING: the default is the server\'s (empty)');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\",\"thinking\":\"lots\"}");
+    is($code, 400, 'a thinking that is not one of them: 400');
+    like($d->{error}, qr/thinking: off, on, low/, '...with the reason');
+    is(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')->{thinking}, 'high', 'and the kept one stays');
+    ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\",\"thinking\":\"\"}");
+    is($d->{locale}{thinking}, '', 'an empty one is the default');
 
     ($code, $d) = call('GET', '/state', $aaa);
     is($d->{locale}{city}, 'Utrecht', 'the page state carries the account\'s settings');

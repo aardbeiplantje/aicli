@@ -2053,12 +2053,17 @@ sub prune_tool_results {
 # The reasoning of the model: 'on', 'off', a level ('low', 'medium', 'high': the
 # request's reasoning_effort), a token budget (a number), or undef for what the
 # server does. The session's choice (the file "thinking", set by /thinking, the
-# page's menu or the model's thinking tool) wins over AI_THINKING.
+# page's menu or the model's thinking tool) wins over the account's (the page's
+# settings, for the sessions of its projects), and that over AI_THINKING.
 sub thinking_setting {
-    my $v = defined $AI_SESSION_DIR ? slurp("$AI_SESSION_DIR/thinking") : undef;
-    $v = undef if defined $v and $v !~ m/\S/;
-    $v //= $::ORIG_ENV{AI_THINKING};
-    return undef unless defined $v;
+    my $v = defined $AI_SESSION_DIR ? thinking_norm(slurp("$AI_SESSION_DIR/thinking")) : undef;
+    return $v // thinking_account() // thinking_norm($::ORIG_ENV{AI_THINKING});
+}
+
+# a thinking value as the setting has it: 'on', 'off', a level, a token budget, or undef (none, or not one of them)
+sub thinking_norm {
+    my ($v) = @_;
+    return undef unless defined $v and !ref $v;
     $v =~ s/\s+//g;
     return undef unless length $v;
     return 'on'  if $v =~ m/^(?:on|yes|true|1)$/i;
@@ -2068,16 +2073,20 @@ sub thinking_setting {
     return undef;
 }
 
-# The session's own thinking setting (its file), or '' for none (the default: AI_THINKING, else the server's).
-# Of this session, or of the session directory given (the web interface's master: its page's state)
+# the thinking the account of this session's project keeps (the page's settings), or undef: none, or no account
+# (the terminal, a session at the root)
+sub thinking_account {
+    my $account = locale_account() // return undef;
+    return thinking_norm(locale_settings($account)->{thinking});
+}
+
+# The session's own thinking setting (its file), or '' for none (the default: the account's, AI_THINKING, else the
+# server's). Of this session, or of the session directory given (the web interface's master: its page's state)
 sub thinking_session {
     my ($dir) = @_;
     $dir //= $AI_SESSION_DIR;
-    my $v = defined $dir ? slurp("$dir/thinking") : undef;
-    return '' unless defined $v and $v =~ m/\S/;
-    local $AI_SESSION_DIR = undef;
-    local $::ORIG_ENV{AI_THINKING} = $v;
-    return thinking_setting() // '';
+    return '' unless defined $dir;
+    return thinking_norm(slurp("$dir/thinking")) // '';
 }
 
 # Sets the session's thinking: on, off, low, medium, high, a token budget, or default (the session's choice taken away).
@@ -2098,7 +2107,7 @@ sub set_thinking {
 }
 
 sub thinking_text {
-    my $from = (defined $AI_SESSION_DIR and -f "$AI_SESSION_DIR/thinking") ? 'session'
+    my $from = length(thinking_session()) ? 'session' : defined(thinking_account()) ? 'account'
         : defined $::ORIG_ENV{AI_THINKING} ? 'AI_THINKING' : 'default';
     return (thinking_setting() // 'server default')." ($from)";
 }
@@ -2703,9 +2712,11 @@ sub system_prompt {
 # the settings are $BASE_DIR/locale/<account>.json. A session's system prompt has one line of them, made when
 # the session is (prompt_context): a change reaches the sessions made after it, and a /clear.
 
-# speech_language: '' for the default (asr_language: en, or AI_ASR_LANGUAGE), else a code such as nl, or auto
+# speech_language: '' for the default (asr_language: en, or AI_ASR_LANGUAGE), else a code such as nl, or auto.
+# thinking: the reasoning of the account's sessions that have none of their own (thinking_setting): '' for the
+# default (AI_THINKING), else off, on, low, medium, high or a token budget. Unlike the rest it is read at each request
 our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '',
-    speech_language => '');
+    speech_language => '', thinking => '');
 
 # the zone database of this machine (the zone files; a name is one of them)
 our $ZONEINFO = '/usr/share/zoneinfo';
@@ -2793,15 +2804,25 @@ sub locale_clean {
     $speech =~ s/\A\s+|\s+\z//g;
     return (undef, "speech language: a code such as en or nl, auto (the recognizer detects it), or empty for the default")
         unless $speech eq '' or $speech =~ m/\A(?:[a-z]{2,3}|auto)\z/;
+    # the thinking of the account's sessions that have none of their own: '' for the default
+    my $thinking = $in->{thinking} // '';
+    return (undef, "thinking: off, on, low, medium, high, a token budget, or empty for the default")
+        if ref $thinking;
+    $thinking = lc($thinking =~ s/\A\s+|\s+\z//gr);
+    return (undef, "thinking: off, on, low, medium, high, a token budget, or empty for the default")
+        unless $thinking =~ m/\A(?:|off|on|low|medium|high|\d{1,7})\z/;
     return {temperature => $unit, measures => $measures, timezone => $zone, city => $city, lat => $lat, lon => $lon,
-        speech_language => $speech};
+        speech_language => $speech, thinking => $thinking};
 }
 
 # keeps the settings of an account (the page's save): the settings kept, or undef and what is wrong
 sub locale_set {
     my ($account, $in) = @_;
     my $file = locale_file($account) // return (undef, "no account to keep the settings for");
-    my ($s, $err) = locale_clean(ref $in eq 'HASH' ? $in : {});
+    $in = ref $in eq 'HASH' ? {%$in} : {};
+    # a save that does not name the thinking (a page of before it was in the settings) keeps the one there is
+    $in->{thinking} = locale_settings($account)->{thinking} unless exists $in->{thinking};
+    my ($s, $err) = locale_clean($in);
     return (undef, $err) unless $s;
     my $dir = "$BASE_DIR/locale";
     if (!-d $dir) { mkdir($dir) or return (undef, "cannot make $dir: $!") }

@@ -50,7 +50,8 @@ framework.
   recorded, `/context` shows the state
 - **Reasoning control**: `AI_THINKING`, `/thinking`, the web menu's thinking
   select or the model itself (its `thinking` tool) sets the reasoning of the model
-  per session: on, off, a level (low, medium, high) or a token budget
+  per session: on, off, a level (low, medium, high) or a token budget. The web
+  settings set it for the sessions of an account that are on default
 - **Voice**: `/voice` records from the microphone: Enter starts; while you talk
   the footer shows the words recognized so far (local recognizer, FastFlowLM on
   the NPU, `AI_ASR_URL`); Enter sends now, a pause after speech sends it
@@ -251,7 +252,7 @@ server that has live streams (rocm-inference `--nemotron`), the words come into
 the message box while you speak: the box is read-only while the mic is on, a
 click on the mic stops it, the last words come, and the message is sent with no Enter. Without live
 streams the recording goes to `AI_ASR_FILE_URL` (else `AI_ASR_URL`) when the mic stops. Without a
-recognizer, or when it is not reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
+recognizer, or when it is not reachable, the mic is off and the page says why. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models; the thinking of the sessions on default) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
 the chat as it does without the interface.
 
@@ -776,7 +777,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_JOB_HISTORY` | archived jobs kept per session (the newest; the file `jobs` of the session) | 200 |
 | `AI_VOICE_MAX` | longest push-to-talk recording, in seconds | 60 |
 | `AI_AUTO_COMPACT` | compact right after an answer when the conversation is over the threshold; 0: only before a request | 1 |
-| `AI_THINKING` | the reasoning of the model: `on`, `off`, a level (`low`, `medium`, `high`: the request's `reasoning_effort`, OpenRouter's `reasoning.effort`) or a token budget; `/thinking`, the web menu and the model's `thinking` tool set it per session | a local server: a budget of 2048 tokens; others: their default |
+| `AI_THINKING` | the reasoning of the model: `on`, `off`, a level (`low`, `medium`, `high`: the request's `reasoning_effort`, OpenRouter's `reasoning.effort`) or a token budget; `/thinking`, the web menu and the model's `thinking` tool set it per session, the web settings per account (both win over this) | a local server: a budget of 2048 tokens; others: their default |
 | `AI_TOKEN_BUDGET` | max tokens a session may use | no limit |
 | `AI_USAGE` | 0: don't ask the API for token usage | 1 |
 | `AI_SHOW_USAGE` | 1 shows the usage line after each answer, 0 hides it | shown, except while the footer is on |

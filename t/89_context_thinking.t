@@ -95,6 +95,34 @@ use TestAI;
         like($err, qr/no session/, "level: no session, nothing to keep it in");
     }
 }
+# the account's setting (the page's settings): after the session's own, before AI_THINKING; read at each request
+{
+    TestAI::setup(AI_LOCAL_SERVER => 'http://127.0.0.1:9/v1/', AI_MODEL => 'm', AI_THINKING => 'off', AI_SUMMARY_CHUNKS => 1);
+    my $root = "$TestAI::TMP/root";
+    mkdir $_ or die "$_: $!" for $root, "$root/acct", "$root/acct/proj";
+    local $ai::ROOT = $root;
+    local $ai::WORKSPACE = "$root/acct/proj";
+    local $ai::EVENT_SINK = sub {};
+    is(ai::thinking_text(), 'off (AI_THINKING)', "account: none kept, AI_THINKING");
+    ok(ai::locale_set('acct', {thinking => 'low'}), "account: kept in its settings");
+    is(ai::thinking_setting(), 'low', "account: its setting wins over AI_THINKING");
+    is(ai::thinking_text(), 'low (account)', "account: said as the account's");
+    is(ai::thinking_session(), '', "account: it is not the session's own");
+    my $req = $::JSON->decode(ai::build_request([{role => 'user', content => 'hi'}]));
+    is($req->{reasoning_effort}, 'low', "account: the request has it");
+    ai::set_thinking('high');
+    is(ai::thinking_setting(), 'high', "account: the session's own wins over it");
+    ai::set_thinking('default');
+    is(ai::thinking_setting(), 'low', "account: the session's default is the account's again");
+    ai::locale_set('acct', {thinking => '3000'});
+    is(ai::thinking_setting(), 3000, "account: a change is read at the next request");
+    ai::locale_set('acct', {thinking => ''});
+    is(ai::thinking_setting(), 'off', "account: empty is AI_THINKING again");
+    ai::locale_set('acct', {thinking => 'low'});
+    local $ai::WORKSPACE = $root;
+    is(ai::thinking_setting(), 'off', "account: a session at the root has no account");
+}
+
 # the providers: openai takes reasoning_effort as it is, openrouter in its reasoning object
 {
     TestAI::setup(AI_API_KEY => 'sk-proj-x', AI_LOCAL_SERVER => undef, AI_THINKING => 'high', AI_MODEL => 'gpt', AI_SUMMARY_CHUNKS => 1);

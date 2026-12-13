@@ -325,7 +325,7 @@
       </select></label>
     </div>
     <div id="settings" class="group">
-      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session, the speech language of the mic <span id="setnote"></span></div>
+      <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session, the speech language of the mic, the thinking of the sessions on default <span id="setnote"></span></div>
       <div class="row">
         <label>temperature <select id="tempunit" aria-label="temperature unit">
           <option value="celsius">Celsius</option>
@@ -339,6 +339,13 @@
         <datalist id="zones"></datalist>
         <input id="speechlang" list="speechlangs" maxlength="8" autocomplete="off" aria-label="speech language" title="the language of the mic's speech: a code such as en or nl, or auto (the recognizer detects it; it heard English as Icelandic when it did)">
         <datalist id="speechlangs"><option value="en"></option><option value="nl"></option><option value="de"></option><option value="fr"></option><option value="es"></option><option value="it"></option><option value="auto" label="auto: the recognizer detects the language"></option></datalist>
+        <label>thinking <select id="setthinking" aria-label="thinking of the sessions on default" title="how much the model thinks in the sessions whose thinking (the menu) is on default: at their next request, also in the sessions there are now">
+          <option value="">default</option>
+          <option value="off">off</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+        </select></label>
       </div>
       <div class="row">
         <input id="city" maxlength="80" placeholder="city, e.g. Utrecht" aria-label="city" autocomplete="off">
@@ -907,19 +914,22 @@
     }).catch(function (err) { add("error", String(err)); });
   });
 
-  // the session's thinking: '' is the default (AI_THINKING, else the provider's own). A value the list
-  // lacks (on, or a budget of tokens set with /thinking) is added, as it is
-  function setThinking(level) {
-    if (level === undefined || level === null) { return; }
-    var v = level === "" ? "default" : String(level);
-    var has = Array.prototype.some.call(thinking.options, function (o) { return o.value === v; });
+  // a thinking value in a select: one the list lacks (on, or a budget of tokens set with /thinking) is added, as it is
+  function thinkingLabel(v) { return /^\d+$/.test(v) ? v + " tokens" : v; }
+  function selectThinking(sel, v) {
+    var has = Array.prototype.some.call(sel.options, function (o) { return o.value === v; });
     if (!has) {
       var o = document.createElement("option");
       o.value = v;
-      o.textContent = /^\d+$/.test(v) ? v + " tokens" : v;
-      thinking.appendChild(o);
+      o.textContent = thinkingLabel(v);
+      sel.appendChild(o);
     }
-    thinking.value = v;
+    sel.value = v;
+  }
+  // the session's thinking: '' is the default (the account's settings, AI_THINKING, else the provider's own)
+  function setThinking(level) {
+    if (level === undefined || level === null) { return; }
+    selectThinking(thinking, level === "" ? "default" : String(level));
   }
   thinking.addEventListener("change", function () {
     fetch("/thinking", {
@@ -1358,7 +1368,14 @@
   var setNote = document.getElementById("setnote");
   var setLoaded = null;
   var setOn = false;
-  var setFields = ["tempunit", "measures", "timezone", "speechlang", "city", "setlocate", "lat", "lon", "setsave"];
+  var setFields = ["tempunit", "measures", "timezone", "speechlang", "setthinking", "city", "setlocate", "lat", "lon", "setsave"];
+  // what default is for the thinking: the settings' default is AI_THINKING's (else the server's own), the menu's is
+  // the account's setting, else that one
+  function showThinkingDefaults(loc) {
+    var env = loc && loc.thinking_default ? thinkingLabel(String(loc.thinking_default)) : "the server's";
+    document.getElementById("setthinking").options[0].textContent = "default (" + env + ")";
+    thinking.options[0].textContent = loc ? "default (" + (loc.thinking ? thinkingLabel(String(loc.thinking)) : env) + ")" : "default";
+  }
   // the time zones of the browser's list (the server checks the name: the zone database of the machine)
   var zoneList = document.getElementById("zones");
   if (window.Intl && Intl.supportedValuesOf) {
@@ -1375,6 +1392,7 @@
     var key = JSON.stringify(loc || null);
     if (key === setLoaded) { return; }
     setLoaded = key;
+    showThinkingDefaults(loc);
     setNote.textContent = loc ? "" : "no account of this page's session: nothing to keep";
     if (!loc) { return; }
     document.getElementById("tempunit").value = loc.temperature;
@@ -1382,6 +1400,7 @@
     document.getElementById("timezone").value = loc.timezone;
     document.getElementById("speechlang").value = loc.speech_language || "";
     document.getElementById("speechlang").placeholder = "speech language, default: " + loc.speech_language_default;
+    selectThinking(document.getElementById("setthinking"), String(loc.thinking || ""));
     document.getElementById("city").value = loc.city;
     document.getElementById("lat").value = loc.lat;
     document.getElementById("lon").value = loc.lon;
@@ -1408,6 +1427,7 @@
       measures: document.getElementById("measures").value,
       timezone: document.getElementById("timezone").value,
       speech_language: document.getElementById("speechlang").value,
+      thinking: document.getElementById("setthinking").value,
       city: document.getElementById("city").value,
       lat: document.getElementById("lat").value,
       lon: document.getElementById("lon").value
@@ -1417,7 +1437,7 @@
         return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || r.statusText); } return j; });
       }).then(function (j) {
         setLocale(j.locale);
-        setNote.textContent = "saved: a new session takes it";
+        setNote.textContent = "saved: a new session takes the units and the place; the thinking is at the next request";
       }).catch(function (err) { setNote.textContent = String(err && err.message ? err.message : err); });
   });
 

@@ -384,12 +384,14 @@ sub _position_data {
 }
 
 # the locale settings of that account, as kept (null when there is none to show), with the default the speech
-# language has (its placeholder on the page: en, or AI_ASR_LANGUAGE)
+# language has (its placeholder on the page: en, or AI_ASR_LANGUAGE) and the thinking's (AI_THINKING, '' for the
+# server's own)
 sub _locale_data {
     my ($acct) = @_;
     my $owner = _locale_of($acct);
     return undef unless defined $owner;
-    return {%{ai::locale_settings($owner)}, speech_language_default => ai::asr_language()};
+    return {%{ai::locale_settings($owner)}, speech_language_default => ai::asr_language(),
+        thinking_default => ai::thinking_norm($::ORIG_ENV{AI_THINKING}) // ''};
 }
 
 sub _master_state {
@@ -2269,7 +2271,7 @@ sub _dispatch {
     }
     if($p eq '/settings' and $m eq 'POST'){
         my $d = eval { $::JSON->decode($body // '') };
-        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, timezone, city, lat, lon and speech_language'})
+        return _json($cn, 400, {error => 'settings: a JSON object with temperature, measures, timezone, city, lat, lon, speech_language and thinking'})
             unless ref $d eq 'HASH';
         my $owner = _locale_of($acct);
         return _json($cn, 409, {error => 'the page has no session of an account: nothing to keep the settings for'})
