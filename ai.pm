@@ -2073,9 +2073,15 @@ sub thinking_norm {
     return undef;
 }
 
+# A session worker's copy of its account's thinking ('' for none), undef: read the settings (the terminal, the tests).
+# The worker reads it once, before its sandbox closes: with AI_SANDBOX_READ it may not read the state directory after
+# that. The master sends it a change (worker.pm, {"account_thinking"}).
+our $ACCOUNT_THINKING;
+
 # the thinking the account of this session's project keeps (the page's settings), or undef: none, or no account
 # (the terminal, a session at the root)
 sub thinking_account {
+    return thinking_norm($ACCOUNT_THINKING) if defined $ACCOUNT_THINKING;
     my $account = locale_account() // return undef;
     return thinking_norm(locale_settings($account)->{thinking});
 }

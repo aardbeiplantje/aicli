@@ -659,6 +659,17 @@ sub _to_active {
     return $w->{pending};
 }
 
+# an account's thinking (its settings) to the workers of its sessions: a worker reads it once, at its start, since its
+# sandbox may not let it read the settings later (AI_SANDBOX_READ)
+sub _send_account_thinking {
+    my ($owner, $value) = @_;
+    for my $name (sort keys %worker) {
+        next unless (_project_account(ai::session_project($name)) // '') eq $owner;
+        _send_to($name, {account_thinking => $value // ''});
+    }
+    return;
+}
+
 sub _ask_models {
     return _to_active({models => 1});
 }
@@ -2278,6 +2289,7 @@ sub _dispatch {
             unless defined $owner;
         my ($s, $err) = ai::locale_set($owner, $d);
         return _json($cn, 400, {error => $err}) unless $s;
+        _send_account_thinking($owner, $s->{thinking});
         publish_each(state => sub { _master_state($_[0]) }); # the other pages of the account see them too
         return _json($cn, 200, {locale => _locale_data($acct)});
     }

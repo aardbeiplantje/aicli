@@ -105,4 +105,49 @@ ok(!-e $outside, "the probe file was not made");
     rmdir("$base/alpha"); rmdir("$base/beta"); rmdir($base);
 }
 
+# --- reads limited (AI_SANDBOX_READ) and the state directory outside them (a deployment's /workspace/.aicli): the
+# account's thinking is read before the sandbox closes, and a change comes as a message. The settings' "off" was
+# ignored when the worker read them at each request
+{
+    my $base = "$FindBin::Bin/account-probe-$$";
+    my $state = "$base/state";
+    mkdir $_ or die "mkdir $_: $!" for $base, $state;
+    my $root = "$tmp/root";
+    mkdir $_ or die "mkdir $_: $!" for $root, "$root/acct", "$root/acct/proj";
+    pipe(my $prd, my $pwr) or die "pipe: $!";
+    my $ppid = fork() // die "fork: $!";
+    if (!$ppid) {
+        close $prd;
+        local $ai::BASE_DIR = $state;
+        ai::locale_set('acct', {thinking => 'off'}) or POSIX::_exit(5);
+        local $::ORIG_ENV{AI_SANDBOX_READ} = 'system';
+        local $::ORIG_ENV{AI_THINKING} = 'high';
+        $ai::ROOT = $root;
+        chdir("$root/acct/proj") or POSIX::_exit(3);
+        ai::set_workspace("$root/acct/proj");
+        worker::read_account();
+        worker::confine() or POSIX::_exit(4);
+        my $fh;
+        my %r = (readable => (open($fh, '<', "$state/locale/acct.json") ? 1 : 0), start => ai::thinking_setting() // '');
+        worker::_message({account_thinking => 'low'});
+        $r{changed} = ai::thinking_setting() // '';
+        worker::_message({account_thinking => ''});
+        $r{none} = ai::thinking_setting() // '';
+        print {$pwr} join(' ', map {"$_=$r{$_}"} sort keys %r)."\n";
+        close $pwr;
+        POSIX::_exit(0);
+    }
+    close $pwr;
+    my $got = do { local $/ = "\n"; <$prd> } // '';
+    waitpid($ppid, 0);
+    is($? >> 8, 0, "account: the worker was confined, reads limited");
+    my %r = map {split /=/, $_, 2} split ' ', $got;
+    is($r{readable}, 0, "account: the settings are not readable in the sandbox");
+    is($r{start}, 'off', "account: the thinking was read before it closed: off");
+    is($r{changed}, 'low', "account: the master's message changes it");
+    is($r{none}, 'high', "account: none is the default again (AI_THINKING)");
+    unlink("$state/locale/acct.json");
+    rmdir("$state/locale"); rmdir($state); rmdir($base);
+}
+
 done_testing();

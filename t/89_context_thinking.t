@@ -119,6 +119,13 @@ use TestAI;
     ai::locale_set('acct', {thinking => ''});
     is(ai::thinking_setting(), 'off', "account: empty is AI_THINKING again");
     ai::locale_set('acct', {thinking => 'low'});
+    {
+        # a worker's copy (read before its sandbox closed, changed by the master) wins over the settings file
+        local $ai::ACCOUNT_THINKING = 'medium';
+        is(ai::thinking_setting(), 'medium', "account: a worker's copy");
+        local $ai::ACCOUNT_THINKING = '';
+        is(ai::thinking_setting(), 'off', "account: a worker's copy of none: AI_THINKING, the file is not read");
+    }
     local $ai::WORKSPACE = $root;
     is(ai::thinking_setting(), 'off', "account: a session at the root has no account");
 }

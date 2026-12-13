@@ -6,7 +6,8 @@ package worker;
 #
 # The socket carries one JSON object per line:
 #   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model", "lang": "code"}, {"model": "provider/id"},
-#                     {"thinking": "level"}, {"models": 1}, {"state": 1}, {"abort": 1}, {"rewind": N}
+#                     {"thinking": "level"}, {"account_thinking": "level"}, {"models": 1}, {"state": 1}, {"abort": 1},
+#                     {"rewind": N}
 #   worker -> master: {"event": "text", "data": {"text": "..."}}, ...
 # The events are the ones of the web page (ui::publish). The worker ends when
 # the master closes the socket: after its turn, or at once when a turn runs.
@@ -36,6 +37,14 @@ sub confine {
     return 0;
 }
 
+# What the worker needs of its account's settings, read before confine(): the sandbox may not let it read the state
+# directory after that (AI_SANDBOX_READ). The thinking of the sessions on default; the master sends a change.
+sub read_account {
+    $ai::ACCOUNT_THINKING = undef;
+    $ai::ACCOUNT_THINKING = ai::thinking_account() // '';
+    return;
+}
+
 sub serve {
     my ($fh, %o) = @_;
     $sock = $fh;
@@ -49,6 +58,7 @@ sub serve {
         chdir($o{project}) or die "cannot enter the project $o{project}: $!\n";
         ai::set_workspace($o{project});
     }
+    read_account();
     confine();
     # ctrl-C stops the turn that runs; the worker goes on (the master ends it)
     $SIG{INT}  = sub { $::ABORT = 1 if $ai::BUSY };
@@ -108,6 +118,10 @@ sub _message {
             (my $why = $@ // '') =~ s/\s+\z//;
             ui::publish(failed => {text => $why});
         }
+    } elsif (exists $m->{account_thinking}) {
+        # the account's settings changed (the master): the thinking of this session when it has none of its own
+        my $v = $m->{account_thinking};
+        $ai::ACCOUNT_THINKING = (defined $v and !ref $v) ? "$v" : '';
     } elsif ($m->{models}) {
         push @ui::queue, {models => 1};
     } elsif (exists $m->{audio}) {

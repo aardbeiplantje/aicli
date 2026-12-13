@@ -197,8 +197,11 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   speech language (it is the mic's, not the chat's). Not checked with real speech since: see PLAN.md.
 - December 2026, the thinking is a setting of the account too (`locale/<account>.json`, `thinking`: '' for the
   default, else off, on, low, medium, high or a token budget; `ai::locale_clean`, `t/176`). `thinking_setting()` takes
-  the session's own (its `thinking` file), else the account's (`thinking_account()`: `locale_account()`, read at each
-  request, so a change reaches the sessions there are now), else `AI_THINKING`. A save that does not name it (a page
+  the session's own (its `thinking` file), else the account's (`thinking_account()`), else `AI_THINKING`. A worker
+  reads the account's once, before its sandbox closes (`worker::read_account`, `$ai::ACCOUNT_THINKING`): with
+  `AI_SANDBOX_READ` it cannot read the state directory later, and reading it at each request ignored the settings'
+  "off" in the deployment. A save sends it to the workers of the account's sessions (`ui::_send_account_thinking`,
+  `{"account_thinking"}`, `t/103`, `t/190`), so a change reaches the sessions there are now. A save that does not name it (a page
   of before) keeps it (`locale_set`). The state's `locale` has `thinking_default` (`AI_THINKING`, normalized; '' for
   the server's own) for the labels: the settings' default option, and the menu's (the account's, else that one).
 - December 2026, live speech (`/live FILE.wav`, `live_speech.pm`, `t/187`): a WAV file's audio goes to the speech server's live

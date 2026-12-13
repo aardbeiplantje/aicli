@@ -298,8 +298,11 @@ my $local = {'x-aicli-gate' => undef, authorization => "Bearer $ui::token"};
     # the thinking of the sessions on default: saved with the rest, its default (AI_THINKING) comes with it
     {
         local $::ORIG_ENV{AI_THINKING} = 'Medium';
+        @$ui::OUTBOX = ();
         ($code, $d) = call('POST', '/settings', $aaa, "{$place,\"speech_language\":\"nl\",\"thinking\":\"High\"}");
         is($code, 200, 'the thinking is saved with the rest: 200');
+        is_deeply([grep {exists $_->[1]{account_thinking}} @$ui::OUTBOX], [[$ui::active, {account_thinking => 'high'}]],
+            'and sent to the workers of the account\'s sessions (the page\'s session)');
         is($d->{locale}{thinking}, 'high', 'in lower case, and it comes back');
         is($d->{locale}{thinking_default}, 'medium', 'with the default, AI_THINKING, for the page');
     }

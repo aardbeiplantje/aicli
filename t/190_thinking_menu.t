@@ -78,4 +78,19 @@ events();
 ui::_worker_event($one, {event => 'thinking', data => {level => 'off'}});
 is(scalar(grep {$_->[0] eq 'thinking'} events()), 0, "event: not from a session the page is not on");
 
+# the account's thinking (its settings) goes to the workers of its sessions, not to another account's: a worker reads
+# it at its start only (its sandbox may not read the settings later)
+mkdir "$root/other" or die; mkdir "$root/other/beta" or die;
+ok(ui::_activate(undef, new => 1, project => 'other/beta'), "a session of another account");
+my $three = $ui::active;
+$ui::worker{$three} = {fake => 1, busy => 0, pending => 0, seen => time(), closing => 0};
+$ui::OUTBOX = [];
+ui::_send_account_thinking('acme', 'off');
+is_deeply([sort map {$_->[0]} @$ui::OUTBOX], [sort $one, $two], "account: sent to the workers of its sessions");
+is_deeply([map {$_->[1]} @$ui::OUTBOX], [({account_thinking => 'off'}) x 2], "account: the thinking");
+$ui::OUTBOX = [];
+ui::_send_account_thinking('acme', undef);
+is_deeply([map {$_->[1]} @$ui::OUTBOX], [({account_thinking => ''}) x 2], "account: none is ''");
+$ui::OUTBOX = [];
+
 done_testing();
