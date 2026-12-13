@@ -178,6 +178,10 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   They are kept per account (`ai::locale_set`), the state event carries them (`locale`), and a new session's prompt has them
   in one line (`locale_line()`). A session made before keeps the prompt it started with. The date is not in the prompt any
   more (`AI_PROMPT_DATE` is gone): the `datetime` tool gives it (`t/177`), so the start of a request does not change with the month.
+  A session made before that still had `Current date: <month>` as the last line of its stored system prompt, and the
+  model took that month for today (and, with low thinking, did not ask the tool); `load_messages` takes that last line
+  off the first (system) message as it reads the chat (`ai::drop_prompt_date`, 2026-12-13), without writing the file,
+  so the session's next rewrite of its chat keeps the prompt without it.
 - December 2026, the speech model of the mic (`GET`/`POST /settings/speech`, the settings group's select, `t/182`): the
   default is `ai::asr_model()`: `AI_ASR_MODEL`, else `whisper-v3:turbo` (`$ai::ASR_MODEL`, what flm serves; it was
   `whisper-large-v3-turbo` in the code, which flm does not serve, while compose sets the right one; flm ignores the name
@@ -999,7 +1003,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/98_voice.t` | speech: the multipart upload, the recorder child stopped by SIGINT, the text of the recognizer, its errors (endpoint not reachable, HTTP status, no text), `/voice` |
 | `t/95_cli.t` | `-p` (one request, exit codes, stdin) and `-c` (continue per directory), as a process |
 | `t/85_web.t` | proxy selection, HTML to text, fetch (its size and text limits), search (mocked HTTP layer), a real fetch, `/retry`, `/rewind` |
-| `t/90_prompt_display_undo.t` | project file and date in the prompt, byte-stable request prefix, brief display, diffs, `/undo` |
+| `t/90_prompt_display_undo.t` | project file in the prompt, no date (an old session's stored date line is read without it: `drop_prompt_date`), byte-stable request prefix, brief display, diffs, `/undo` |
 
 The tests are run by hand, twice: with the Debian packages (`prove -I. t`,
 `WWW::Curl`), and inside the image of the Dockerfile (Ubuntu 24.04, dev stage,

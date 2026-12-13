@@ -35,6 +35,32 @@ sub sys_prompt {
     unlike(sys_prompt(), qr/\d\d:\d\d/, "no date: no time of day");
 }
 
+# a session made before 2026-12-06 has the date line at the end of its stored prompt: it is read without it
+{
+    TestAI::setup();
+    my @msgs = ai::load_messages();
+    my $prompt = $msgs[0]{content};
+    my $old = "$prompt\n\nCurrent date: December 2026\n";
+    ai::write_messages({%{$msgs[0]}, content => $old}, {role => 'user', content => "what day is it?\n\nCurrent date: x\n"});
+    my @read = ai::load_messages();
+    is($read[0]{content}, $prompt, "an old session: the date line at the end of the system prompt is not read");
+    is($read[1]{content}, "what day is it?\n\nCurrent date: x\n", "only in the system prompt: a user's message stays as it is");
+    like(ai::slurp($ai::STATUS_FILE), qr/Current date: December 2026/, "the file is not written by the read");
+    ai::write_messages(@read);
+    unlike(ai::slurp($ai::STATUS_FILE), qr/December 2026/, "a rewrite of the chat keeps the prompt without it");
+
+    for my $date ('2026', '2026-11-30', 'Sunday 30 November') {
+        ai::write_messages({role => 'system', content => "$prompt\n\nCurrent date: $date\n"});
+        is((ai::load_messages())[0]{content}, $prompt, "each form of the old line (AI_PROMPT_DATE): $date");
+    }
+    my $inside = "$prompt\n\n**PROJECT INSTRUCTIONS** (from AGENTS.md in the working directory)\n\nCurrent date: keep this\n- rule\n";
+    ai::write_messages({role => 'system', content => $inside});
+    is((ai::load_messages())[0]{content}, $inside, "a \"Current date:\" that is not the last line (the project's) stays");
+    my $later = "$prompt\n\nCurrent date: December 2026\n\nThe user's locale: Celsius temperatures.\n";
+    ai::write_messages({role => 'system', content => $later});
+    is((ai::load_messages())[0]{content}, $later, "nor one with text after it");
+}
+
 # project instructions
 {
     my $tmp = TestAI::setup(AI_PROJECT_FILE => undef);

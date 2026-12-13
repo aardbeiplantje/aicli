@@ -33,8 +33,12 @@ use_ok("ai");
     foreach my $name (@available){
         my $t = $tools::TOOLS->{$name};
         like($p, qr/^name: $name\ntool: ```\n\Q$t->{syntax}\E\n```\ndescription: \Q$t->{description}\E\nproperties:\n/m, "$name: syntax and description");
-        like($p, qr/^ $_:\n  description: \Q$t->{properties}{$_}{description}\E\n  type: string\n/m, "$name: property $_")
-            for sort keys %{$t->{properties}};
+        for my $k (sort keys %{$t->{properties}}){
+            # the values it takes, when it names them (enum): as a list
+            my $enum = $t->{properties}{$k}{enum} ? "  enum: ".join(', ', @{$t->{properties}{$k}{enum}})."\n" : '';
+            like($p, qr/^ $k:\n  description: \Q$t->{properties}{$k}{description}\E\n\Q$enum\E  type: string\n/m, "$name: property $k");
+        }
+        unlike($p, qr/ARRAY\(0x/, "$name: no list printed as ARRAY(0x...)");
         like($p, qr/^example: ```\n\Q$t->{example}\E```\n/m, "$name: example")
             if $t->{example};
     }

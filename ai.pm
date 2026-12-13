@@ -548,7 +548,20 @@ sub load_messages {
         or die "Failed to read $file: $!\n";
     my @msgs = map {JSON::XS::decode_json($_)} grep {m/\S/} <$fh>;
     close $fh;
+    drop_prompt_date($msgs[0]) if @msgs;
     return @msgs;
+}
+
+# The date a system prompt ended with until 2026-12-06 ("\n\nCurrent date: December 2026\n", AI_PROMPT_DATE): the
+# datetime tool gives it now. A session made before keeps its prompt, so the line is taken off when the chat is read:
+# the model took that month for today, and the tool's description says the prompt has no date. Only that last line
+# of the first (system) message: a "Current date:" inside the project's instructions stays. The file is not written
+# here (the master reads other sessions' chats); the session's next rewrite of it keeps the prompt without the line.
+sub drop_prompt_date {
+    my ($m) = @_;
+    return unless ref $m eq 'HASH' and ($m->{role} // '') eq 'system' and defined $m->{content} and !ref $m->{content};
+    $m->{content} =~ s/\n\nCurrent date: [^\n]*\n\z//;
+    return;
 }
 
 sub append_messages {
@@ -5619,6 +5632,9 @@ sub _kv_print {
     foreach my $k (sort keys %{$h//{}}){
         if(ref($h->{$k}) eq 'HASH'){
             $s .= (" "x$i)."$k:\n"._kv_print($h->{$k}, $i+1);
+        } elsif(ref($h->{$k}) eq 'ARRAY'){
+            # a list (a property's enum: the values it takes), not ARRAY(0x...)
+            $s .= (" "x$i)."$k: ".join(', ', @{$h->{$k}})."\n";
         } else {
             $s .= (" "x$i)."$k: $h->{$k}\n";
         }
