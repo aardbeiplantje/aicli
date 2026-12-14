@@ -46,7 +46,19 @@
      device, its QR code) are below the screen otherwise, and the page does not scroll that far */
   #menu { max-height: calc(100vh - 72px); max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain; }
   #menu.open { display: flex; }
-  #qrnew, #qrcopy, #qrclose { align-self: flex-start; font: inherit; font-size: 14px; padding: 4px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  #qrnew, #qrcopy, #qrclose, #totpnew, #totpconfirm, #totpclose { align-self: flex-start; font: inherit; font-size: 14px; padding: 4px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  /* the other-device login needs the account's two-step login: greyed out until it is on, with the set-up next to it */
+  #twofa { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #qrnew:disabled, #totpconfirm:disabled, #totpnew:disabled { opacity: .45; cursor: not-allowed; }
+  #twofanote, #totpnote { font-size: 13px; color: var(--muted); }
+  #twofanote[hidden], #totpnew[hidden] { display: none; }
+  #totpbox { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  #totpbox[hidden] { display: none; }
+  #totpimg { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 6px; }
+  #totpsecret { font-family: var(--mono); font-size: 13px; word-break: break-all; user-select: all; }
+  #totpform { display: flex; gap: 8px; align-items: center; }
+  #totpform[hidden] { display: none; }
+  #totpcode { width: 9ch; font: inherit; font-size: 14px; padding: 4px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
   #qrbox { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
   #qrbox[hidden] { display: none; }
   #qrimg { width: 220px; height: 220px; background: #fff; padding: 8px; border-radius: 6px; }
@@ -386,13 +398,27 @@
     </div>
     <div class="group">
       <button id="logout" type="button">log out</button>
-      <button id="qrnew" type="button">log in on another device</button>
+      <div id="twofa">
+        <button id="qrnew" type="button" disabled>log in on another device</button>
+        <button id="totpnew" type="button" hidden>set up two-step login</button>
+      </div>
+      <div id="twofanote" hidden>another device needs a two-step login on this account: set it up first</div>
       <div id="qrbox" hidden>
         <img id="qrimg" alt="QR code: scan it with the phone">
         <div id="qrcount" role="timer" aria-live="off"></div>
         <div id="qrnote" role="status"></div>
         <button id="qrcopy" type="button" hidden>copy link</button>
         <button id="qrclose" type="button">close</button>
+      </div>
+      <div id="totpbox" hidden>
+        <p id="totpnote" role="status"></p>
+        <img id="totpimg" alt="QR code for the authenticator app" hidden>
+        <code id="totpsecret" hidden></code>
+        <div id="totpform" hidden>
+          <input id="totpcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="code" aria-label="code from the app">
+          <button id="totpconfirm" type="button">confirm</button>
+        </div>
+        <button id="totpclose" type="button">close</button>
       </div>
     </div>
   </div>
@@ -2541,6 +2567,83 @@
       qrbox.scrollIntoView({ block: "nearest" });
     });
   });
+  // the two-step login of this account, set up on the page (no terminal, no e-mail): the other-device login
+  // needs it, so without one that button is greyed out and the set-up is next to it. GET /auth/me tells the
+  // state; the set-up needs a sign-in of the last few minutes (the server refuses an older one, and says so).
+  var totpnew = document.getElementById("totpnew"), totpbox = document.getElementById("totpbox");
+  var totpnote = document.getElementById("totpnote"), totpimg = document.getElementById("totpimg");
+  var totpsecret = document.getElementById("totpsecret"), totpform = document.getElementById("totpform");
+  var totpcode = document.getElementById("totpcode"), totpconfirm = document.getElementById("totpconfirm");
+  var twofanote = document.getElementById("twofanote");
+  function twoFactorState(on) {
+    qrnew.disabled = !on;
+    totpnew.hidden = on;
+    twofanote.hidden = on;
+  }
+  function totpShow(text) { totpnote.textContent = text; }
+  // the set-up box as it was before: no code, no secret, no form
+  function totpBoxClose() {
+    totpbox.hidden = true; totpimg.removeAttribute("src"); totpimg.hidden = true;
+    totpsecret.textContent = ""; totpsecret.hidden = true; totpform.hidden = true; totpcode.value = ""; totpnote.textContent = "";
+  }
+  document.getElementById("totpclose").addEventListener("click", totpBoxClose);
+  fetch("/auth/me", { credentials: "same-origin" }).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (me) {
+    // no answer leaves the other-device button greyed out: the server refuses it without the second step anyway
+    if (me) { twoFactorState(me.totp === true); }
+  }).catch(function () { /* no answer: greyed out */ });
+  totpnew.addEventListener("click", function () {
+    var btn = this;
+    btn.disabled = true;
+    totpBoxClose();
+    totpbox.hidden = false;
+    totpShow("making the set-up...");
+    totpbox.scrollIntoView({ block: "nearest" });
+    fetch("/auth/totp/setup", { method: "POST", credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) {
+        return r.text().then(function (t) {
+          var text = t.trim() || ("no set-up (" + r.status + ")");
+          if (r.status === 403) { text = "log out, then log in again, then come back here: " + text; }
+          totpShow(text);
+        });
+      }
+      return r.json().then(function (d) {
+        totpimg.src = "data:image/svg+xml;base64," + btoa(d.svg);
+        totpimg.hidden = false;
+        totpsecret.textContent = d.secret; totpsecret.hidden = false;
+        totpform.hidden = false;
+        totpShow("scan the code with the authenticator app (or type the secret), then type the 6 digits it shows");
+        totpcode.focus();
+      });
+    }).catch(function () { totpShow("the chat does not answer"); }).then(function () {
+      btn.disabled = false;
+      totpbox.scrollIntoView({ block: "nearest" });
+    });
+  });
+  function totpConfirm() {
+    var code = totpcode.value.trim();
+    if (!/^[0-9]{6}$/.test(code)) { totpShow("type the 6 digits the app shows"); totpcode.focus(); return; }
+    totpconfirm.disabled = true;
+    fetch("/auth/totp/confirm", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code }) }).then(function (r) {
+      if (r.ok) {
+        twoFactorState(true);
+        totpform.hidden = true; totpsecret.hidden = true; totpimg.hidden = true;
+        totpShow("two-step login is on for this account: another device can log in now");
+        return;
+      }
+      return r.text().then(function (t) {
+        totpShow(t.trim() || ("no answer (" + r.status + ")"));
+        if (r.status === 400 || r.status === 403 || r.status === 409) { totpform.hidden = true; }
+        else { totpcode.select(); }
+      });
+    }).catch(function () { totpShow("the chat does not answer"); }).then(function () {
+      totpconfirm.disabled = false;
+    });
+  }
+  totpconfirm.addEventListener("click", totpConfirm);
+  totpcode.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); totpConfirm(); } });
   // the current session gets another name (letters, digits, . _ -); the page follows the server's events
   // rename: the new name is in the box of the session row (no dialog), then rename
   document.getElementById("renamesession").addEventListener("click", function () {

@@ -15,6 +15,11 @@
 #                                is one of the verified addresses of the GitHub login (403 when none is)
 #   GET  /auth/providers         JSON: which sign-ins are set up here ({"github":false,"google":true}); the
 #                                login page shows a button only for those
+#   GET  /auth/me                the page's session: 200 {user, totp, fresh} (401 without a login); totp says
+#                                whether the account has a second step, fresh whether its sign-in is recent
+#   POST /auth/totp/setup        a two-step login for the signed-in account: 200 with its secret and QR code
+#                                (409 when it has one, 403 when the sign-in is not recent: AI_AUTH_FRESH)
+#   POST /auth/totp/confirm      {"code":"NNNNNN"}: the secret is kept once the app's code is right (401 when not)
 #   GET  /auth/verify[?role=R]   nginx's check: 200 with X-User and X-Roles (the claims of the
 #                                JWT in the cookie aicli_jwt or a Bearer token), 401 when there
 #                                is no valid JWT, 403 when the user has not the role R
@@ -45,6 +50,7 @@
 #   AI_AUTH_GOOGLE_CLIENT_ID, AI_AUTH_GOOGLE_SECRET  the OAuth client of Google sign-in (unset: it is off)
 #   AI_AUTH_GOOGLE_REDIRECT   the callback's address as registered at Google (https://DOMAIN/auth/google/callback)
 #   AI_AUTH_GITHUB_CLIENT_ID, AI_AUTH_GITHUB_SECRET  the OAuth app of GitHub sign-in (unset: it is off)
+#   AI_AUTH_FRESH        seconds after a sign-in in which the two-step login can be set up on the page (default 300)
 #   AI_AUTH_GITHUB_REDIRECT   the callback's address as registered at GitHub (https://DOMAIN/auth/github/callback)
 #
 # Brute force: an account and a source address are throttled (see "brute force" below); a second
@@ -842,6 +848,77 @@ sub totp_remove {
     return 1;
 }
 
+# --- the two-step login set up on the page -----------------------------------------------------------
+# A signed-in user whose account has no second step sets one up on the page, with no terminal and no
+# e-mail: the page gets a secret (its QR code and the secret to type) and keeps it only when the code the
+# app shows is right (totp_confirm). Any sign-in does it (password, Google, GitHub). The set-up needs a
+# sign-in of the last AI_AUTH_FRESH seconds, so a stolen session, which is an old sign-in, cannot add the
+# second step for a phone of its own.
+our $FRESH_LOGIN_DEFAULT = 300;
+our $TOTP_SETUP_TTL      = 600;
+our %TOTP_PENDING;   # account => { secret (raw), exp }: a set-up under way, kept in memory
+
+sub fresh_login_seconds { return $ENV{AI_AUTH_FRESH} // $FRESH_LOGIN_DEFAULT }
+
+# a session's sign-in is recent enough for a change of the account's second step
+sub login_is_fresh {
+    my ($c, $now) = @_;
+    return ($now - ($c->{ses} // $c->{iat} // 0)) <= fresh_login_seconds() ? 1 : 0;
+}
+
+# GET /auth/me: the page's session: its account, whether the account has a second step (the page greys
+# out the other-device login without one), and whether the sign-in is recent (a set-up needs it)
+sub me_response {
+    my ($rsa, $req, $now) = @_;
+    my $c = current_claims($rsa, $req, $now) or return _response(401, 'unauthorized');
+    return _response(200, '', headers => [['Content-Type', 'application/json']],
+        body => $JSON->encode({
+            user  => $c->{sub},
+            totp  => totp_enrolled($c->{sub}) ? JSON::XS::true() : JSON::XS::false(),
+            fresh => login_is_fresh($c, $now) ? JSON::XS::true() : JSON::XS::false(),
+        })."\n");
+}
+
+# POST /auth/totp/setup: a new secret for the signed-in account, with its QR code; kept only by the confirm
+sub totp_setup_response {
+    my ($rsa, $req, $now) = @_;
+    my $c = current_claims($rsa, $req, $now) or return _response(401, 'unauthorized');
+    my $user = $c->{sub};
+    return _response(409, "two-step login is on already for this account\n") if totp_enrolled($user);
+    return _response(403, "sign in again first: a two-step login is set up with a sign-in of the last "
+        .fresh_login_seconds()." seconds\n") unless login_is_fresh($c, $now);
+    my $secret = random_bytes(20);
+    my $b32 = base32_encode($secret);
+    my $uri = "otpauth://totp/aicli:$user?secret=$b32&issuer=aicli";
+    my $svg = qr_svg($uri) or return _response(500, "no QR code here (qrencode)\n");
+    $TOTP_PENDING{$user} = { secret => $secret, exp => $now + $TOTP_SETUP_TTL };
+    print STDERR "auth: two-step login set-up started for $user\n";
+    return _response(200, '', headers => [['Content-Type', 'application/json'], ['Cache-Control', 'no-store']],
+        body => $JSON->encode({ secret => $b32, url => $uri, svg => $svg, ttl => $TOTP_SETUP_TTL })."\n");
+}
+
+# POST /auth/totp/confirm {"code": "NNNNNN"}: the app's code is right, so the secret is kept for the account
+sub totp_confirm_response {
+    my ($rsa, $req, $now) = @_;
+    my $c = current_claims($rsa, $req, $now) or return _response(401, 'unauthorized');
+    my $user = $c->{sub};
+    return _response(409, "two-step login is on already for this account\n") if totp_enrolled($user);
+    return _response(403, "sign in again first: a two-step login is set up with a sign-in of the last "
+        .fresh_login_seconds()." seconds\n") unless login_is_fresh($c, $now);
+    my $p = $TOTP_PENDING{$user};
+    delete $TOTP_PENDING{$user} if $p and $p->{exp} <= $now;
+    return _response(400, "no set-up is under way: start it again\n") unless $p and $p->{exp} > $now;
+    my $d = eval { $JSON->decode($req->{body} // '') };
+    my $code = ref $d eq 'HASH' ? $d->{code} : undef;
+    my $step = totp_step_of($p->{secret}, (defined $code && !ref $code ? $code : ''), $now, undef)
+        or return _response(401, "that is not the code the app shows now: try the next one\n");
+    totp_store($user, $p->{secret}, $step);
+    delete $TOTP_PENDING{$user};
+    print STDERR "auth: two-step login set up for $user (from the page)\n";
+    return _response(200, '', headers => [['Content-Type', 'application/json']],
+        body => $JSON->encode({ totp => JSON::XS::true() })."\n");
+}
+
 # the QR code of a text, for the terminal (qrencode; undef without it)
 sub qr_terminal {
     my ($text) = @_;
@@ -1433,6 +1510,15 @@ sub handle {
         save_throttle($t, $now);
         print STDERR "auth: login refused for ".($key // '(not a user name)')." from $src\n";
         return _response(401, 'unauthorized');
+    }
+    if ($path eq '/auth/me' and $m eq 'GET') {
+        return me_response($rsa, $req, $now);
+    }
+    if ($path eq '/auth/totp/setup' and $m eq 'POST') {
+        return totp_setup_response($rsa, $req, $now);
+    }
+    if ($path eq '/auth/totp/confirm' and $m eq 'POST') {
+        return totp_confirm_response($rsa, $req, $now);
     }
     if ($path eq '/auth/qr/new' and $m eq 'POST') {
         my $c = current_claims($rsa, $req, $now)
