@@ -133,6 +133,14 @@ services:
       # a token lasts an hour and is renewed while in use; a session lasts a month (then a login)
       AI_AUTH_LIFETIME: ${AI_AUTH_LIFETIME:-86400}
       AI_AUTH_SESSION_MAX: ${AI_AUTH_SESSION_MAX:-2592000}
+      # the sign-in with Google (auth.pl): the OAuth client of the Google Cloud project, from .env. Unset, it is off.
+      AI_AUTH_GOOGLE_CLIENT_ID: ${AI_AUTH_GOOGLE_CLIENT_ID:-}
+      AI_AUTH_GOOGLE_SECRET: ${AI_AUTH_GOOGLE_SECRET:-}
+      AI_AUTH_GOOGLE_REDIRECT: https://${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN}/auth/google/callback
+      # the sign-in with GitHub (auth.pl): the OAuth app of GitHub, from .env. Unset, it is off.
+      AI_AUTH_GITHUB_CLIENT_ID: ${AI_AUTH_GITHUB_CLIENT_ID:-}
+      AI_AUTH_GITHUB_SECRET: ${AI_AUTH_GITHUB_SECRET:-}
+      AI_AUTH_GITHUB_REDIRECT: https://${PUBLIC_DOMAIN:?set PUBLIC_DOMAIN}/auth/github/callback
     volumes:
       - aicli-auth:/var/lib/aicli-auth
     # all capabilities dropped, but the three the account tools need to rewrite /etc/passwd and

@@ -32,12 +32,15 @@ is($reads, 1, "Retry-After is read in that one function (the password form and t
 like($page, qr/r\.status === 429/, "a 429 (a wait) has its own text");
 like($page, qr/Retry-After/, "and the page reads Retry-After for the wait");
 like($page, qr/wrong user, password or code/, "a 401 says wrong user, password or code");
+like($page, qr{href="/auth/google/start"}, "the page links to the sign-in with Google");
+like($page, qr{href="/auth/github/start"}, "the page links to the sign-in with GitHub");
 like($page, qr/document\.getElementById\("code"\)\.value = ""/, "a 401 clears the code (the password stays)");
 
 open(my $nfh, '<', "$root/nginx/nginx.conf.template") or die "no nginx template: $!";
 my $nginx = do { local $/; <$nfh> };
 close $nfh;
-for my $loc ('location = /auth/login {', 'location ~ ^/auth/qr/(peek|redeem)$ {') {
+for my $loc ('location = /auth/login {', 'location ~ ^/auth/qr/(peek|redeem)$ {', 'location = /auth/google/callback {',
+             'location = /auth/github/callback {') {
     my ($block) = $nginx =~ m/\Q$loc\E(.*?\n        \})/s;
     ok(defined $block, "nginx has the location $loc");
     like($block // '', qr/limit_req zone=login burst=5 nodelay;/, "  limited by the login zone");

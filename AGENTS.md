@@ -284,6 +284,12 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   it against the live service, and the phone's page in headless Firefox (a logged-in browser asks the ticket, a phone
   with no cookie opens it: no code, a wrong code, the right code into the session, the used ticket, and nobody's
   request refused with 403). Not checked: the QR flow on a real phone with the host's accounts.
+- December 2026, the sign-in with Google and with GitHub (`auth.pl`, `t/195`, `t/196`, 2026-12-14): a second way in
+  next to the password, for an account whose stored address is one the provider verified. The provider's own two-step
+  is its second step (no TOTP code for it; GitHub does not force two-step, so a GitHub login is as strong as the
+  account's GitHub 2FA setting, which the token does not show). Built and tested with stubbed endpoints and a
+  stand-in curl; the auth image gets `curl` (Dockerfile.auth), each callback has the login's nginx limit, and the page
+  has both links. Not checked: a real Google client or GitHub app on the host, a sign-in with the account's own login.
 - December 2026, typed tools of the remote agents (`remote_tools.pm`, `--tools FILE` of `ai.pl --agent`, the
   broker's `call` and `remote_tools` operations, the chat's `remote_list` and `remote_call`, `t/183` to `t/186`):
   a tool is a program of the agent's `--programs` with fixed `args` and typed parameters (a string with a
@@ -556,6 +562,27 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   with no TOTP (no ticket is made), and `qr/redeem` takes the code with the ticket (the phone's box asks it). A wrong
   code uses the ticket up; a throttle wait is 429 and keeps the ticket; the wrong codes count in the throttle.
   The server's clock must be right (NTP on the host). Lost device: `user totp off NAME`, then `user totp NAME`.
+  Sign-in with Google (`t/195`, a second way in next to the password): `auth.pl user email NAME ADDRESS` stores the
+  address an account signs in with (AI_AUTH_EMAILS, a 0600 JSON file in the volume; `user email off NAME`; `user del`
+  takes it away). `/auth/google/start` redirects to Google with a state and a nonce, kept ten minutes and used once;
+  `/auth/google/callback` exchanges the code at Google over https (`https_request`: curl as a child, its configuration
+  with the client secret on its standard input, `curl_config`) and checks the ID token: Google's signature (its keys,
+  fetched for each sign-in), the issuer, the client ID, the nonce, the expiry and `email_verified`. The verified address
+  must be the account's stored one (not case; not the name, since a Unix name may not hold an @). Google's own two-step
+  is the second step here: no TOTP code is asked for it, a password login still asks one. It is off unless
+  AI_AUTH_GOOGLE_CLIENT_ID, AI_AUTH_GOOGLE_SECRET and AI_AUTH_GOOGLE_REDIRECT are set (compose sets the redirect from
+  PUBLIC_DOMAIN; the two others come from `.env`). Its callback has the login zone's nginx limit: it is a call out.
+  Not checked: a real Google client (the tests stub the token and key endpoints, and run curl as a stand-in), the
+  sign-in on the host.
+  Sign-in with GitHub (`t/196`, the same rule): `/auth/github/start` redirects to GitHub (scope `user:email`, no
+  sign-up from the sign-in) with a state kept ten minutes and used once, per provider (`oauth_state_new`,
+  `oauth_state_take`: a state of the other provider is refused and left where it is). `/auth/github/callback` takes
+  the code at GitHub's token endpoint (`Accept: application/json`; a 200 with an `error` is a 401, a failure a 502),
+  reads the user's addresses with that token (`GET /user/emails`, the token only in the curl configuration, not
+  kept), and the first verified address an account has is the login (`account_of_address`); none is 403. The
+  shared part is `oauth_login` (the cookie and the page). It is off unless AI_AUTH_GITHUB_CLIENT_ID,
+  AI_AUTH_GITHUB_SECRET and AI_AUTH_GITHUB_REDIRECT are set (compose sets the redirect from PUBLIC_DOMAIN). Every
+  https request sends the User-Agent `aicli-auth` (GitHub needs one).
 - **t/** – tests, **PLAN.md** – open work and ideas.
 
 ## How a turn works
@@ -1035,6 +1062,8 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/123_remote_hub.t` | the hub without sockets: the config of the agents (names, tags, token hashes), the bearer tokens that get in (403, a token of no agent, no token, not a bearer token), a held poll and a job for its tags, the answer (from the right agent only, once), busy polls (409), bad answers (400, 404), no agent for the tags, no agent connected, held polls ending (204), a job no agent takes, an agent that does not answer, an output over the cap |
 | `t/117_qr_login.t` | `auth.pl`'s login from another device: a ticket for a live session only, lasts `QR_TTL`, used once, kept as a hash, at most `QR_MAX` open per user; peek uses nothing; redeem gives the phone its own session with the account's TOTP code (the test's account has one); the QR code is an SVG |
 | `t/194_qr_totp.t` | the QR login's second step: `qr/new` is 403 for an account with no TOTP (no ticket kept), 200 for one with it; redeem without a code or with a wrong one is 401 and uses the ticket up; the right code gives the phone its session; a code step is used once; an account that lost its TOTP is refused (403) and keeps the ticket; five wrong codes make the throttle's 429 with Retry-After and keep the ticket, which works after the wait. Skipped unless the accounts `daemon` and `nobody` exist |
+| `t/196_github_login.t` | the sign-in with GitHub (auth.pl): 503 when not set up; the start redirects to GitHub with the app, the callback, the e-mail scope, no sign-up, and a state (kept per provider: a Google state is refused by the GitHub callback and a GitHub state by the Google one, each left for its own); a state of ten minutes that ran out is refused; the refusals before any token (no code or state, a state never made, GitHub's "no", the state used once even by a refused code); the exchange (a POST with the app's secret and the callback, asks for JSON) and the addresses (a GET with the token as a Bearer header; the token in no answer); the first verified address an account has is the login (not case; an unverified one, an address with no account, no addresses: 403, no session); GitHub's failures (a 500, an empty token, a code it does not take: 401, a non-JSON answer, the addresses failing or not a list: 502); `user email` for both providers; the curl configuration's header lines (the token escaped, the User-Agent, a line break refused) and a stand-in curl that gets the token in its configuration, not on its command line |
+| `t/195_google_login.t` | the sign-in with Google (auth.pl): the start redirects to Google with the client, the callback, the scopes, a state and a nonce kept once (a state that was never made, no code, a state used again, Google's "no" are refused before any token); the ID token checked (the signature with Google's keys, the issuer with or without its scheme, the client, the expiry, a token from the future, the nonce, the verified address, an HS256 header, another key, a key Google does not publish, no address); a valid token gives the cookie of the account whose stored address is the verified one (not case), and no account with that address is refused (403, no session); a failed exchange or an answer with no token is 502; `user email` (lower case kept, another account's address refused, a bad address, an account that does not exist, off), the file 0600, a file that is not JSON is an error; the https runner with a stand-in curl (the POST, the quoted secret, https only, the status and the body, a failed run is 0) |
 | `t/116_session_delete.t` | the web interface deletes a session: its directory goes; deleting the active one makes a new session (the page follows); the others are left alone |
 | `t/115_meta.t` | the meta file of a session (the thinking and usage of an answer, never sent to the model): a line matches its message by index and by a hash of the answer; a line whose message is gone (a rewind, a compaction) is not used |
 | `t/114_auth_session.t` | `auth.pl`'s sessions: a token is renewed in its second half (a new cookie, the roles read again); a session ends a month after its login; logout revokes every token of it; deleting a user or changing its password revokes the user's sessions |

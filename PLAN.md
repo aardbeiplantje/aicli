@@ -82,6 +82,13 @@ The rules and decisions the code follows are in AGENTS.md too.
      a live login) needs no second step yet; the same argument applies, so the question is whether it
      should ask the code too, and whether the page's "new API token" needs it.
   7. PAM's `pam_google_authenticator` was the other way to a second step. Not used (see AGENTS.md).
+  8. Sign-in with Google and with GitHub (built, AGENTS.md, `t/195`, `t/196`; decided by the user, 2026-12-14): an
+     extra way in next to the password, for an account whose stored address is one the provider verified. The
+     provider's own two-step is the second step there, so no TOTP code. GitHub does not force two-step: a GitHub
+     login is only as strong as the account's GitHub 2FA setting, and the token does not say whether 2FA was used.
+     Open: a Google client and a GitHub OAuth app on the host (the redirect addresses; the Google consent screen's
+     test user), a sign-in with each account's own login, whether a GitHub login should ask a TOTP code when the
+     account has one (not decided), and whether `POST /auth/api/token` (see 6) should ask a second step too.
 - **Git history** still has the domain and the public IPv6 prefix in older
   commits (removed from the tree). Rewriting `main` is undecided.
 - **Logs.** The dev setup keeps the nginx access and error logs, the squid log and the

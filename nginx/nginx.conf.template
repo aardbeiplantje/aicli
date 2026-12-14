@@ -102,6 +102,27 @@ http {
             proxy_set_header X-Forwarded-Proto $scheme;
             proxy_set_header X-Forwarded-For $remote_addr;
         }
+        # the callback of the sign-in with Google (see auth.pl): the code is exchanged at Google over https,
+        # a call out, so it has the login's limit too
+        location = /auth/google/callback {
+            limit_req zone=login burst=5 nodelay;
+            limit_req_status 429;
+            set $auth http://auth:9000;
+            proxy_pass $auth;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-For $remote_addr;
+        }
+        # the same for the callback of the sign-in with GitHub (its token and addresses are asked over https)
+        location = /auth/github/callback {
+            limit_req zone=login burst=5 nodelay;
+            limit_req_status 429;
+            set $auth http://auth:9000;
+            proxy_pass $auth;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-For $remote_addr;
+        }
         location /auth/ {
             set $auth http://auth:9000;
             proxy_pass $auth;

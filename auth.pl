@@ -6,6 +6,13 @@
 #                                401 when refused, 429 (Retry-After: seconds) while the account or
 #                                the source address waits after failed tries (see "brute force")
 #   POST /auth/logout            the cookie cleared
+#   GET  /auth/google/start      the sign-in with Google: a redirect to Google (503 when not set up)
+#   GET  /auth/google/callback   Google's answer: the cookie and a redirect to / for the account whose
+#                                stored address is the one Google verified (403 when none is, 401 for a
+#                                token that does not check out, 502 when Google does not answer)
+#   GET  /auth/github/start      the sign-in with GitHub: a redirect to GitHub (503 when not set up)
+#   GET  /auth/github/callback   GitHub's answer: as the Google one, for the account whose stored address
+#                                is one of the verified addresses of the GitHub login (403 when none is)
 #   GET  /auth/verify[?role=R]   nginx's check: 200 with X-User and X-Roles (the claims of the
 #                                JWT in the cookie aicli_jwt or a Bearer token), 401 when there
 #                                is no valid JWT, 403 when the user has not the role R
@@ -32,6 +39,11 @@
 #   AI_AUTH_SOURCE_LIMIT failures from one address within AI_AUTH_SOURCE_WINDOW before it waits (default 20)
 #   AI_AUTH_SOURCE_WINDOW the window of that count, seconds (default 900)
 #   AI_AUTH_TOTP         the two-step login secrets (default /var/lib/aicli-auth/totp.json, mode 0600)
+#   AI_AUTH_EMAILS       the addresses of the Google and GitHub sign-ins, per account (default /var/lib/aicli-auth/emails.json, 0600)
+#   AI_AUTH_GOOGLE_CLIENT_ID, AI_AUTH_GOOGLE_SECRET  the OAuth client of Google sign-in (unset: it is off)
+#   AI_AUTH_GOOGLE_REDIRECT   the callback's address as registered at Google (https://DOMAIN/auth/google/callback)
+#   AI_AUTH_GITHUB_CLIENT_ID, AI_AUTH_GITHUB_SECRET  the OAuth app of GitHub sign-in (unset: it is off)
+#   AI_AUTH_GITHUB_REDIRECT   the callback's address as registered at GitHub (https://DOMAIN/auth/github/callback)
 #
 # Brute force: an account and a source address are throttled (see "brute force" below); a second
 # step (TOTP, RFC 6238) is kept per account, made with `user totp NAME`.
@@ -44,6 +56,8 @@
 #                                      code is right (a QR code on a terminal with qrencode)
 #        auth.pl user totp off NAME    the two-step login is off again
 #        auth.pl user unlock NAME      forget the failed tries of an account (an admin's way out of a wait)
+#        auth.pl user email NAME ADDRESS  the account signs in with Google or GitHub too, as this address
+#        auth.pl user email off NAME   the sign-in of the account with Google and GitHub is off again
 #   (in the container: docker compose exec -it auth perl /usr/local/lib/aicli/auth.pl user add NAME aicli-user)
 
 use strict; use warnings;
@@ -53,6 +67,7 @@ use JSON::XS ();
 use MIME::Base64 ();
 use Digest::SHA ();
 use Crypt::OpenSSL::RSA ();
+use Crypt::OpenSSL::Bignum ();
 use Authen::PAM ();
 use Fcntl ();
 
@@ -330,6 +345,7 @@ sub user_command {
         save_accounts();
         revoke_user($name, time());
         totp_remove($name);
+        email_remove($name);
         print "auth: $name deleted\n";
     } elsif ($cmd eq 'unlock') {
         # the failed tries of an account are forgotten (an admin's way out of a wait; not a password)
@@ -339,6 +355,18 @@ sub user_command {
         my $was = delete $t->{accounts}{$name};
         save_throttle($t, time());
         print $was ? "auth: $name may try again\n" : "auth: $name had no failed tries\n";
+    } elsif ($cmd eq 'email') {
+        my ($op, @rest) = @args;
+        if (($op // '') eq 'off') {
+            my ($name) = @rest;
+            die "auth: user email off NAME\n" unless defined $name;
+            email_remove($name) or die "auth: $name has no sign-in address\n";
+            print "auth: $name has no sign-in address now\n";
+        } else {
+            die "auth: user email NAME ADDRESS | user email off NAME\n" unless defined $op and defined $rest[0];
+            my $clean = email_set($op, $rest[0]);
+            print "auth: $op signs in with Google or GitHub as $clean\n";
+        }
     } elsif ($cmd eq 'totp') {
         my ($op, $name) = @args;
         if (($op // '') eq 'off') {
@@ -356,7 +384,7 @@ sub user_command {
         }
         endpwent();
     } else {
-        die "auth: user add NAME [ROLE...] | passwd NAME | del NAME | list\n        role add|remove NAME ROLE\n        totp NAME (the two-step login: its code is shown and asked) | totp off NAME\n        unlock NAME (forget an account's failed tries)\n";
+        die "auth: user add NAME [ROLE...] | passwd NAME | del NAME | list\n        role add|remove NAME ROLE\n        totp NAME (the two-step login: its code is shown and asked) | totp off NAME\n        unlock NAME (forget an account's failed tries)\n        email NAME ADDRESS | email off NAME (the address of the Google and GitHub sign-ins)\n";
     }
     return 0;
 }
@@ -1020,6 +1048,357 @@ sub _cookie {
 }
 
 
+# --- Sign-in with Google and GitHub -------------------------------------------------------------
+# Two more ways in, next to the password: an account has the address it signs in with (`user email
+# NAME ADDRESS`), and a login from Google or GitHub is for that account when the address it verified
+# is that one (case does not matter). The provider's own two-step verification is the second step of
+# that login, so no TOTP code is asked for it; a password login still asks one. Google is OpenID
+# Connect: /auth/google/start redirects to Google with a state and a nonce; /auth/google/callback takes
+# the code back, exchanges it at Google's token endpoint over https, and checks the ID token: Google's
+# signature (its published keys), the issuer, the client ID, the nonce, the expiry and the verified
+# address. GitHub is OAuth 2.0 (no ID token): its callback exchanges the code for an access token, and
+# the verified addresses of the user come from GitHub's API with that token. The https calls run curl
+# as a child; its input (with the client secret and any token) is on its standard input, not on its
+# command line.
+our $GOOGLE_AUTH      = 'https://accounts.google.com/o/oauth2/v2/auth';
+our $GOOGLE_TOKEN     = 'https://oauth2.googleapis.com/token';
+our $GOOGLE_KEYS      = 'https://www.googleapis.com/oauth2/v3/certs';
+our $GITHUB_AUTH      = 'https://github.com/login/oauth/authorize';
+our $GITHUB_TOKEN     = 'https://github.com/login/oauth/access_token';
+our $GITHUB_EMAILS    = 'https://api.github.com/user/emails';
+our $OAUTH_STATE_TTL  = 600;
+our %OAUTH_STATE;    # sha256 hex of a state => { provider, nonce, exp }
+our $EMAILS_DEFAULT   = '/var/lib/aicli-auth/emails.json';
+our $HTTPS;           # tests: sub ($method, $url, $form, $headers) => ($status, $body); unset, curl runs
+
+sub emails_file      { return $ENV{AI_AUTH_EMAILS} // $EMAILS_DEFAULT }
+sub google_client_id { return $ENV{AI_AUTH_GOOGLE_CLIENT_ID} // '' }
+sub google_secret    { return $ENV{AI_AUTH_GOOGLE_SECRET} // '' }
+sub google_redirect  { return $ENV{AI_AUTH_GOOGLE_REDIRECT} // '' }
+sub github_client_id { return $ENV{AI_AUTH_GITHUB_CLIENT_ID} // '' }
+sub github_secret    { return $ENV{AI_AUTH_GITHUB_SECRET} // '' }
+sub github_redirect  { return $ENV{AI_AUTH_GITHUB_REDIRECT} // '' }
+sub github_configured {
+    return length(github_client_id()) && length(github_secret()) && length(github_redirect()) ? 1 : 0;
+}
+sub google_configured {
+    return length(google_client_id()) && length(google_secret()) && length(google_redirect()) ? 1 : 0;
+}
+
+# the stored addresses: { account => address }. A file that is there and cannot be parsed is an error
+# (the sign-in is refused): taking it for empty would link no account to any address.
+sub load_emails {
+    my $file = emails_file();
+    return {} unless -e $file;
+    my $data = _slurp($file);
+    die "auth: cannot read $file\n" unless defined $data;
+    my $r = eval { $JSON->decode($data) };
+    die "auth: $file is not the addresses' state\n" unless ref $r eq 'HASH';
+    return $r;
+}
+
+sub save_emails {
+    my ($e) = @_;
+    _write_state(emails_file(), $JSON->encode($e));
+    return;
+}
+
+# an address in lower case, or undef: one @, the local part and the domain plain, a dot and a top
+# domain of letters, 254 characters at most
+sub email_clean {
+    my ($addr) = @_;
+    return undef unless defined $addr and !ref $addr;
+    my $clean = lc $addr;
+    return undef if length($clean) > 254;
+    return undef unless $clean =~ m/\A[a-z0-9._%+-]+\@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\z/;
+    return $clean;
+}
+
+sub email_set {
+    my ($name, $addr) = @_;
+    die "auth: user email NAME ADDRESS\n" unless valid_user($name) and defined $addr;
+    die "auth: no account $name\n" unless getpwnam($name);
+    my $clean = email_clean($addr) or die "auth: $addr is not an e-mail address\n";
+    my $e = load_emails();
+    for my $other (sort keys %$e) {
+        die "auth: $clean is the address of $other already\n" if $other ne $name and $e->{$other} eq $clean;
+    }
+    $e->{$name} = $clean;
+    save_emails($e);
+    return $clean;
+}
+
+sub email_remove {
+    my ($name) = @_;
+    my $e = load_emails();
+    return 0 unless exists $e->{$name};
+    delete $e->{$name};
+    save_emails($e);
+    return 1;
+}
+
+# the account whose stored address is the given one, or undef
+sub account_of_address {
+    my ($addr) = @_;
+    my $want = email_clean($addr) // return undef;
+    my $e = load_emails();
+    for my $name (sort keys %$e) {
+        return $name if $e->{$name} eq $want and getpwnam($name);
+    }
+    return undef;
+}
+
+sub uri_escape {
+    my ($s) = @_;
+    $s =~ s/([^A-Za-z0-9_.~-])/sprintf('%%%02X', ord $1)/ge;
+    return $s;
+}
+
+# a value of curl's configuration: in double quotes, \ and " escaped, no line break
+sub _curl_quote {
+    my ($v) = @_;
+    die "auth: a line break in a value\n" if $v =~ m/[\r\n]/;
+    (my $q = $v) =~ s/(["\\])/\\$1/g;
+    return qq{"$q"};
+}
+
+# the configuration curl reads from its standard input: the URL, the method, the headers and the form.
+# The form holds the client secret and a header a token, so they are not on a command line (where a
+# process list shows them).
+sub curl_config {
+    my ($method, $url, $form, $headers) = @_;
+    my @lines = ('url = '._curl_quote($url), 'silent', 'show-error', 'proto = "=https"', 'max-time = 15',
+                 'max-filesize = 262144', 'write-out = "%{http_code}"', 'user-agent = "aicli-auth"');
+    push @lines, 'request = "POST"' if $method eq 'POST';
+    push @lines, 'header = '._curl_quote($_) for @{ $headers // [] };
+    for my $k (sort keys %{ $form // {} }) {
+        push @lines, 'data-urlencode = '._curl_quote("$k=$form->{$k}");
+    }
+    return join("\n", @lines)."\n";
+}
+
+# one request over https: ($status, $body). $headers is an array ref of "Name: value" lines. Status 0
+# when curl did not answer (its message is logged).
+sub https_request {
+    my ($method, $url, $form, $headers) = @_;
+    return $HTTPS->($method, $url, $form, $headers) if $HTTPS;
+    require IPC::Open3;
+    require Symbol;
+    local $SIG{PIPE} = 'IGNORE'; # a curl that ends early must not end the service
+    my $err = Symbol::gensym();
+    my $pid = IPC::Open3::open3(my $in, my $out, $err, 'curl', '-K', '-');
+    print {$in} curl_config($method, $url, $form, $headers);
+    close $in;
+    my $raw = do { local $/; <$out> };
+    my $msg = do { local $/; <$err> };
+    waitpid($pid, 0);
+    if ($? != 0 or !defined $raw) {
+        print STDERR "auth: https $method failed (exit ".($? >> 8).")".(length($msg // '') ? ": $msg" : '')."\n";
+        return (0, '');
+    }
+    my ($code) = $raw =~ m/(\d{3})\z/;
+    return (0, '') unless defined $code;
+    return ($code + 0, substr($raw, 0, length($raw) - 3));
+}
+
+sub _int_from_b64url {
+    my ($s) = @_;
+    return undef unless defined $s and length $s;
+    my $bytes = MIME::Base64::decode_base64url($s);
+    return undef unless length $bytes;
+    return Crypt::OpenSSL::Bignum->new_from_hex(unpack('H*', $bytes));
+}
+
+# the RSA key Google publishes under the token's kid, or undef (the keys are fetched for each sign-in)
+sub google_key {
+    my ($kid) = @_;
+    return undef unless defined $kid and length $kid;
+    my ($status, $body) = https_request('GET', $GOOGLE_KEYS, undef);
+    return undef unless $status == 200;
+    my $jwks = eval { $JSON->decode($body) };
+    return undef unless ref $jwks eq 'HASH' and ref $jwks->{keys} eq 'ARRAY';
+    for my $k (@{ $jwks->{keys} }) {
+        next unless ref $k eq 'HASH' and ($k->{kid} // '') eq $kid and ($k->{kty} // '') eq 'RSA';
+        my $n = _int_from_b64url($k->{n}) // next;
+        my $e = _int_from_b64url($k->{e}) // next;
+        return eval { Crypt::OpenSSL::RSA->new_key_from_parameters($n, $e) };
+    }
+    return undef;
+}
+
+# the claims of a Google ID token that checks out, or undef and the reason
+sub google_verify {
+    my ($token, $nonce, $now) = @_;
+    my ($h, $p, $s, @rest) = split /\./, $token // '', -1;
+    return (undef, 'not a compact JWS') if @rest or !defined $s or !length $s;
+    my $head = eval { $JSON->decode(MIME::Base64::decode_base64url($h)) };
+    return (undef, 'bad header') unless ref $head eq 'HASH';
+    return (undef, 'algorithm not RS256') unless ($head->{alg} // '') eq 'RS256';
+    my $key = google_key($head->{kid}) or return (undef, 'no key of Google for the token');
+    $key->use_sha256_hash();
+    $key->use_pkcs1_padding() if $key->can('use_pkcs1_padding');
+    my $ok = eval { $key->verify("$h.$p", MIME::Base64::decode_base64url($s)) };
+    return (undef, 'bad signature') unless $ok;
+    my $c = eval { $JSON->decode(MIME::Base64::decode_base64url($p)) };
+    return (undef, 'bad payload') unless ref $c eq 'HASH';
+    return (undef, 'wrong issuer') unless grep { ($c->{iss} // '') eq $_ } qw(accounts.google.com https://accounts.google.com);
+    return (undef, 'wrong client') unless defined $c->{aud} and !ref $c->{aud} and $c->{aud} eq google_client_id();
+    return (undef, 'expired') unless defined $c->{exp} and $c->{exp} > $now;
+    return (undef, 'issued in the future') if ($c->{iat} // 0) > $now + 60;
+    return (undef, 'wrong nonce') unless defined $c->{nonce} and $c->{nonce} eq $nonce;
+    my $ver = $c->{email_verified};
+    return (undef, 'address not verified') unless defined $ver and ($ver eq '1' or $ver eq 'true');
+    return (undef, 'no address') unless defined $c->{email} and length $c->{email};
+    return ($c, undef);
+}
+
+# a sign-in's state (and nonce): made for a provider, kept for ten minutes, used once by its callback
+sub oauth_state_new {
+    my ($provider, $now) = @_;
+    for my $k (keys %OAUTH_STATE) {
+        delete $OAUTH_STATE{$k} if $OAUTH_STATE{$k}{exp} <= $now;
+    }
+    my $state = random_b64(24);
+    my $nonce = random_b64(24);
+    $OAUTH_STATE{_ticket_key($state)} = { provider => $provider, nonce => $nonce, exp => $now + $OAUTH_STATE_TTL };
+    return ($state, $nonce);
+}
+
+# the entry of a state made for this provider, taken out of the kept ones (undef when it is not one,
+# or it has run out). A state of another provider is left where it is.
+sub oauth_state_take {
+    my ($provider, $state, $now) = @_;
+    my $key   = _ticket_key($state);
+    my $entry = $OAUTH_STATE{$key};
+    return undef unless $entry and $entry->{provider} eq $provider;
+    delete $OAUTH_STATE{$key};
+    return $entry->{exp} > $now ? $entry : undef;
+}
+
+# the cookie and the redirect to the page for an account that a provider signed in
+sub oauth_login {
+    my ($rsa, $user, $now, $provider) = @_;
+    my @roles = roles_of($user);
+    eval { ensure_account_id($user); 1 } or print STDERR "auth: no account ID for $user: $@";
+    my $token = jwt_create($rsa, $user, \@roles, token_lifetime(), $now, $now, new_sid());
+    print STDERR "auth: login $user with $provider, roles @roles\n";
+    return _response(302, '', headers => [['Location', '/'], ['Set-Cookie', _cookie($token, session_max())]]);
+}
+
+# /auth/google/start: the state and the nonce are kept for ten minutes, the redirect to Google
+sub google_start {
+    my ($now) = @_;
+    return _response(503, "Google sign-in is not set up here") unless google_configured();
+    my ($state, $nonce) = oauth_state_new('google', $now);
+    my %q = (
+        client_id => google_client_id(), redirect_uri => google_redirect(), response_type => 'code',
+        scope => 'openid email', state => $state, nonce => $nonce, prompt => 'select_account',
+    );
+    my $url = $GOOGLE_AUTH.'?'.join('&', map { "$_=".uri_escape($q{$_}) } sort keys %q);
+    return _response(302, '', headers => [['Location', $url]]);
+}
+
+# /auth/google/callback: the code of Google's answer, exchanged and checked; then the cookie of the
+# account, and a redirect to the page
+sub google_callback {
+    my ($rsa, $req, $now) = @_;
+    return _response(503, "Google sign-in is not set up here") unless google_configured();
+    my $q = $req->{query} // {};
+    return _response(403, "Google did not sign you in") if defined $q->{error};
+    my ($code, $state) = ($q->{code}, $q->{state});
+    return _response(400, "Google's answer has no code or state")
+        unless defined $code and length $code and defined $state and length $state;
+    my $entry = oauth_state_take('google', $state, $now);
+    return _response(400, "this sign-in has expired or was used already: start again")
+        unless $entry;
+    my ($status, $body) = https_request('POST', $GOOGLE_TOKEN, {
+        code => $code, client_id => google_client_id(), client_secret => google_secret(),
+        redirect_uri => google_redirect(), grant_type => 'authorization_code',
+    });
+    my $answer = $status == 200 ? eval { $JSON->decode($body) } : undef;
+    unless (ref $answer eq 'HASH' and defined $answer->{id_token}) {
+        print STDERR "auth: Google gave no token (status $status)\n";
+        return _response(502, "Google did not answer the sign-in");
+    }
+    my ($claims, $why) = google_verify($answer->{id_token}, $entry->{nonce}, $now);
+    unless ($claims) {
+        print STDERR "auth: Google sign-in refused: $why\n";
+        return _response(401, 'unauthorized');
+    }
+    my $user = account_of_address($claims->{email});
+    unless (defined $user) {
+        print STDERR "auth: Google sign-in refused: no account has the verified address\n";
+        return _response(403, "no login is linked to this Google account");
+    }
+    return oauth_login($rsa, $user, $now, 'Google');
+}
+
+# /auth/github/start: the state is kept for ten minutes, the redirect to GitHub. Only the e-mail
+# addresses are asked for (user:email); the sign-up on GitHub is not offered from the sign-in.
+sub github_start {
+    my ($now) = @_;
+    return _response(503, "GitHub sign-in is not set up here") unless github_configured();
+    my ($state) = oauth_state_new('github', $now);
+    my %q = (
+        client_id => github_client_id(), redirect_uri => github_redirect(), scope => 'user:email',
+        state => $state, allow_signup => 'false',
+    );
+    my $url = $GITHUB_AUTH.'?'.join('&', map { "$_=".uri_escape($q{$_}) } sort keys %q);
+    return _response(302, '', headers => [['Location', $url]]);
+}
+
+# /auth/github/callback: the code of GitHub's answer is exchanged for an access token, the verified
+# e-mail addresses of the user are read with it, and the first one an account has is that account's
+# login. The token is used for that one request and not kept.
+sub github_callback {
+    my ($rsa, $req, $now) = @_;
+    return _response(503, "GitHub sign-in is not set up here") unless github_configured();
+    my $q = $req->{query} // {};
+    return _response(403, "GitHub did not sign you in") if defined $q->{error};
+    my ($code, $state) = ($q->{code}, $q->{state});
+    return _response(400, "GitHub's answer has no code or state")
+        unless defined $code and length $code and defined $state and length $state;
+    my $entry = oauth_state_take('github', $state, $now);
+    return _response(400, "this sign-in has expired or was used already: start again")
+        unless $entry;
+    my ($status, $body) = https_request('POST', $GITHUB_TOKEN, {
+        code => $code, client_id => github_client_id(), client_secret => github_secret(),
+        redirect_uri => github_redirect(),
+    }, ['Accept: application/json']);
+    my $answer = $status == 200 ? eval { $JSON->decode($body) } : undef;
+    unless (ref $answer eq 'HASH') {
+        print STDERR "auth: GitHub gave no answer (status $status)\n";
+        return _response(502, "GitHub did not answer the sign-in");
+    }
+    my $token = $answer->{access_token};
+    unless (defined $token and length $token) {
+        # GitHub answers a code it does not take (used, or wrong) with 200 and an error: a refusal
+        print STDERR "auth: GitHub gave no token (".($answer->{error} // "status $status").")\n";
+        return defined $answer->{error}
+            ? _response(401, 'unauthorized')
+            : _response(502, "GitHub did not answer the sign-in");
+    }
+    my ($es, $ebody) = https_request('GET', $GITHUB_EMAILS, undef, [
+        "Authorization: Bearer $token", 'Accept: application/vnd.github+json', 'X-GitHub-Api-Version: 2022-11-28',
+    ]);
+    my $list = $es == 200 ? eval { $JSON->decode($ebody) } : undef;
+    unless (ref $list eq 'ARRAY') {
+        print STDERR "auth: GitHub gave no addresses (status $es)\n";
+        return _response(502, "GitHub did not answer the sign-in");
+    }
+    my $user;
+    for my $e (@$list) {
+        next unless ref $e eq 'HASH' and $e->{verified} and defined $e->{email} and !ref $e->{email};
+        $user = account_of_address($e->{email});
+        last if defined $user;
+    }
+    unless (defined $user) {
+        print STDERR "auth: GitHub sign-in refused: no account has a verified address of the GitHub login\n";
+        return _response(403, "no login is linked to this GitHub account");
+    }
+    return oauth_login($rsa, $user, $now, 'GitHub');
+}
+
 # the answer to a request: [status, [headers], body]. $rsa is the key of the tokens; $now the time.
 sub handle {
     my ($rsa, $req, $now) = @_;
@@ -1124,6 +1503,18 @@ sub handle {
         return _response(200, '', headers => [['Content-Type', 'application/json']],
             body => $JSON->encode({ token => $token, aud => $aud, expires_in => api_lifetime() })."\n");
     }
+    if ($path eq '/auth/google/start' and $m eq 'GET') {
+        return google_start($now);
+    }
+    if ($path eq '/auth/google/callback' and $m eq 'GET') {
+        return google_callback($rsa, $req, $now);
+    }
+    if ($path eq '/auth/github/start' and $m eq 'GET') {
+        return github_start($now);
+    }
+    if ($path eq '/auth/github/callback' and $m eq 'GET') {
+        return github_callback($rsa, $req, $now);
+    }
     if ($path eq '/auth/logout' and $m eq 'POST') {
         my ($claims) = jwt_verify($rsa, token_of($req), $now);
         revoke_session($claims, $now) if $claims;
@@ -1198,8 +1589,9 @@ sub handle {
 sub _send {
     my ($fh, $resp, $method) = @_;
     my ($status, $headers, $body) = @$resp;
-    my %reason = (200 => 'OK', 400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden',
-                  404 => 'Not Found', 429 => 'Too Many Requests', 500 => 'Internal Server Error');
+    my %reason = (200 => 'OK', 302 => 'Found', 400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden',
+                  404 => 'Not Found', 429 => 'Too Many Requests', 500 => 'Internal Server Error',
+                  502 => 'Bad Gateway', 503 => 'Service Unavailable');
     my $out = "HTTP/1.1 $status ".($reason{$status} // 'Status')."\r\n";
     $out .= "$_->[0]: $_->[1]\r\n" for @$headers;
     $out .= "Content-Length: ".length($body)."\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
