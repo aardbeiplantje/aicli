@@ -33,12 +33,12 @@ variable "REGISTRY" {
 }
 
 variable "AICLI_REPO" {
-  default = "https://github.com/CowboyTim/aicli"
+  default = "https://github.com/aardbeiplantje/aicli"
 }
 
 # the commit of ai.pl (a full commit id of the repository above; see Dockerfile)
 variable "AICLI_REF" {
-  default = "6bf2b7745e8f47d3bf7d40ff47292dcecf7f9f97"
+  default = "cbf56029648f81f1a06c9e3d4f657f9a540f191d"
 }
 
 variable "DEBIAN_IMAGE" {

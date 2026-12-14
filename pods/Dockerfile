@@ -21,8 +21,8 @@ ARG FETCH_IMAGE=debian:trixie-slim
 # same ai.pl in every build until AICLI_REF is changed). Its layout is the one of the main image:
 # the modules at /, the templates and the web page under /ai. Copied into the images as /.
 FROM ${FETCH_IMAGE} AS fetch
-ARG AICLI_REPO=https://github.com/CowboyTim/aicli
-ARG AICLI_REF=6bf2b7745e8f47d3bf7d40ff47292dcecf7f9f97
+ARG AICLI_REPO=https://github.com/aardbeiplantje/aicli
+ARG AICLI_REF=cbf56029648f81f1a06c9e3d4f657f9a540f191d
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
