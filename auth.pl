@@ -13,6 +13,8 @@
 #   GET  /auth/github/start      the sign-in with GitHub: a redirect to GitHub (503 when not set up)
 #   GET  /auth/github/callback   GitHub's answer: as the Google one, for the account whose stored address
 #                                is one of the verified addresses of the GitHub login (403 when none is)
+#   GET  /auth/providers         JSON: which sign-ins are set up here ({"github":false,"google":true}); the
+#                                login page shows a button only for those
 #   GET  /auth/verify[?role=R]   nginx's check: 200 with X-User and X-Roles (the claims of the
 #                                JWT in the cookie aicli_jwt or a Bearer token), 401 when there
 #                                is no valid JWT, 403 when the user has not the role R
@@ -1502,6 +1504,12 @@ sub handle {
         print STDERR "auth: api token for $c->{sub}, service $aud, valid ".api_lifetime()." s\n";
         return _response(200, '', headers => [['Content-Type', 'application/json']],
             body => $JSON->encode({ token => $token, aud => $aud, expires_in => api_lifetime() })."\n");
+    }
+    if ($path eq '/auth/providers' and $m eq 'GET') {
+        # the login page's buttons: which sign-ins are set up here (no secret, no address)
+        my %set = (google => google_configured(), github => github_configured());
+        return _response(200, '', headers => [['Content-Type', 'application/json']],
+            body => $JSON->encode({ map { $_ => ($set{$_} ? JSON::XS::true() : JSON::XS::false()) } sort keys %set })."\n");
     }
     if ($path eq '/auth/google/start' and $m eq 'GET') {
         return google_start($now);
