@@ -2,7 +2,9 @@
 # The auth service: the logins of the web interface, and the check of their JWT for nginx
 # (auth_request). It runs in a container of its own, with the local accounts of that
 # container (PAM, service aicli-auth). Its endpoints:
-#   POST /auth/login             user=...&password=... -> 200 and the cookie aicli_jwt, or 401
+#   POST /auth/login             user=...&password=...[&code=NNNNNN] -> 200 and the cookie aicli_jwt,
+#                                401 when refused, 429 (Retry-After: seconds) while the account or
+#                                the source address waits after failed tries (see "brute force")
 #   POST /auth/logout            the cookie cleared
 #   GET  /auth/verify[?role=R]   nginx's check: 200 with X-User and X-Roles (the claims of the
 #                                JWT in the cookie aicli_jwt or a Bearer token), 401 when there
@@ -22,11 +24,26 @@
 #   AI_AUTH_SESSION_MAX  seconds from a login to the end of its session (default 2592000: a month)
 #   AI_AUTH_REVOKED      the revocation list (default /var/lib/aicli-auth/revoked.json)
 #   AI_AUTH_PAM_SERVICE  the PAM service (default aicli-auth, /etc/pam.d/aicli-auth)
+#   AI_AUTH_THROTTLE     the failed-login state (default /var/lib/aicli-auth/throttle.json)
+#   AI_AUTH_FAIL_LIMIT   failures of an account before it waits (default 5)
+#   AI_AUTH_LOCK_BASE    seconds of the first wait, doubled for each further failure (default 60)
+#   AI_AUTH_LOCK_MAX     the longest wait, seconds (default 1800)
+#   AI_AUTH_FAIL_RESET   seconds without a failure that start an account's count again (default 86400)
+#   AI_AUTH_SOURCE_LIMIT failures from one address within AI_AUTH_SOURCE_WINDOW before it waits (default 20)
+#   AI_AUTH_SOURCE_WINDOW the window of that count, seconds (default 900)
+#   AI_AUTH_TOTP         the two-step login secrets (default /var/lib/aicli-auth/totp.json, mode 0600)
+#
+# Brute force: an account and a source address are throttled (see "brute force" below); a second
+# step (TOTP, RFC 6238) is kept per account, made with `user totp NAME`.
 #
 # Usage: auth.pl            serve (the accounts of the state are made again first)
 #        auth.pl --check   check that the key and PAM are usable, then exit
 #        auth.pl user add NAME [ROLE...] | passwd NAME | del NAME | list
 #        auth.pl user role add|remove NAME ROLE
+#        auth.pl user totp NAME        the two-step login: its secret is shown, and kept when the app's
+#                                      code is right (a QR code on a terminal with qrencode)
+#        auth.pl user totp off NAME    the two-step login is off again
+#        auth.pl user unlock NAME      forget the failed tries of an account (an admin's way out of a wait)
 #   (in the container: docker compose exec -it auth perl /usr/local/lib/aicli/auth.pl user add NAME aicli-user)
 
 use strict; use warnings;
@@ -312,7 +329,25 @@ sub user_command {
         $RUN->('userdel', $name) or die "auth: userdel failed\n";
         save_accounts();
         revoke_user($name, time());
+        totp_remove($name);
         print "auth: $name deleted\n";
+    } elsif ($cmd eq 'unlock') {
+        # the failed tries of an account are forgotten (an admin's way out of a wait; not a password)
+        my ($name) = @args;
+        die "auth: user unlock NAME\n" unless valid_user($name);
+        my $t = load_throttle();
+        my $was = delete $t->{accounts}{$name};
+        save_throttle($t, time());
+        print $was ? "auth: $name may try again\n" : "auth: $name had no failed tries\n";
+    } elsif ($cmd eq 'totp') {
+        my ($op, $name) = @args;
+        if (($op // '') eq 'off') {
+            die "auth: user totp off NAME\n" unless defined $name;
+            totp_remove($name) or die "auth: $name has no two-step login\n";
+            print "auth: two-step login is off for $name\n";
+        } else {
+            totp_enroll_command($op);
+        }
     } elsif ($cmd eq 'list') {
         setpwent();
         while (my ($name) = getpwent()) {
@@ -321,7 +356,7 @@ sub user_command {
         }
         endpwent();
     } else {
-        die "auth: user add NAME [ROLE...] | passwd NAME | del NAME | list\n        role add|remove NAME ROLE\n";
+        die "auth: user add NAME [ROLE...] | passwd NAME | del NAME | list\n        role add|remove NAME ROLE\n        totp NAME (the two-step login: its code is shown and asked) | totp off NAME\n        unlock NAME (forget an account's failed tries)\n";
     }
     return 0;
 }
@@ -523,25 +558,331 @@ sub is_revoked {
     return 0;
 }
 
-# --- the login from another device (a QR code) ---------------------------------------------------
+# --- brute force: the throttle of the logins ----------------------------------------------------
+# A login that fails is counted twice: for its account (the user name, also a name that is no
+# account, so guesses sprayed over many names count) and for its source address (X-Forwarded-For,
+# which nginx sets to its $remote_addr). An account that has failed AI_AUTH_FAIL_LIMIT times since
+# its last success waits: AI_AUTH_LOCK_BASE seconds after that failure, doubled for each further
+# failure, at most AI_AUTH_LOCK_MAX. AI_AUTH_FAIL_RESET seconds without a failure start its count
+# again. A source that has failed AI_AUTH_SOURCE_LIMIT times within AI_AUTH_SOURCE_WINDOW seconds
+# waits until that window is over. A try that has to wait is refused with 429 and Retry-After,
+# before PAM or the second step is asked, and it is not a failure: a waiting account does not wait
+# longer for it. The state is a JSON file in the volume (AI_AUTH_THROTTLE), so a restart keeps it.
+
+our $THROTTLE_DEFAULT = '/var/lib/aicli-auth/throttle.json';
+
+sub throttle_file { return $ENV{AI_AUTH_THROTTLE} // $THROTTLE_DEFAULT }
+sub fail_limit    { return $ENV{AI_AUTH_FAIL_LIMIT} // 5 }
+sub lock_base     { return $ENV{AI_AUTH_LOCK_BASE} // 60 }
+sub lock_max      { return $ENV{AI_AUTH_LOCK_MAX} // 1800 }
+sub fail_reset    { return $ENV{AI_AUTH_FAIL_RESET} // 86400 }
+sub source_limit  { return $ENV{AI_AUTH_SOURCE_LIMIT} // 20 }
+sub source_window { return $ENV{AI_AUTH_SOURCE_WINDOW} // 900 }
+
+# the state, written as a whole (a temp name in the same directory, then a rename)
+sub _write_state {
+    my ($file, $data) = @_;
+    my ($dir) = $file =~ m{\A(.*)/[^/]*\z};
+    if (defined $dir and length $dir and !-d $dir) {
+        require File::Path;
+        File::Path::make_path($dir, { mode => 0700 });
+    }
+    _replace($file, $data, 0600);
+    return;
+}
+
+# the state of the throttle. A file that is there and cannot be read or parsed is an error (the login
+# is refused): taking it for empty would drop every wait.
+sub load_throttle {
+    my $file = throttle_file();
+    return { accounts => {}, sources => {} } unless -e $file;
+    my $data = _slurp($file);
+    die "auth: cannot read $file\n" unless defined $data;
+    my $t = eval { $JSON->decode($data) };
+    die "auth: $file is not the throttle's state\n" unless ref $t eq 'HASH';
+    $t->{accounts} = {} unless ref $t->{accounts} eq 'HASH';
+    $t->{sources}  = {} unless ref $t->{sources} eq 'HASH';
+    return $t;
+}
+
+# the entries that no longer count are dropped, then the state is written
+sub save_throttle {
+    my ($t, $now) = @_;
+    for my $u (keys %{ $t->{accounts} }) {
+        delete $t->{accounts}{$u} if $now - ($t->{accounts}{$u}{last} // 0) >= fail_reset();
+    }
+    for my $s (keys %{ $t->{sources} }) {
+        delete $t->{sources}{$s} if $now - ($t->{sources}{$s}{since} // 0) >= source_window();
+    }
+    _write_state(throttle_file(), $JSON->encode($t));
+    return;
+}
+
+# the seconds an account must still wait before its next try (0: it may try now)
+sub account_wait {
+    my ($t, $user, $now) = @_;
+    my $e = $t->{accounts}{$user} or return 0;
+    my $fails = $e->{fails} // 0;
+    my $last = $e->{last} // 0;
+    return 0 if $fails < fail_limit() or $now - $last >= fail_reset();
+    my $steps = $fails - fail_limit();
+    $steps = 30 if $steps > 30; # no overflow: the lock is capped below anyway
+    my $lock = lock_base() * 2 ** $steps;
+    $lock = lock_max() if $lock > lock_max();
+    my $wait = $last + $lock - $now;
+    return $wait > 0 ? $wait : 0;
+}
+
+# the seconds a source must still wait (0: it may try now)
+sub source_wait {
+    my ($t, $src, $now) = @_;
+    my $e = $t->{sources}{$src} or return 0;
+    my $since = $e->{since} // 0;
+    return 0 if $now - $since >= source_window() or ($e->{fails} // 0) < source_limit();
+    my $wait = $since + source_window() - $now;
+    return $wait > 0 ? $wait : 0;
+}
+
+# the seconds to wait before this try: the longer of the account's and the source's wait
+sub throttle_wait {
+    my ($t, $user, $src, $now) = @_;
+    my $a = defined $user ? account_wait($t, $user, $now) : 0;
+    my $s = source_wait($t, $src, $now);
+    return $a > $s ? $a : $s;
+}
+
+# a failed login: counted for the account (when it has a name that can be one) and the source
+sub record_failure {
+    my ($t, $user, $src, $now) = @_;
+    if (defined $user) {
+        my $e = $t->{accounts}{$user} //= { fails => 0, last => $now };
+        $e->{fails} = 0 if $now - ($e->{last} // 0) >= fail_reset();
+        $e->{fails}++;
+        $e->{last} = $now;
+    }
+    my $s = $t->{sources}{$src} //= { fails => 0, since => $now };
+    if ($now - ($s->{since} // 0) >= source_window()) {
+        $s->{fails} = 0;
+        $s->{since} = $now;
+    }
+    $s->{fails}++;
+    return;
+}
+
+# the address a login comes from: nginx's $remote_addr in X-Forwarded-For (it replaces any value
+# the client sent), else 'unknown' (one bucket for those)
+sub source_of {
+    my ($req) = @_;
+    my $x = $req->{headers}{'x-forwarded-for'} // '';
+    $x =~ s/\A\s+|\s+\z//g;
+    return length($x) ? substr($x, 0, 64) : 'unknown';
+}
+
+# --- two-step login: TOTP (RFC 6238: the codes of Google Authenticator and the like) ---------------
+# An account can have a secret (base32, 160 bits, made by `auth.pl user totp NAME`). Its login then
+# needs the password and the code of the app: 6 digits from HMAC-SHA1 of the time in 30 s steps.
+# A code is for the step it was made in, or the one before or after (clocks may differ), and each
+# step is accepted once: the last one used is kept. Secrets are in AI_AUTH_TOTP, a JSON file in the
+# volume with mode 0600, as the RSA key is. Digest::SHA is core Perl: no module is added.
+
+our $TOTP_DEFAULT = '/var/lib/aicli-auth/totp.json';
+our $TOTP_STEP    = 30;
+our $TOTP_DIGITS  = 6;
+our $TOTP_WINDOW  = 1;   # the steps either side of the current one
+our $B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+sub totp_file { return $ENV{AI_AUTH_TOTP} // $TOTP_DEFAULT }
+
+sub base32_encode {
+    my ($bytes) = @_;
+    my ($bits, $n, $out) = (0, 0, '');
+    for my $c (split //, $bytes) {
+        $bits = (($bits << 8) | ord($c)) & 0xffff;
+        $n += 8;
+        while ($n >= 5) {
+            $n -= 5;
+            $out .= substr($B32, ($bits >> $n) & 31, 1);
+        }
+    }
+    $out .= substr($B32, ($bits << (5 - $n)) & 31, 1) if $n > 0;
+    return $out;
+}
+
+# the bytes of a base32 text (RFC 4648; case, spaces and '=' are not looked at), or undef
+sub base32_decode {
+    my ($text) = @_;
+    return undef unless defined $text;
+    (my $s = uc $text) =~ s/[\s=]//g;
+    return undef unless length $s and $s =~ m/\A[A-Z2-7]+\z/;
+    my ($bits, $n, $out) = (0, 0, '');
+    for my $c (split //, $s) {
+        $bits = (($bits << 5) | index($B32, $c)) & 0xffff;
+        $n += 5;
+        if ($n >= 8) {
+            $n -= 8;
+            $out .= chr(($bits >> $n) & 0xff);
+        }
+    }
+    return $out;
+}
+
+# the code of a counter (RFC 4226): HMAC-SHA1, the dynamic truncation, DIGITS decimal digits
+sub hotp {
+    my ($key, $counter, $digits) = @_;
+    my $h = Digest::SHA::hmac_sha1(pack('NN', int($counter / 4294967296), $counter % 4294967296), $key);
+    my $off = ord(substr($h, -1)) & 0x0f;
+    my $bin = unpack('N', substr($h, $off, 4)) & 0x7fffffff;
+    return sprintf('%0*d', $digits, $bin % 10 ** $digits);
+}
+
+# equal strings, in the time of their length (a code is compared without an early exit)
+sub _same {
+    my ($x, $y) = @_;
+    return 0 unless length($x) == length($y);
+    my $d = 0;
+    $d |= ord(substr($x, $_, 1)) ^ ord(substr($y, $_, 1)) for 0 .. length($x) - 1;
+    return $d == 0 ? 1 : 0;
+}
+
+# the secrets of the two-step logins. No file: nobody has one. A file that is there and cannot be read
+# or parsed is an error: taking it for empty would let every password log in without its second step.
+sub load_totp {
+    my $file = totp_file();
+    return {} unless -e $file;
+    my $data = _slurp($file);
+    die "auth: cannot read $file\n" unless defined $data;
+    my $r = eval { $JSON->decode($data) };
+    die "auth: $file is not the two-step logins' state\n" unless ref $r eq 'HASH';
+    return $r;
+}
+
+sub totp_enrolled {
+    my ($user) = @_;
+    return 0 unless defined $user;
+    return ref(load_totp()->{$user}) eq 'HASH' ? 1 : 0;
+}
+
+# the step a code is for, among the steps around $now and after $last (the last step used), or undef
+sub totp_step_of {
+    my ($key, $code, $now, $last) = @_;
+    return undef unless defined $code and length($code) == $TOTP_DIGITS and $code =~ m/\A[0-9]+\z/;
+    my $current = int($now / $TOTP_STEP);
+    for my $step ($current - $TOTP_WINDOW .. $current + $TOTP_WINDOW) {
+        next if $step <= ($last // 0);
+        return $step if _same(hotp($key, $step, $TOTP_DIGITS), $code);
+    }
+    return undef;
+}
+
+# the second step of a login: the code is right for the account, and this step is now used
+sub totp_check {
+    my ($user, $code, $now) = @_;
+    my $all = load_totp();
+    my $e = $all->{$user};
+    return 0 unless ref $e eq 'HASH';
+    my $key = base32_decode($e->{secret}) // return 0;
+    my $step = totp_step_of($key, $code, $now // time(), $e->{last}) // return 0;
+    $e->{last} = $step;
+    _write_state(totp_file(), $JSON->encode($all));
+    return 1;
+}
+
+# a login's two checks: the password (PAM), then the second step when the account has one. A code
+# given for an account with no second step is not looked at.
+sub login_ok {
+    my ($user, $password, $code, $now) = @_;
+    return 0 unless pam_ok($user, $password);
+    return 1 unless totp_enrolled($user);
+    return totp_check($user, $code, $now) ? 1 : 0;
+}
+
+sub totp_store {
+    my ($user, $secret, $last) = @_;
+    my $all = load_totp();
+    $all->{$user} = { secret => base32_encode($secret), last => $last };
+    _write_state(totp_file(), $JSON->encode($all));
+    return;
+}
+
+sub totp_remove {
+    my ($user) = @_;
+    my $all = load_totp();
+    return 0 unless delete $all->{$user};
+    _write_state(totp_file(), $JSON->encode($all));
+    return 1;
+}
+
+# the QR code of a text, for the terminal (qrencode; undef without it)
+sub qr_terminal {
+    my ($text) = @_;
+    open(my $fh, '-|', 'qrencode', '-t', 'ANSIUTF8', $text) or return undef;
+    local $/;
+    my $out = <$fh>;
+    close $fh;
+    return ($? == 0 and defined $out and length $out) ? $out : undef;
+}
+
+# the secret of a new account's two-step login (a test replaces it, to know the codes)
+our $NEW_TOTP_SECRET = sub { return random_bytes(20) };
+# the line typed at the terminal (a test replaces it)
+our $READ_LINE = sub {
+    my ($prompt) = @_;
+    print STDERR $prompt;
+    my $line = <STDIN>;
+    return undef unless defined $line;
+    $line =~ s/\s+\z//;
+    return $line;
+};
+
+# `user totp NAME`: a secret is made and shown (a QR code and the secret, for the app); it is kept
+# when the code the app shows now is right, so a secret that was not typed in is never kept.
+# Returns the base32 secret.
+sub totp_enroll_command {
+    my ($name) = @_;
+    die "auth: no account ".($name // '')."\n" unless $name and getpwnam($name);
+    die "auth: $name has a two-step login already: user totp off $name first\n" if totp_enrolled($name);
+    my $secret = $NEW_TOTP_SECRET->();
+    my $b32 = base32_encode($secret);
+    my $uri = "otpauth://totp/aicli:$name?secret=$b32&issuer=aicli";
+    print "two-step login for $name: add this in the authenticator app (scan the code, or type the secret)\n";
+    if (defined(my $qr = qr_terminal($uri))) { print $qr }
+    print "secret: $b32\n";
+    print "link:   $uri\n";
+    my $code = $READ_LINE->("the code the app shows now (6 digits): ");
+    my $step = totp_step_of($secret, $code // '', time(), undef)
+        or die "auth: that is not the app's code: two-step login is not turned on for $name\n";
+    totp_store($name, $secret, $step);
+    print "auth: two-step login is on for $name\n";
+    return $b32;
+}
+
+# --- the login from another device (a QR code)---------------------------------------------------
 # A logged-in user asks for a ticket: a random 256-bit value, valid for QR_TTL seconds, once, at
 # most QR_MAX open per user. It is shown as a QR code of the URL .../login.html#qr=TICKET (the
 # fragment is not sent to a server, nor logged). The phone opens the page, which asks the
 # service about the ticket (peek: the user, nothing used) and, when the user confirms, redeems it
 # (the ticket is used, the phone gets its own session). Only a hash of a ticket is kept, in memory:
 # a restart of the service ends the open tickets.
+# The second step is needed here as well: a stolen session can make a ticket, not the code of the
+# account's app. Only an account with a second step gets a ticket (qr/new), and the redeem asks the
+# code (see the route): a stolen session is then not a way to a login on another device.
 
 our $QR_TTL = 120;
 our $QR_MAX = 3;
 our %QR; # sha256 hex of a ticket => { sub, exp }
 
-sub random_b64 {
+sub random_bytes {
     my ($n) = @_;
     open(my $fh, '<:raw', '/dev/urandom') or die "auth: no /dev/urandom: $!\n";
     my $got = read($fh, my $bytes, $n);
     close $fh;
     die "auth: no random bytes\n" unless defined $got and $got == $n;
-    return MIME::Base64::encode_base64url($bytes);
+    return $bytes;
+}
+
+sub random_b64 {
+    my ($n) = @_;
+    return MIME::Base64::encode_base64url(random_bytes($n));
 }
 
 sub _ticket_key { return Digest::SHA::sha256_hex($_[0] // '') }
@@ -598,6 +939,15 @@ sub _ticket_body {
     my $d = eval { $JSON->decode($req->{body} // '') };
     return undef unless ref $d eq 'HASH' and defined $d->{ticket} and !ref $d->{ticket};
     return $d->{ticket};
+}
+
+# the ticket and the code of a redeem's JSON body: (ticket, code); the ticket is undef when it is not there
+sub _redeem_body {
+    my ($req) = @_;
+    my $d = eval { $JSON->decode($req->{body} // '') };
+    return (undef, undef) unless ref $d eq 'HASH' and defined $d->{ticket} and !ref $d->{ticket};
+    my $code = $d->{code};
+    return ($d->{ticket}, (defined $code and !ref $code) ? $code : undef);
 }
 
 # --- HTTP ---------------------------------------------------------------------------------------
@@ -679,8 +1029,17 @@ sub handle {
 
     if ($path eq '/auth/login' and $m eq 'POST') {
         my $f = parse_form($req->{body});
-        my ($user, $password) = ($f->{user} // '', $f->{password} // '');
-        if (valid_user($user) and pam_ok($user, $password)) {
+        my ($user, $password, $code) = ($f->{user} // '', $f->{password} // '', $f->{code} // '');
+        my $key = valid_user($user) ? $user : undef; # the account the throttle counts (a name, never a path)
+        my $src = source_of($req);
+        my $t = load_throttle();
+        if (my $wait = throttle_wait($t, $key, $src, $now)) {
+            print STDERR "auth: login refused for ".($key // '(not a user name)')." from $src: too many tries, wait $wait s\n";
+            return _response(429, "too many failed logins: wait $wait s\n", headers => [['Retry-After', $wait]]);
+        }
+        if (defined $key and login_ok($key, $password, $code, $now)) {
+            delete $t->{accounts}{$key};
+            save_throttle($t, $now);
             my @roles = roles_of($user);
             eval { ensure_account_id($user); 1 } or print STDERR "auth: no account ID for $user: $@";
             my $token = jwt_create($rsa, $user, \@roles, token_lifetime(), $now, $now, new_sid());
@@ -689,12 +1048,17 @@ sub handle {
                 ['Content-Type', 'application/json'], ['Set-Cookie', _cookie($token, session_max())],
             ], body => $JSON->encode({ user => $user, roles => \@roles })."\n");
         }
-        print STDERR "auth: login refused for ".(valid_user($user) ? $user : '(not a user name)')."\n";
+        record_failure($t, $key, $src, $now);
+        save_throttle($t, $now);
+        print STDERR "auth: login refused for ".($key // '(not a user name)')." from $src\n";
         return _response(401, 'unauthorized');
     }
     if ($path eq '/auth/qr/new' and $m eq 'POST') {
         my $c = current_claims($rsa, $req, $now)
             or return _response(401, 'unauthorized');
+        # a login from another device needs the second step: without one there is no ticket to make
+        return _response(403, "another device needs the two-step login, which is not on for this account\n")
+            unless totp_enrolled($c->{sub});
         my $host = $req->{headers}{host} // '';
         return _response(400, 'no host') unless $host =~ m/\A[A-Za-z0-9.:\[\]-]{1,255}\z/;
         my $proto = ($req->{headers}{'x-forwarded-proto'} // '') eq 'http' ? 'http' : 'https';
@@ -714,9 +1078,30 @@ sub handle {
             body => $JSON->encode({ user => $user })."\n");
     }
     if ($path eq '/auth/qr/redeem' and $m eq 'POST') {
-        my $t = _ticket_body($req) or return _response(400, 'a ticket is wanted');
-        my $user = qr_redeem($t, $now);
+        # a login from another device: the ticket and the code of the account's app. The ticket is used
+        # once, and a wrong code uses it up (a new one needs a live session); a wait keeps it. The tries
+        # count in the throttle, as a password's do, and a login clears the account's.
+        my ($t, $code) = _redeem_body($req);
+        return _response(400, 'a ticket is wanted') unless defined $t;
+        my $user = qr_peek($t, $now);
         return _response(401, 'unauthorized') unless defined $user and getpwnam($user);
+        return _response(403, "another device needs the two-step login, which is not on for this account\n")
+            unless totp_enrolled($user);
+        my $src = source_of($req);
+        my $th = load_throttle();
+        if (my $wait = throttle_wait($th, $user, $src, $now)) {
+            print STDERR "auth: login of $user from another device, from $src: too many tries, wait $wait s\n";
+            return _response(429, "too many failed logins: wait $wait s\n", headers => [['Retry-After', $wait]]);
+        }
+        qr_redeem($t, $now); # used: not valid again, whatever the code is
+        if (!totp_check($user, $code, $now)) {
+            record_failure($th, $user, $src, $now);
+            save_throttle($th, $now);
+            print STDERR "auth: login of $user from another device, from $src refused: the code\n";
+            return _response(401, 'unauthorized');
+        }
+        delete $th->{accounts}{$user};
+        save_throttle($th, $now);
         my @roles = roles_of($user);
         eval { ensure_account_id($user); 1 } or print STDERR "auth: no account ID for $user: $@";
         my $token = jwt_create($rsa, $user, \@roles, token_lifetime(), $now, $now, new_sid());
@@ -814,7 +1199,7 @@ sub _send {
     my ($fh, $resp, $method) = @_;
     my ($status, $headers, $body) = @$resp;
     my %reason = (200 => 'OK', 400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden',
-                  404 => 'Not Found', 500 => 'Internal Server Error');
+                  404 => 'Not Found', 429 => 'Too Many Requests', 500 => 'Internal Server Error');
     my $out = "HTTP/1.1 $status ".($reason{$status} // 'Status')."\r\n";
     $out .= "$_->[0]: $_->[1]\r\n" for @$headers;
     $out .= "Content-Length: ".length($body)."\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";

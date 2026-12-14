@@ -27,7 +27,9 @@
 <body>
 <div id="qrask" hidden>
   <p>Log in this device as <b id="qruser"></b>?</p>
+  <label>Code from the authenticator app <input id="qrcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required></label>
   <div class="row"><button id="qryes" type="button">log in</button> <button id="qrno" type="button">cancel</button></div>
+  <div id="qrerr" role="alert"></div>
 </div>
 <form id="f" method="post" action="/auth/login">
   <label>User <input name="user" autocomplete="off" required autofocus></label>
@@ -37,6 +39,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
   </div>
+  <label>Code <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="only with two-step login"></label>
   <button>Log in</button>
   <div id="err" role="alert"></div>
 </form>
@@ -53,11 +56,17 @@
 // but here). The ticket is asked about (peek: nothing used) and used only when the user confirms.
 var qrTicket = null;
 var qrMatch = location.hash.match(/^#qr=([A-Za-z0-9_-]{20,})$/);
+// the text of a wait (a 429): Retry-After is in seconds, from auth.pl; nginx's own 429 has none
+function waitText(r) {
+  var wait = parseInt(r.headers.get("Retry-After"), 10);
+  if (isNaN(wait)) { return "too many tries: wait a while, then try again"; }
+  return "too many tries: wait " + (wait >= 120 ? Math.ceil(wait / 60) + " minutes" : wait + " seconds") + ", then try again";
+}
 if (qrMatch) {
   qrTicket = qrMatch[1];
   history.replaceState(null, "", "/login.html");
   document.getElementById("f").hidden = true;
-  var askErr = document.getElementById("err");
+  var qrErr = document.getElementById("qrerr");
   fetch("/auth/qr/peek", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ticket: qrTicket }) }).then(function (r) {
       if (!r.ok) { throw new Error("no"); }
@@ -65,16 +74,24 @@ if (qrMatch) {
     }).then(function (d) {
       document.getElementById("qruser").textContent = d.user;
       document.getElementById("qrask").hidden = false;
+      document.getElementById("qrcode").focus();
     }).catch(function () {
-      askErr.textContent = "this code is not valid any more (it lasts two minutes, once): make a new one";
+      qrErr.textContent = "this code is not valid any more (it lasts two minutes, once): make a new one";
     });
 }
+// the login: the ticket and the code of the account's app. A wrong code uses the ticket up.
 document.getElementById("qryes").addEventListener("click", function () {
-  var errEl = document.getElementById("err");
+  var qrErr = document.getElementById("qrerr");
+  var code = document.getElementById("qrcode").value;
+  if (!/^[0-9]{6}$/.test(code)) { qrErr.textContent = "type the six digits the app shows"; return; }
   fetch("/auth/qr/redeem", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ticket: qrTicket }) }).then(function (r) {
-      if (r.ok) { location.href = "/"; } else { errEl.textContent = "this code is not valid any more"; }
-    }).catch(function () { errEl.textContent = "the login does not answer"; });
+    body: JSON.stringify({ ticket: qrTicket, code: code }) }).then(function (r) {
+      if (r.ok) { location.href = "/"; return; }
+      if (r.status === 429) { qrErr.textContent = waitText(r); return; }
+      if (r.status === 403) { qrErr.textContent = "another device needs the two-step login, which is not on for this account"; return; }
+      if (r.status === 401) { qrErr.textContent = "the code is wrong, or this QR code is used up: make a new one on the other device"; return; }
+      qrErr.textContent = "the login does not answer";
+    }).catch(function () { qrErr.textContent = "the login does not answer"; });
 });
 document.getElementById("qrno").addEventListener("click", function () {
   qrTicket = null;
@@ -100,10 +117,18 @@ document.getElementById("qrno").addEventListener("click", function () {
 document.getElementById("f").addEventListener("submit", function (ev) {
   ev.preventDefault();
   var d = new URLSearchParams(new FormData(ev.target));
+  var errEl = document.getElementById("err");
   fetch("/auth/login", { method: "POST", body: d, credentials: "same-origin" }).then(function (r) {
-    if (r.ok) { location.href = "/"; }
-    else { document.getElementById("err").textContent = "wrong user or password"; }
-  }).catch(function () { document.getElementById("err").textContent = "the login does not answer"; });
+    if (r.ok) { location.href = "/"; return; }
+    if (r.status === 429) { errEl.textContent = waitText(r); return; } // the account or the address waits
+    if (r.status === 401) {
+      // the code is typed again: the password stays
+      errEl.textContent = "wrong user, password or code";
+      document.getElementById("code").value = "";
+      return;
+    }
+    errEl.textContent = "the login does not answer";
+  }).catch(function () { errEl.textContent = "the login does not answer"; });
 });
 </script>
 </body>

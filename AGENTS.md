@@ -266,6 +266,24 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   when neither is set. A recording with no live stream goes to the whole-recording route (`ai::asr_file_url()`), so a live server that
   is down does not take the mic away from `/voice`, and a file route that is down does not take it away from the live streams. The
   choices of models are listed from the whole-recording route (`_asr_list_url`), as before.
+- December 2026, brute force and the second step of the login (`auth.pl`, `t/191`, `t/192`, 2026-12-14): the logins had
+  no limit but nginx's 5 a minute per address, so a guess at one account from many addresses was not limited. The throttle
+  is in `auth.pl`, not PAM: it counts per account and per source address, keeps its state in the volume, and the PAM
+  files are one-line stacks with no place for either. PAM's `pam_faillock` (in this system's `libpam-modules`) counts only
+  the account, in `/run` (lost at a container's restart, not in the volume), and cannot see the source. The TOTP is
+  Perl too, for the same state and the same count; `pam_google_authenticator` (Debian and Ubuntu package it; no apt
+  index here to check the version) would keep a secret per account through `secret=/path/%u`, but its prompt needs
+  the code answered in `pam_ok`'s conversation (which answers an echoing prompt with the user name), its failures are
+  not the throttle's, and the accounts have no home directory (`useradd -M`). Checked here: the RFC vectors (4226,
+  6238), `t/191` and `t/192` in the suite, the live service with the page in headless Firefox (`login.html` through a
+  node proxy to `auth.pl`, its PAM refusing: three wrong passwords, the wait's text, the code field cleared on a 401, a
+  try after the wait), and a restart of `auth.pl` keeping an account's wait. Not checked: a real login with a password and
+  a code (the sandbox's PAM refuses every password, the host's `aicli-auth` service is the first run), the page's text for
+  a wait of minutes, nginx's `limit_req_status 429` (no nginx here). The QR login needs the second step (decided
+  by the user, 2026-12-14: a stolen logged-in session must not be enough to log in on another device): `t/194` checks
+  it against the live service, and the phone's page in headless Firefox (a logged-in browser asks the ticket, a phone
+  with no cookie opens it: no code, a wrong code, the right code into the session, the used ticket, and nobody's
+  request refused with 403). Not checked: the QR flow on a real phone with the host's accounts.
 - December 2026, typed tools of the remote agents (`remote_tools.pm`, `--tools FILE` of `ai.pl --agent`, the
   broker's `call` and `remote_tools` operations, the chat's `remote_list` and `remote_call`, `t/183` to `t/186`):
   a tool is a program of the agent's `--programs` with fixed `args` and typed parameters (a string with a
@@ -499,7 +517,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   screen and scrolls itself (a phone's page does not scroll as far as the menu's end: the box was cut off there);
   `tools/ui-check/qr-phone.js` checks the box on a phone-sized view. The phone
   `POST /auth/qr/peek` (the user, nothing used), then `POST /auth/qr/redeem` after the user's
-  confirmation: a new session of its own.
+  confirmation and the code from the user's app (see the two-step login below): a new session of its own.
   nginx serves the login page (`ai/ui/login.html`, public, with `ai/ui/theme.css`, mounted read-only
   at `/etc/nginx/ui`) and sends every other page through `auth_request` (`/_gate`): the agent gets
   `X-Aicli-Gate` (AI_GATE_SECRET, made by deploy.sh, shared with nginx) and `X-Aicli-User`. The
@@ -520,6 +538,24 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   X-Aicli-User and X-Aicli-Account to flm, and strips the token and the cookie. `/auth/verify`
   refuses an API token for the page (no aud) and a login for an API (aud mismatch); no renewal for
   an API token. The page's agents panel has the "new API token" button.
+  Brute force (`t/191`): a failed login is counted for its account and for its source address (nginx's
+  X-Forwarded-For, its $remote_addr). An account waits after AI_AUTH_FAIL_LIMIT (5) failures, the wait doubling
+  from AI_AUTH_LOCK_BASE (60 s) to AI_AUTH_LOCK_MAX (1800 s); AI_AUTH_FAIL_RESET (a day) without a failure starts it
+  again, and a success clears it. A source waits after AI_AUTH_SOURCE_LIMIT (20) failures in AI_AUTH_SOURCE_WINDOW
+  (900 s). A try that waits is 429 with Retry-After, before PAM or the second step is asked, and is no failure. The
+  state is AI_AUTH_THROTTLE (a JSON file in the volume, 0600): a restart keeps the waits. `auth.pl user unlock NAME`
+  forgets an account's failures. nginx keeps its own per-address limit (5 a minute) in front, and answers 429
+  (`limit_req_status`). The page shows the wait. A state file (throttle or secrets) that is there and cannot be read
+  or parsed is an error, and the login is refused: an empty state would drop the waits, or the second step.
+  Two-step login (`t/192`, TOTP, RFC 6238 on `Digest::SHA`: no module added): `auth.pl user totp NAME` shows a QR
+  code and the secret, and keeps the secret (AI_AUTH_TOTP, a JSON file in the volume, 0600) only after the app's
+  right code (so a secret that was never typed in is never kept); `user totp off NAME` takes it away, `user del`
+  too. The login takes the password first, then `code` (the page's field, optional): a code is 6 digits of the
+  30 s step, the step before and after are accepted, and a step is used once. A code counts as a failure for the
+  throttle. The QR login from another device needs the second step too (`t/194`): `qr/new` is 403 for an account
+  with no TOTP (no ticket is made), and `qr/redeem` takes the code with the ticket (the phone's box asks it). A wrong
+  code uses the ticket up; a throttle wait is 429 and keeps the ticket; the wrong codes count in the throttle.
+  The server's clock must be right (NTP on the host). Lost device: `user totp off NAME`, then `user totp NAME`.
 - **t/** – tests, **PLAN.md** – open work and ideas.
 
 ## How a turn works
@@ -924,6 +960,9 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/89_context_thinking.t` | the reasoning setting (the order: the session's, the account's, `AI_THINKING`; levels: `reasoning_effort`, OpenRouter's `reasoning`; `set_thinking()` and its event; the `thinking` tool), what the request says, the first request through compactions, `/context` |
 | `t/97_live.t` | a real model, only when `AI_LIVE_SERVER` is set (`AI_LIVE_MODEL`, optional `AI_LIVE_SEARXNG`): one answer, a native tool call, the thinking setting, search. Skipped otherwise |
 | `t/100_ui.t` | the web interface: routes, the token, origin check, body limits, the input queue, the event stream on socket pairs; the listen addresses (IPv4, IPv6, `::`), stop and start on the same port, TLS with a generated certificate (a https request, the Secure cookie), the state of the speech recognizer; then `ai.pl --ui` as a child, a message in and the streamed answer out, Ctrl-C |
+| `t/193_login_page.t` | the login page's code field (in the form, the one-time-code form), its 429 text with Retry-After, the 401 text and the cleared code; nginx's two login locations are limited by the login zone and answer the throttle with 429 (`limit_req_status`) |
+| `t/192_totp.t` | the two-step login of auth.pl (TOTP, RFC 6238): the RFC 4226 and RFC 6238 vectors, base32 (RFC 4648), the steps accepted (the one before and after, each once, two away refused), the secrets file (0600, no password in it), the enrollment on the terminal (`user totp`: a wrong code turns nothing on, the right one does and is not accepted again at once, a second enrollment refused, `totp off`, `user del` takes it away), the login (password first, then the code; a wrong or missing code 401; a code counted by the throttle: 429 after five; an account with no second step ignores the code); PAM is a stub |
+| `t/191_auth_throttle.t` | the brute-force throttle of auth.pl: an account waits after AI_AUTH_FAIL_LIMIT failures, the wait doubling and capped (AI_AUTH_LOCK_BASE, AI_AUTH_LOCK_MAX), a success and a quiet day clear it, a refused try is 429 with Retry-After and no failure and no PAM call; a source address waits after AI_AUTH_SOURCE_LIMIT failures in its window (another address not held back); a name that is no account counts for its source only; the state is a 0600 file with no password; old entries dropped; `user unlock`; the status line of a 429. PAM is a stub |
 | `t/122_auth_password.t` | the password rules of auth.pl (length, printable, not the name, AI_AUTH_MINLEN), the SHA-512 crypt hash (rounds, salt, it checks), set_password asked twice (no echo on a terminal, refused when they differ or break the rules), the hash given to chpasswd -e on standard input and not the password |
 | `t/124_remote_agents.t` | a remote agent end to end: a broker process (its listener and its Unix socket) and an `ai.pl --agent` process; a job with the agent's tags runs in the agent's project directory and its output and exit code come back; the agent's own program list refuses a program (126); a job with no tags, a bad tag, a timeout over the limit, another account's project, and an operation the broker does not have are refused |
 | `t/128_agent_routes.t` | the web interface's agent routes with a stand-in broker: a token for the login's user (no login: refused, nothing asked), the list, a revocation (a name needed), a refusal of the broker (502 with its reason) |
@@ -994,7 +1033,8 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/130_project_admin.t` | the page's projects: created in the login's account and switched to (names checked, a taken name, a login with no account), renamed with their sessions (same account; a busy session refuses), deleted with its sessions and files only on force, the page moves off a project it is on first, nothing of another account touched; the local operator's account/project |
 | `t/125_agent_pin.t` | the agent's arguments: a pin of the form sha256//BASE64 (others refused), the token (a short one, none refused) |
 | `t/123_remote_hub.t` | the hub without sockets: the config of the agents (names, tags, token hashes), the bearer tokens that get in (403, a token of no agent, no token, not a bearer token), a held poll and a job for its tags, the answer (from the right agent only, once), busy polls (409), bad answers (400, 404), no agent for the tags, no agent connected, held polls ending (204), a job no agent takes, an agent that does not answer, an output over the cap |
-| `t/117_qr_login.t` | `auth.pl`'s login from another device: a ticket for a live session only, lasts `QR_TTL`, used once, kept as a hash, at most `QR_MAX` open per user; peek uses nothing; redeem gives the phone its own session; the QR code is an SVG |
+| `t/117_qr_login.t` | `auth.pl`'s login from another device: a ticket for a live session only, lasts `QR_TTL`, used once, kept as a hash, at most `QR_MAX` open per user; peek uses nothing; redeem gives the phone its own session with the account's TOTP code (the test's account has one); the QR code is an SVG |
+| `t/194_qr_totp.t` | the QR login's second step: `qr/new` is 403 for an account with no TOTP (no ticket kept), 200 for one with it; redeem without a code or with a wrong one is 401 and uses the ticket up; the right code gives the phone its session; a code step is used once; an account that lost its TOTP is refused (403) and keeps the ticket; five wrong codes make the throttle's 429 with Retry-After and keep the ticket, which works after the wait. Skipped unless the accounts `daemon` and `nobody` exist |
 | `t/116_session_delete.t` | the web interface deletes a session: its directory goes; deleting the active one makes a new session (the page follows); the others are left alone |
 | `t/115_meta.t` | the meta file of a session (the thinking and usage of an answer, never sent to the model): a line matches its message by index and by a hash of the answer; a line whose message is gone (a rewind, a compaction) is not used |
 | `t/114_auth_session.t` | `auth.pl`'s sessions: a token is renewed in its second half (a new cookie, the roles read again); a session ends a month after its login; logout revokes every token of it; deleting a user or changing its password revokes the user's sessions |

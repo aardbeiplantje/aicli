@@ -23,6 +23,8 @@ my $JSON = JSON::XS->new->canonical->allow_nonref;
 my $dir = File::Temp::tempdir("aicli_auth_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 my $key_file = "$dir/jwt-rsa.pem";
 local $ENV{AI_AUTH_KEY} = $key_file;
+local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json"; # the login's failed tries (the volume's file in use)
+local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";
 
 # the key: made once, kept, mode 0600
 my $rsa = load_key($key_file);

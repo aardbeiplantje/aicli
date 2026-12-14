@@ -85,6 +85,7 @@ http {
         }
         location = /auth/login {
             limit_req zone=login burst=5 nodelay;
+            limit_req_status 429; # the page says "too many tries" (auth.pl answers 429 with Retry-After too)
             set $auth http://auth:9000;
             proxy_pass $auth;
             proxy_set_header Host $host;
@@ -94,6 +95,7 @@ http {
         # the login from another device: the phone asks about a ticket and redeems it (see auth.pl)
         location ~ ^/auth/qr/(peek|redeem)$ {
             limit_req zone=login burst=5 nodelay;
+            limit_req_status 429;
             set $auth http://auth:9000;
             proxy_pass $auth;
             proxy_set_header Host $host;

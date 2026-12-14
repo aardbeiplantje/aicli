@@ -64,11 +64,24 @@ The rules and decisions the code follows are in AGENTS.md too.
   login through the page, `user add` and `user passwd` with the terminal prompts,
   the `chpasswd -e` step inside the auth container, and the agent images' first
   pull from `AICLI_REGISTRY_HOST` with its login.
-- **Brute-force protection for logins.** `auth/aicli-auth.pam` has only
-  `pam_unix`. A `pam_faillock` sketch needs a test in the auth container before
-  it is committed. The `metrics_api` PAM file (a copy kept out of the repo) was
-  compared: its `pam_selinux`, `pam_permit` fall-through and listfile rules do
-  not fit.
+- **Brute force and the second step (built, AGENTS.md "Status" and "auth.pl").** Open:
+  1. The per-address limit is weak against IPv6 (one client has a whole /64); the per-account
+     limit is the one that holds there. A lock-out of a real user is the trade-off: the admin's
+     `auth.pl user unlock NAME` is the way out, the wait is at most 30 minutes otherwise.
+  2. The source address is nginx's X-Forwarded-For. The auth service is on `aicli-net` and not
+     published, so a container on that network could send its own: nothing but nginx should reach it.
+  3. A real login with a password and a code on the host (the sandbox's PAM refuses every password),
+     and the wait's text for minutes on the page: not seen in a browser.
+  4. Self-service enrollment on the page (a logged-in session shows the code and asks for the first
+     one, like the QR ticket): not built; the admin's `user totp NAME` in the container is the way now.
+  5. Recovery codes: not built. A lost device is `user totp off NAME`, then `user totp NAME`.
+  6. Requiring the second step for every account (a policy): not decided; accounts without one log in
+     with the password as before. The QR login from another device needs the second step (decided by the
+     user, 2026-12-14: a stolen logged-in session must not be enough to log in on another device): an
+     account with no TOTP gets no QR ticket. Open: `POST /auth/api/token` (a week-long API token, made from
+     a live login) needs no second step yet; the same argument applies, so the question is whether it
+     should ask the code too, and whether the page's "new API token" needs it.
+  7. PAM's `pam_google_authenticator` was the other way to a second step. Not used (see AGENTS.md).
 - **Git history** still has the domain and the public IPv6 prefix in older
   commits (removed from the tree). Rewriting `main` is undecided.
 - **Logs.** The dev setup keeps the nginx access and error logs, the squid log and the

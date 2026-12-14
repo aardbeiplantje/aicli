@@ -1,7 +1,8 @@
 #!/usr/bin/perl
 # auth.pl: the login from another device. A ticket is made for a live session only, lasts
 # QR_TTL, is used once, is kept as a hash, and at most QR_MAX are open per user; peek uses
-# nothing; redeem gives the phone its own session. The QR code is an SVG (qrencode).
+# nothing; redeem gives the phone its own session, with the account's second step (its code). The QR
+# code is an SVG (qrencode).
 use strict; use warnings;
 
 use Test::More;
@@ -14,6 +15,11 @@ no strict 'vars'; no warnings 'once'; # the globals of auth.pl (%QR, $QR_TTL, $J
 my $COOKIE = 'aicli_jwt';
 my $dir = File::Temp::tempdir("aicli_qr_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
+local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";       # a login from another device needs the second step
+local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json";
+local $RUN = sub { 0 }; # no usermod on the real 'nobody' (ensure_account_id fails inside its eval)
+my $KEY = '12345678901234567890';
+totp_store($_, $KEY, 0) for qw(nobody someone); # the accounts of this test have their second step
 my $rsa = Crypt::OpenSSL::RSA->generate_key(2048);
 my $now = time();
 
@@ -79,7 +85,9 @@ $body = $JSON->encode({ ticket => $t2 });
 $r = handle($rsa, req_with_cookie(undef, 'POST', '/auth/qr/peek', $body), $now);
 is($r->[0], 200, "peek of a ticket: 200");
 is($JSON->decode($r->[2])->{user}, 'nobody', "with the user, and nothing else");
-$r = handle($rsa, req_with_cookie(undef, 'POST', '/auth/qr/redeem', $body), $now);
+# the redeem takes the code of the account's app (the step of now)
+my $redeem_body = $JSON->encode({ ticket => $t2, code => hotp($KEY, int($now / 30), 6) });
+$r = handle($rsa, req_with_cookie(undef, 'POST', '/auth/qr/redeem', $redeem_body), $now);
 is($r->[0], 200, "redeem: 200");
 my %h = map { $_->[0] => $_->[1] } @{ $r->[1] };
 like($h{'Set-Cookie'} // '', qr/\A\Q$COOKIE\E=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax/, "with the cookie of a new session");
