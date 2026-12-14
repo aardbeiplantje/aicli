@@ -292,4 +292,16 @@ SH
     ok(index($argv, 'gho_9') < 0, 'curl: the token is not on its command line');
 }
 
+# --- the auth image has a CA bundle: curl without one fails every https call ------------------------
+# (libcurl only recommends ca-certificates, and the image installs without recommendations)
+{
+    open my $df, '<', "$FindBin::Bin/../Dockerfile.auth" or die "no Dockerfile.auth: $!";
+    my $dockerfile = do { local $/; <$df> };
+    close $df;
+    # the install's line and its continuation lines (each ends with a backslash)
+    my ($apt) = $dockerfile =~ m/(apt-get install(?:[^\n]*\\\n)*[^\n]*)/;
+    ok(defined $apt && $apt =~ m/\bcurl\b/, 'Dockerfile.auth: curl is installed');
+    ok(defined $apt && $apt =~ m/\bca-certificates\b/, 'Dockerfile.auth: and the CA bundle of ca-certificates with it');
+}
+
 done_testing();
