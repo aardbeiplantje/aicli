@@ -534,18 +534,21 @@ SKIP: {
 {
     local $::ORIG_ENV{AI_ASR_URL};
     delete $::ORIG_ENV{AI_ASR_URL};
+    local $::ORIG_ENV{AI_ASR_FILE_URL};
+    delete $::ORIG_ENV{AI_ASR_FILE_URL};
     my $err = '';
     {
         local *STDERR;
         open(STDERR, '>', \$err) or die;
         ui::check_voice();
     }
-    is($ui::voice, 'none', "voice: no AI_ASR_URL is 'none'");
+    is($ui::voice, 'none', "voice: no recognizer set is 'none'");
     is(ui::_state()->{voice}, 'none', "voice: the state says so");
-    like($err, qr/AI_ASR_URL is not set, the mic is not available/, "voice: said on stderr");
+    like($err, qr/neither AI_ASR_URL nor AI_ASR_FILE_URL is set, the mic is not available/, "voice: said on stderr");
 }
 {
     local $::ORIG_ENV{AI_ASR_URL} = 'http://127.0.0.1:1/v1/audio/transcriptions';
+    local $::ORIG_ENV{AI_ASR_FILE_URL};
     my $err = '';
     $ui::voice = undef;
     {

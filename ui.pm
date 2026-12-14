@@ -25,7 +25,7 @@ use live_speech;
 
 our ($listen, $token, $port, $bind, $html_file, $theme_file, $highlight_file, $gate);
 our $tls_ctx;  # the TLS context, when the interface is https (--tls-cert and --tls-key)
-our $voice;     # the speech recognizer: undef (not checked yet), 'ok', 'none' (AI_ASR_URL unset), 'unreachable'
+our $voice;     # the speech recognizer: undef (not checked yet), 'ok' (one of its endpoints answers), 'none' (neither AI_ASR_URL nor AI_ASR_FILE_URL set), 'unreachable'
 our @asr_models; # the speech models the recognizer lists (the page's choices for the mic), see _load_asr_models
 our %conn;      # fileno => connection
 our @clients;   # connections that read the event stream
@@ -1181,36 +1181,52 @@ sub _state {
     };
 }
 
-# Is the speech recognizer there? A GET to its endpoint: any HTTP answer means
-# it is reachable (the endpoint itself only takes POST). Asynchronous: the
-# answer goes to the page's state and to stderr. Called at start and again
-# after a recognition failed.
+# The speech recognizers the mic can use, each endpoint once: the live streams' (AI_ASR_URL) and the whole-recording
+# route's (ai::asr_file_url: AI_ASR_FILE_URL, else AI_ASR_URL).
+sub _voice_urls {
+    my %seen;
+    return grep {defined and length and !$seen{$_}++} ($::ORIG_ENV{AI_ASR_URL}, ai::asr_file_url());
+}
+
+# Is the speech recognizer there? A GET to each of its endpoints: any HTTP answer means
+# it is reachable (the endpoints themselves only take POST). The mic is there when one of
+# them is: a recording goes to the whole-recording route when the live streams are not
+# there. Asynchronous: the answer goes to the page's state and to stderr. Called at start
+# and again after a recognition failed.
 sub check_voice {
-    my $url = $::ORIG_ENV{AI_ASR_URL};
-    if(!length($url // '')){
+    my @urls = _voice_urls();
+    if(!@urls){
         $voice = 'none';
         @asr_models = ();
         publish(state => _state());
-        print STDERR "aicli speech: AI_ASR_URL is not set, the mic is not available\n";
+        print STDERR "aicli speech: neither AI_ASR_URL nor AI_ASR_FILE_URL is set, the mic is not available\n";
         return;
     }
-    loop::http(
-        method => 'get', url => $url, timeout => 5, connect_timeout => 3,
-        proxy => '', # the recognizer is local: no proxy
-        on_done => sub {
-            my ($req) = @_;
-            if($req->{code} > 0){
-                $voice = 'ok';
-                _load_asr_models();
-            } else {
-                $voice = 'unreachable';
-                @asr_models = ();
-                print STDERR "aicli speech: the recognizer endpoint $url is not reachable: ".($req->{error} // 'no answer')."\n";
-                _voice_retry();
-            }
-            publish(state => _state());
-        },
-    );
+    my ($left, $up) = (scalar @urls, 0);
+    for my $url (@urls){
+        loop::http(
+            method => 'get', url => $url, timeout => 5, connect_timeout => 3,
+            proxy => '', # the recognizer is local: no proxy
+            on_done => sub {
+                my ($req) = @_;
+                if(($req->{code} // 0) > 0){
+                    $up++;
+                } else {
+                    print STDERR "aicli speech: the recognizer endpoint $url is not reachable: ".($req->{error} // 'no answer')."\n";
+                }
+                return if --$left;
+                if($up){
+                    $voice = 'ok';
+                    _load_asr_models();
+                } else {
+                    $voice = 'unreachable';
+                    @asr_models = ();
+                    _voice_retry();
+                }
+                publish(state => _state());
+            },
+        );
+    }
     return;
 }
 
@@ -1639,7 +1655,7 @@ sub _live_start {
     my ($cn) = @_;
     my $l = $cn->{live};
     return _ws_end($cn, {type => 'open', live => \0, code => 503,
-        error => 'the mic is not available: no speech recognizer is set (AI_ASR_URL)'})
+        error => 'no live stream: AI_ASR_URL is not set (a recording goes to the whole-recording route)'})
         unless defined live_speech::base_url();
     # the speech language the account chose on the page (its default: en, or AI_ASR_LANGUAGE), as the recognizer takes it
     my $owner = _locale_of($l->{acct});

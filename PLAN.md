@@ -255,40 +255,28 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
 - **Questions and plans:** the model asks a clarifying question when unsure,
   and can outline a plan before it acts.
 - **Tools:** a side-by-side diff.
-- **Live voice on the page (planned, not built).** The terminal's footer preview
-  (`voice_preview_start`, `heard_agree`) shows the words that two passes agree on,
-  re-sent every few seconds. The page sends the whole recording only when the mic
-  stops, so nobody sees what is heard while speaking. FastFlowLM has no streaming:
-  each pass is a batch request over the audio since the last committed words. Plan:
-  1. Measure first: whisper-v3:turbo on the NPU for 3, 10 and 25 s of speech (the
-     time of each request, verbose JSON). The preview's interval comes from it.
-     Done with tones only, through the public route (2026-12-07): about 0.8 s a
-     request for 3, 10 and 25 s alike, and verbose JSON has the segments. Speech
-     may take longer (more tokens), so it still has to be measured.
-  2. Server: `POST /voice/preview` on the master (no chat, no queue): the page's
-     audio since its committed point, back as the recognizer's segments. One
-     recognizer request at a time for the whole interface (the NPU takes one process):
-     a preview is dropped when a final recording waits. The audio is kept in memory.
-  3. Page: while the mic records, a line above the form shows the committed words
-     (normal) and the rest of the last pass (grey). The agreement is `heard_agree`
-     ported to `index.html`, checked against `ai::heard_agree` with node (as t/160
-     does for the highlighter). On stop the whole recording goes to `/voice` as now,
-     and its text replaces the line in the chat.
-  4. Tests: the fake recognizer gives segments for verbose JSON, so `speech.js` sees
-     the line grow while a tone plays and the final text on stop. A real check: a
-     known sentence, spoken, the line and the final text compared with it.
-  5. Comparing models: after a recording, "try" sends it to each transcription model
-     the recognizer lists and shows the texts side by side. No chat turn, nothing kept.
-  The speech model setting cannot pick a model on flm: its `/v1/models` lists only
-  chat models, and flm answers any requested `model` with the model it serves
-  (checked 2026-12-07: `qwen3:0.6b` got whisper's text back), so the choice stays
-  hidden there. Another recognizer whose list names its transcription models works
-  with the setting. To try another model on flm, flm would have to serve it
-  (`-a` in the flm service, `flm --help`; not tried).
-  Open: the words go to a line above the form (proposed) or into the text box, where
-  they can be edited before sending; the preview interval (from step 1); a model
-  that streams could replace the re-sending (the speech model setting is where to
-  choose it).
+- **Live voice (built; the page's mic and `/live` in the CLI).** The words come as the
+  speech server's live stream commits them: into the message box on the page (`/voice/live`,
+  a WebSocket, `ui.pm`; `live_speech.pm`), and in the footer for `/live FILE.wav`. The page's
+  mic is on when one of its recognizers answers (`check_voice`, 2026-12-14), and a recording
+  with no live stream goes whole to `AI_ASR_FILE_URL` (FastFlowLM, say), as `/voice` does.
+  The design and its checks are in AGENTS.md ("Status", the live mic). Open:
+  1. The CLI has no live input: `/voice` records a whole recording (its footer preview re-sends
+     batches to the file route, `voice_preview_start`), and `/live FILE.wav` only transcribes a file.
+     A live `/voice` would push the recorder's audio to the stream as it comes.
+  2. A real microphone through the page is not checked: `tools/ui-check/live-mic.js` runs in
+     headless Firefox with its fake device and a stand-in audio graph (`AICLI_SIM_AUDIO=1`),
+     because this container's Firefox never starts an AudioContext. The served recognizer's
+     live streams (rocm-inference `--nemotron`) are checked only with the fake (`live-streams.pl`).
+  3. A live server that is down is said in the chat as an error for each recording, before the
+     whole recording goes through `/voice`. It could be said once per session.
+  4. Comparing models: after a recording, "try" would send it to each transcription model the
+     recognizer lists and show the texts side by side. No chat turn, nothing kept. Not started.
+  The speech model setting cannot pick a model on flm: its `/v1/models` lists only chat models,
+  and flm answers any requested `model` with the model it serves (checked 2026-12-07:
+  `qwen3:0.6b` got whisper's text back), so the choice stays hidden there. Another recognizer
+  whose list names its transcription models works with the setting. To try another model on flm,
+  flm would have to serve it (`-a` in the flm service, `flm --help`; not tried).
 - **Anthropic native tool calls.** Anthropic uses the text protocol for now.
 - **Performance:** cache model listings; faster session I/O for long histories.
 

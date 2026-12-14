@@ -1245,7 +1245,7 @@ shared with the container), the OpenAI compatible transcription endpoint (for
 FastFlowLM on the NPU: C<http://localhost:52625/v1/audio/transcriptions>, no
 default), the model name it expects (C<whisper-v3:turbo>, what flm serves; the
 default when B<AI_ASR_MODEL> is not set), and the default length of a recording in
-seconds (5). B<AI_ASR_FILE_URL> is the recognizer of a recording as a whole file, when the live streams are on another server: unset, B<AI_ASR_URL> serves it. On the web page the speech model can be chosen in the settings, from the
+seconds (5). B<AI_ASR_FILE_URL> is the recognizer of a recording as a whole file, when the live streams are on another server: unset, B<AI_ASR_URL> serves it. The web page's mic is there when either one answers. On the web page the speech model can be chosen in the settings, from the
 models the recognizer lists as transcription models (its C</v1/models>); with none
 listed the default is used. B<AI_ASR_LANGUAGE> is the language of the speech, a code
 such as C<en> or C<nl> (the default is C<en>: with the language left to the recognizer

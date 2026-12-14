@@ -138,6 +138,7 @@ my $LOUD = wav_of([map {$_ % 2 ? 8000 : -8000} 1 .. 8000]);
 # --- the recognizer's list: the models that transcribe -------------------------------------------
 {
     local $::ORIG_ENV{AI_ASR_URL} = 'http://flm:52625/v1/audio/transcriptions';
+    local $::ORIG_ENV{AI_ASR_FILE_URL};
     is(ui::_asr_list_url(), 'http://flm:52625/v1/models', 'the list is at the endpoint\'s /v1/models');
     {
         local $::ORIG_ENV{AI_ASR_URL} = 'http://elsewhere:9/recognize';
@@ -187,6 +188,81 @@ my $LOUD = wav_of([map {$_ % 2 ? 8000 : -8000} 1 .. 8000]);
     ($ep) = grep {$_->{url} eq 'http://flm:52625/v1/audio/transcriptions'} @asked;
     TestAI::capture {$ep->{on_done}->({code => 0, error => 'refused'})}; # said on stderr
     is_deeply(\@ui::asr_models, [], 'a recognizer that is not reachable: no choice');
+}
+
+# --- the mic is there when one of the recognizers answers -------------------------------------------
+# the live streams' endpoint (AI_ASR_URL) and the whole-recording route's (AI_ASR_FILE_URL, else AI_ASR_URL): the page's
+# mic is off only when none of them answers (t/100 has the state's words for each case)
+{
+    my $live = 'http://live:52625/v1/audio/transcriptions';
+    my $file = 'http://flm:52625/v1/audio/transcriptions';
+    my @asked;
+    local *loop::http = sub { my %a = @_; push @asked, \%a; return };
+    local *loop::timer = sub { return };
+    # check_voice, then each endpoint answers its GET with the code given (0: not reachable); returns the endpoints asked
+    my $check = sub {
+        my (%code) = @_;
+        @asked = ();
+        $ui::voice = undef;
+        @ui::asr_models = ();
+        my @gets;
+        # the answers come in the capture too: a message of an endpoint that is not reachable is said there
+        my $err = TestAI::capture {
+            ui::check_voice();
+            @gets = grep {$_->{method} eq 'get' && exists $code{$_->{url}}} @asked;
+            $_->{on_done}->({code => $code{$_->{url}}, ($code{$_->{url}} ? () : (error => 'refused'))}) for @gets;
+        };
+        return ([map {$_->{url}} @gets], $err);
+    };
+
+    {
+        local $::ORIG_ENV{AI_ASR_URL} = $live;
+        local $::ORIG_ENV{AI_ASR_FILE_URL} = $file;
+        my ($asked, $err) = $check->($live => 0, $file => 200);
+        is_deeply($asked, [$live, $file], 'both endpoints are asked');
+        is($ui::voice, 'ok', 'the live streams are down, the whole-recording route answers: the mic is there');
+        like($err, qr/endpoint \Q$live\E is not reachable/, 'the endpoint that is down is said on stderr');
+        ok((grep {$_->{url} eq 'http://flm:52625/v1/models'} @asked), 'the choices are listed from the whole-recording route');
+
+        ($asked) = $check->($live => 200, $file => 0);
+        is($ui::voice, 'ok', 'the live streams answer, the whole-recording route does not: the mic is there');
+
+        ($asked) = $check->($live => 0, $file => 0);
+        is($ui::voice, 'unreachable', 'neither answers: the mic is not there');
+        is_deeply(\@ui::asr_models, [], 'and no choice of models');
+
+        ($asked) = $check->($live => 200, $file => 200);
+        is($ui::voice, 'ok', 'both answer: the mic is there');
+    }
+    {
+        local $::ORIG_ENV{AI_ASR_URL} = $live;
+        local $::ORIG_ENV{AI_ASR_FILE_URL};
+        my ($asked) = $check->($live => 200);
+        is_deeply($asked, [$live], 'without AI_ASR_FILE_URL only the live endpoint is asked');
+        is($ui::voice, 'ok', 'and it answering is enough');
+        ok((grep {$_->{url} eq 'http://live:52625/v1/models'} @asked), 'the choices are listed from it, as before');
+    }
+    {
+        local $::ORIG_ENV{AI_ASR_URL};
+        local $::ORIG_ENV{AI_ASR_FILE_URL} = $file;
+        my ($asked) = $check->($file => 200);
+        is_deeply($asked, [$file], 'without AI_ASR_URL only the whole-recording route is asked');
+        is($ui::voice, 'ok', 'and it answering is enough: the mic works through /voice');
+    }
+    {
+        local $::ORIG_ENV{AI_ASR_URL} = $file;
+        local $::ORIG_ENV{AI_ASR_FILE_URL} = $file;
+        my ($asked) = $check->($file => 200);
+        is_deeply($asked, [$file], 'the same endpoint for both is asked once');
+    }
+    {
+        local $::ORIG_ENV{AI_ASR_URL};
+        local $::ORIG_ENV{AI_ASR_FILE_URL};
+        my ($asked, $err) = $check->();
+        is_deeply($asked, [], 'no recognizer set: nothing is asked');
+        is($ui::voice, 'none', 'no recognizer set is none');
+        like($err, qr/neither AI_ASR_URL nor AI_ASR_FILE_URL is set/, 'and said on stderr');
+    }
 }
 
 # --- the page: /settings/speech and the state -----------------------------------------------------

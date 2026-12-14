@@ -866,10 +866,11 @@
     });
   }
 
-  // the mic needs the speech recognizer: without one it is not offered
+  // the mic needs a speech recognizer: without one it is not offered (the live streams' or the whole recording's: one that
+  // answers is enough)
   var voiceNote = {
-    none: "mic not available: no speech recognizer is set (AI_ASR_URL)",
-    unreachable: "mic not available: the speech recognizer is not reachable"
+    none: "mic not available: no speech recognizer is set (AI_ASR_URL or AI_ASR_FILE_URL)",
+    unreachable: "mic not available: no speech recognizer is reachable"
   };
   var voiceWarned = null;
   function setVoice(v) {
@@ -2217,7 +2218,8 @@
       if (!j.live) {
         if (r.reopened) { liveEnd(r, j.error || "the speech server refused the stream"); return; }
         r.live = false;
-        if (j.code !== 501) { add("error", "live speech: " + j.error); }
+        // no live stream (the server has none, 501; AI_ASR_URL is not set, 503): the recording goes whole, with no error
+        if (j.code !== 501 && j.code !== 503) { add("error", "live speech: " + j.error); }
         if (r.stopping) { legacySend(r); } else { micLine(); }
         return;
       }
