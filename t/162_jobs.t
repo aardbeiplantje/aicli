@@ -45,7 +45,7 @@ sub answer {
     return;
 }
 
-sub image { my ($out) = @_; return ai::execute_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', $out]) }
+sub image { my ($out) = @_; return ai::execute_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', $out, '', '', '', 'z-image-turbo']) }
 sub started { my ($res) = @_; my ($id) = ($res // '') =~ m/\Ajob (J\d+) started \(generate_image\)/; return $id }
 sub job_tool { my (@args) = @_; return ai::execute_tool('job', 'JOB_6b1d', \@args) }
 

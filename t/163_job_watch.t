@@ -83,7 +83,7 @@ sub quiet(&) {
     return $ret;
 }
 
-my $picture = [['generate_image', {prompt => 'a red cube', output => 'cube1.png'}]];
+my $picture = [['generate_image', {prompt => 'a red cube', output => 'cube1.png', model => 'z-image-turbo'}]];
 my $ask     = ['job', {id => 'J1', action => ''}];
 my $cancel  = ['job', {id => 'J1', action => 'cancel'}];
 
@@ -140,7 +140,7 @@ my $cancel  = ['job', {id => 'J1', action => 'cancel'}];
 # 4. a turn with another call in it (a second picture, here) goes on with the model
 {
     fresh(calls_reply(@$picture),
-          calls_reply($ask, ['generate_image', {prompt => 'a blue cube', output => 'cube2.png'}]),
+          calls_reply($ask, ['generate_image', {prompt => 'a blue cube', output => 'cube2.png', model => 'z-image-turbo'}]),
           text_reply('two pictures are being made'));
     quiet { ai::chat_completion('draw two cubes') };
     is(scalar(@TestAI::REQUESTS), 3, 'a status check with another call in the same answer: the model is asked again');
@@ -174,7 +174,7 @@ sub fresh_text {
     chdir($ai::WORKSPACE);
 }
 {
-    fresh_text(text_reply(text_call('generate_image', prompt => 'a red cube', output => 'cube1.png')),
+    fresh_text(text_reply(text_call('generate_image', prompt => 'a red cube', output => 'cube1.png', model => 'z-image-turbo')),
                text_reply(text_call('job', id => 'J1', action => '')),
                text_reply('the picture is being made'),
                text_reply('not asked'));
@@ -186,7 +186,7 @@ sub fresh_text {
 # 6b. in the text the model writes the check again in its one answer: that call is not run, and the turn ends (before, the
 #     model was asked for each one: a request each time, and the check ran each time)
 {
-    fresh_text(text_reply(text_call('generate_image', prompt => 'a red cube', output => 'cube1.png')),
+    fresh_text(text_reply(text_call('generate_image', prompt => 'a red cube', output => 'cube1.png', model => 'z-image-turbo')),
                text_reply(text_call('job', id => 'J1', action => '')),
                text_reply(text_call('job', id => 'J1', action => '')),
                text_reply('not asked'));

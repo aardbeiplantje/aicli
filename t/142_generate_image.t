@@ -66,7 +66,7 @@ ok(tools::available('generate_image'), "available: the image service is set");
 # a picture: the request, the file, the result
 
 {
-    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'cube.png', '512x512', '4', '7']);
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'cube.png', '512x512', '4', '7', 'z-image-turbo']);
     ok(!$err, "a picture is made") or diag($err);
     like($res, qr/wrote cube\.png: 512x512, seed 7, \d+ bytes/, "the result names the file, the size and the seed");
     is(slurp("$ws/cube.png"), $PNG, "the file is the PNG the service sent");
@@ -204,6 +204,19 @@ ok(tools::available('generate_image'), "available: the image service is set");
             {model => $model, prompt => 'a red lego minifigure', response_format => 'png', size => '1024x1024', steps => 4, seed => 7},
             "the request names the model; its size and steps go to the service as they are");
     }
+    {  # no model asked: flux2-klein-4b, the default, as a job; with no steps the request has none, so the server's four are used
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @states = ({status => 'completed'});
+        @REQ = ();
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'klein-default.png', '1024x1024', '', '7']);
+        ok(!$err, "a picture with no model is flux2-klein-4b") or diag($err);
+        like($res // '', qr/\Awrote klein-default\.png: 1024x1024, seed 7, \d+ bytes \(flux2-klein-4b\)/, "the result names flux2-klein-4b");
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is($post->{url}, 'http://img.test:8000/rocm/v1/images/jobs', "the default is a job on the jobs path");
+        is_deeply($J->decode($post->{data}),
+            {model => 'flux2-klein-4b', prompt => 'a red cube', response_format => 'png', size => '1024x1024', seed => 7},
+            "the default request names flux2-klein-4b and asks for the PNG");
+    }
     $REPLY = $saved;
 }
 
@@ -219,14 +232,14 @@ ok(tools::available('generate_image'), "available: the image service is set");
 # the result names it (the chat shows each picture as it was made)
 {
     spew("$ws/cube.png", "old bytes");
-    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'cube.png', '512x512', '4', '7']);
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'cube.png', '512x512', '4', '7', 'z-image-turbo']);
     ok(!$err, "a name already taken is made again") or diag($err);
     like($res, qr/\Awrote cube-2\.png: 512x512, seed 7/, "the picture goes to cube-2.png, and the result names it");
     is(slurp("$ws/cube.png"), "old bytes", "the file that was there stays as it was");
     is(slurp("$ws/cube-2.png"), $PNG, "the new picture is the new file");
     is($tools::CHANGES[-1]{path}, 'cube-2.png', "the change is the new file");
     ok(!defined $tools::CHANGES[-1]{old}, "a new file: no old content for undo");
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a blue cube', 'cube.png', '512x512', '4', '7']);
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a blue cube', 'cube.png', '512x512', '4', '7', 'z-image-turbo']);
     like($res // '', qr/\Awrote cube-3\.png/, "and the next one goes to the next free name, cube-3.png");
     is(slurp("$ws/cube-2.png"), $PNG, "cube-2.png is not touched by it");
     @tools::CHANGES = ();
@@ -234,12 +247,12 @@ ok(tools::available('generate_image'), "available: the image service is set");
 
 # the default names: image_<seed>.png, and seed 42 when none is given
 {
-    my ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a dog', '', '', '', '3']);
+    my ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a dog', '', '', '', '3', 'z-image-turbo']);
     like($res, qr/wrote image_3\.png: 1024x1024, seed 3/, "no output name: image_<seed>.png, and 1024 x 1024");
     ok(-f "$ws/image_3.png", "the file is there");
     is($REQ[-1]{data} =~ /"seed":3/ ? 1 : 0, 1, "the seed of the request is the one given");
 
-    ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '']);
+    ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'z-image-turbo']);
     like($res, qr/wrote image_42\.png: 1024x1024, seed 42/, "no seed: 42");
     @tools::CHANGES = ();
 }
@@ -274,7 +287,7 @@ ok(tools::available('generate_image'), "available: the image service is set");
 # a name taken by a folder is taken too: the picture goes to the next free name, the folder stays
 {
     my $before = scalar @REQ;
-    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'a_dir.png']);
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'a_dir.png', '', '', '', 'z-image-turbo']);
     ok(!$err, "a folder of that name: the picture is made") or diag($err);
     like($res // '', qr/\Awrote a_dir-2\.png/, "it goes to a_dir-2.png");
     ok(-d "$ws/a_dir.png", "and the folder stays");
@@ -292,17 +305,17 @@ ok(tools::available('generate_image'), "available: the image service is set");
 # the service's failures: its error, or an answer with no picture, is an error and leaves no file
 {
     $REPLY = sub { {code => 500, error => "HTTP status 500", headers => {}, body => "out of memory"} };
-    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'fail.png']);
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'fail.png', '', '', '', 'z-image-turbo']);
     like($err // '', qr/HTTP status 500/, "a failed request is an error");
     ok(!-e "$ws/fail.png", "and leaves no file");
 
     $REPLY = sub { {code => 200, error => undef, headers => {}, body => '{"data":[]}'} };
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'empty.png']);
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'empty.png', '', '', '', 'z-image-turbo']);
     like($err // '', qr/the image service sent no image/, "an answer with no picture is an error");
     ok(!-e "$ws/empty.png", "and leaves no file");
 
     $REPLY = sub { reply_with_png("GIF89a" . ("\0" x 20)) };
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'wrong.png']);
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a', 'wrong.png', '', '', '', 'z-image-turbo']);
     like($err // '', qr/the image service sent no PNG/, "a picture that is not a PNG is refused");
     ok(!-e "$ws/wrong.png" && !glob("$ws/.aicli-*"), "and leaves no file or temp file");
     $REPLY = sub { reply_with_png($PNG) };
@@ -332,6 +345,15 @@ ok(!defined tools::offered_file('bash', ['ls'], $ws), "a tool that writes no fil
     my $ws2 = workspace();
     my @EV;
     local $ai::EVENT_SINK = sub { push @EV, [@_] };
+    # no model asked: flux2-klein-4b, a job of the service (its POST answers the id, its state is completed at once, its content is the PNG)
+    my $saved = $REPLY;
+    local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+    $REPLY = sub {
+        my ($r) = @_;
+        return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_t_1', status => 'queued'})} if $r->{method} eq 'post';
+        return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+        return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_t_1', status => 'completed'})};
+    };
     TestAI::mock_http(
         calls_reply(['generate_image', 'call_img', $J->encode({prompt => 'a blue cube', output => 'chat.png'})]),
         text_reply("here it is"),
@@ -352,6 +374,7 @@ ok(!defined tools::offered_file('bash', ['ls'], $ws), "a tool that writes no fil
     like($tool_ev ? ($tool_ev->[1]{full} // '') : '',
         qr/\AGENERATE_IMAGE\n  prompt: a blue cube\n  output: chat\.png\n  size: \(empty\)/,
         "with the whole call: the name, then each argument in full");
+    $REPLY = $saved;
 }
 
 # a call that failed offers no file
@@ -372,7 +395,8 @@ ok(!defined tools::offered_file('bash', ['ls'], $ws), "a tool that writes no fil
 
 # ---------------------------------------------------------------------------
 # an edit: a picture of the workspace goes to POST /v1/images/edits in base64, with the prompt and the size; the output keeps the
-# picture's shape; the model is qwen-image-2.1 (the one that edits); the arguments are checked before anything is asked
+# picture's shape; the model is flux2-klein-4b (the default) or qwen-image-2.1 (the models that edit here); the arguments are checked
+# before anything is asked
 
 my $edit_ws = workspace();
 {
@@ -390,17 +414,36 @@ my $edit_ws = workspace();
     is(slurp("$edit_ws/blue.png"), $PNG, "the file is the PNG the service sent");
     @tools::CHANGES = ();
 }
-{
+{  # no model asked: flux2-klein-4b, the default
     @REQ = ();
     my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['make it blue', '', '', '', '', '', 'input.png']);
-    ok(!$err, "an edit without a model is qwen-image-2.1") or diag($err);
-    is($J->decode($REQ[-1]{data})->{model}, 'qwen-image-2.1', "the model of an edit is qwen-image-2.1");
+    ok(!$err, "an edit without a model is flux2-klein-4b") or diag($err);
+    is($J->decode($REQ[-1]{data})->{model}, 'flux2-klein-4b', "the model of an edit with no model is flux2-klein-4b");
     like($REQ[-1]{url}, qr{/v1/images/edits\z}, "and it goes to the edits path");
+    @tools::CHANGES = ();
+}
+{  # flux2-klein-4b asked for: its size, steps and seed go to the service as given
+    @REQ = ();
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c',
+        ['make the cube green', 'green.png', '512x512', '4', '9', 'flux2-klein-4b', 'input.png']);
+    ok(!$err, "an edit with flux2-klein-4b is made") or diag($err);
+    like($res // '', qr/wrote green\.png: 512x512, seed 9, \d+ bytes \(an edit of input\.png\)/, "the result names the edit and its source");
+    is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/images/edits', "an edit with flux2-klein-4b goes to the edits path");
+    is_deeply($J->decode($REQ[-1]{data}),
+        {model => 'flux2-klein-4b', prompt => 'make the cube green', response_format => 'b64_json', size => '512x512', steps => 4, seed => 9,
+         image => MIME::Base64::encode_base64($PNG, '')},
+        "the request: the picture in base64, the prompt, the size, the steps and the seed");
+    is(slurp("$edit_ws/green.png"), $PNG, "the file is the PNG the service sent");
     @tools::CHANGES = ();
 }
 {
     my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', 'input.png']);
-    like($err // '', qr/an edit takes qwen-image-2\.1/, "an edit with another model is refused");
+    like($err // '', qr/an edit takes flux2-klein-4b or qwen-image-2\.1/, "an edit with another model is refused");
+    # the FLUX.2 9B and dev models do not edit here yet: refused before anything is asked
+    for my $model (qw(flux2-klein-9b flux2-klein-9b-nvfp4 flux2-dev)) {
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', $model, 'input.png']);
+        like($err // '', qr/an edit takes flux2-klein-4b or qwen-image-2\.1 .*model is '\Q$model\E'/, "an edit with $model is refused");
+    }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', 'missing.png']);
     like($err // '', qr/no such file: missing\.png/, "an edit of a missing picture is refused");
     spew("$edit_ws/notes.txt", "not a picture\n");
