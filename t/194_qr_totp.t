@@ -21,6 +21,7 @@ no strict 'vars'; no warnings 'once'; # the globals of auth.pl (%QR, $JSON, $RUN
 
 my $dir = File::Temp::tempdir("aicli_qrtotp_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";
+local $ENV{AI_AUTH_TOTP_KEY} = '0123456789abcdef' x 4; # a test key, not a secret
 local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json";
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
 local $ENV{AI_AUTH_STATE} = "$dir/state";

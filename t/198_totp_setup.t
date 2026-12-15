@@ -16,6 +16,7 @@ no strict 'vars'; no warnings 'once';
 
 my $dir = File::Temp::tempdir("aicli_setup_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";
+local $ENV{AI_AUTH_TOTP_KEY} = '0123456789abcdef' x 4; # a test key, not a secret
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
 local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json";
 local $ENV{AI_AUTH_EMAILS} = "$dir/emails.json";
@@ -59,6 +60,16 @@ sub json_of { my ($r) = @_; return JSON::XS->new->decode($r->[2]) }
     ok(!$me->{totp}, 'me: and the account still has no second step');
     my $fast = do { local $ENV{AI_AUTH_FRESH} = 60; json_of(req_as('GET', '/auth/me', token_for(ses => $NOW - 120))) };
     ok(!$fast->{fresh}, 'me: AI_AUTH_FRESH is the limit (120 s old with 60 s allowed: not recent)');
+}
+
+# --- no AI_AUTH_TOTP_KEY: the set-up is not offered (503), and nothing is kept --------------------------
+{
+    local $ENV{AI_AUTH_TOTP_KEY};
+    my $r = req_as('POST', '/auth/totp/setup', token_for(), '');
+    is($r->[0], 503, 'setup with no AI_AUTH_TOTP_KEY: 503');
+    ok(!exists $TOTP_PENDING{dana}, 'setup with no key keeps no secret');
+    $r = req_as('POST', '/auth/totp/confirm', token_for(), '{"code":"123456"}');
+    is($r->[0], 503, 'confirm with no AI_AUTH_TOTP_KEY: 503');
 }
 
 # --- POST /auth/totp/setup ----------------------------------------------------------------------------

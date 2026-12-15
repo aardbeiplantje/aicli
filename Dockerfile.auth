@@ -8,7 +8,7 @@ FROM ${BASE_IMAGE}
 # so it is listed here: without it every https call fails and the sign-in answers that the provider did not.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends perl libjson-xs-perl libcrypt-openssl-rsa-perl \
-        libauthen-pam-perl libpam-modules qrencode iproute2 curl ca-certificates \
+        libcrypt-rijndael-perl libauthen-pam-perl libpam-modules qrencode iproute2 curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY auth/aicli-auth.pam /etc/pam.d/aicli-auth
 COPY auth.pl /usr/local/lib/aicli/auth.pl

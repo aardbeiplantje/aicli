@@ -89,7 +89,9 @@ set_key "$env_f" IPV6_GATEWAY "$(pick "$env_f" IPV6_GATEWAY "$ipv6_prefix:1")"
 set_key "$env_f" BROKER_UID "$(id -u)"
 set_key "$env_f" BROKER_GID "$(id -g)"
 
-for k in SEARXNG_SECRET SEARXNG_API_TOKEN AICLI_GATE_SECRET; do
+# AI_AUTH_TOTP_KEY encrypts the two-step secrets of the auth service (its file in the volume). Made once,
+# kept: a new key cannot open the file that the old one wrote.
+for k in SEARXNG_SECRET SEARXNG_API_TOKEN AICLI_GATE_SECRET AI_AUTH_TOTP_KEY; do
     v=$(get "$env_f" "$k")
     [ -n "$v" ] || v=$(openssl rand -hex 32)
     set_key "$env_f" "$k" "$v"

@@ -43,6 +43,7 @@ ok(!defined value($env_f, 'AICLI_REGISTRY_HOST') && !defined value($env_f, 'PODM
     "no registry and no Podman socket: the broker starts no pods any more");
 like(value($env_f, 'SEARXNG_SECRET'), qr/\A[0-9a-f]{64}\z/, "a secret is made");
 like(value($env_f, 'SEARXNG_API_TOKEN'), qr/\A[0-9a-f]{64}\z/, "and the token of searxng");
+like(value($env_f, 'AI_AUTH_TOTP_KEY'), qr/\A[0-9a-f]{64}\z/, "the key of the two-step secrets is made");
 is(value($env_f, 'IPV6_SUBNET'), '2001:db8:1:2:c::8:0/120', "the subnet of the default prefix");
 is(value($env_f, 'IPV6_GATEWAY'), '2001:db8:1:2:c::8:1', "and its gateway");
 ok(value($env_f, 'BROKER_UID') =~ m/^\d+$/, "the id of the user");
@@ -52,9 +53,11 @@ ok(length value($agent_f, 'AI_MODEL'), "agent: a model");
 
 my $secret = value($env_f, 'SEARXNG_SECRET');
 my $stoken = value($env_f, 'SEARXNG_API_TOKEN');
+my $totp_key = value($env_f, 'AI_AUTH_TOTP_KEY');
 is(run_setup(%in), 0, "a second run");
 is(value($env_f, 'SEARXNG_SECRET'), $secret, "the secret stays the same");
 is(value($env_f, 'SEARXNG_API_TOKEN'), $stoken, "and the token of searxng stays the same");
+is(value($env_f, 'AI_AUTH_TOTP_KEY'), $totp_key, "and the key of the two-step secrets stays the same");
 is(value($env_f, 'PUBLIC_DOMAIN'), 'ai.example.org', "one line per setting, not doubled");
 is(scalar(() = slurp($env_f) =~ m/^PUBLIC_DOMAIN=/mg), 1, "the domain is written once");
 

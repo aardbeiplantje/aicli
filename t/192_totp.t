@@ -16,6 +16,7 @@ no warnings 'once';
 
 my $dir = File::Temp::tempdir("aicli_totp_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";
+local $ENV{AI_AUTH_TOTP_KEY} = '0123456789abcdef' x 4; # a test key, not a secret
 local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json";
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
 local $ENV{AI_AUTH_STATE} = "$dir/state";
@@ -218,8 +219,9 @@ is(login(user => 'tot-gina', password => 'right-password', code => hotp($KEY, $l
     local $/;
     my $raw = <$fh>;
     close $fh;
-    like($raw, qr/"tot-erin"/, "the secrets file names the account");
-    unlike($raw, qr/right-password|wrong-password/, "and holds no password");
+    like($raw, qr/\Av1\n/, "the secrets file is encrypted (its version line)");
+    unlike($raw, qr/tot-erin|right-password|wrong-password/, "and names no account and holds no password in clear");
+    like(totp_open($raw), qr/"tot-erin"/, "with the key, the file names the account");
 }
 
 # --- a secrets file that is not the state refuses the logins: the password alone does not log in ---

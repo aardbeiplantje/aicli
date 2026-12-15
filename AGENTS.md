@@ -511,7 +511,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   key in the volume `aicli-auth`, made at the first start) with `sub`, `roles` (the groups
   `aicli-*` of the account), `iat`, `exp`. `GET /auth/verify[?role=R]` is nginx's `auth_request`:
   200 with `X-User` and `X-Roles`, 401 without a valid token, 403 without the role.
-  Sessions: a token lasts a day (AI_AUTH_LIFETIME, so a day idle logs out); a request in its second half gets a new
+  Sessions: a token lasts seven days idle (AI_AUTH_LIFETIME, 604800, so a week idle logs out); a request in its second half gets a new
   token (`Set-Cookie`, the roles read again); a session (`sid`, every token of one login) ends a
   month after its login (AI_AUTH_SESSION_MAX). Logout revokes the session; `user del` and
   `user passwd` revoke the user's sessions. The revocation list is `revoked.json` in the volume.
@@ -556,7 +556,7 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   (`limit_req_status`). The page shows the wait. A state file (throttle or secrets) that is there and cannot be read
   or parsed is an error, and the login is refused: an empty state would drop the waits, or the second step.
   Two-step login (`t/192`, TOTP, RFC 6238 on `Digest::SHA`: no module added): `auth.pl user totp NAME` shows a QR
-  code and the secret, and keeps the secret (AI_AUTH_TOTP, a JSON file in the volume, 0600) only after the app's
+  code and the secret, and keeps the secret (AI_AUTH_TOTP, a file in the volume, 0600, encrypted) only after the app's
   right code (so a secret that was never typed in is never kept); `user totp off NAME` takes it away, `user del`
   too. The login takes the password first, then `code` (the page's field, optional): a code is 6 digits of the
   30 s step, the step before and after are accepted, and a step is used once. A code counts as a failure for the
@@ -564,6 +564,11 @@ What this file replaces: MEMORY.md, the notes of an earlier session (September
   with no TOTP (no ticket is made), and `qr/redeem` takes the code with the ticket (the phone's box asks it). A wrong
   code uses the ticket up; a throttle wait is 429 and keeps the ticket; the wrong codes count in the throttle.
   The server's clock must be right (NTP on the host). Lost device: `user totp off NAME`, then `user totp NAME`.
+  The secrets file is encrypted (`totp_seal`, `t/201`): AES-256 in CTR mode (`Crypt::Rijndael`, the Debian package
+  `libcrypt-rijndael-perl`, in `Dockerfile.auth`) with a random IV and an HMAC-SHA256 over the whole (encrypt then MAC).
+  The key is `AI_AUTH_TOTP_KEY` (64 hex digits, made once by `deploy.sh`, kept in `.env`). Without it, or a wrong one, the
+  file cannot be opened: the set-up is refused (503) and every login is refused while the file is there. A file in clear
+  (the old format) is encrypted at the start (`totp_migrate`), or left and refused without the key.
   Set up on the page (`t/198`, no terminal and no e-mail): `GET /auth/me` says the session's account, whether it has a
   second step (`totp`) and whether its sign-in is recent (`fresh`: `ses` within AI_AUTH_FRESH, 300 s). The menu greys
   out "log in on another device" without one and shows "set up two-step login" beside it; `POST /auth/totp/setup`
@@ -1071,6 +1076,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/123_remote_hub.t` | the hub without sockets: the config of the agents (names, tags, token hashes), the bearer tokens that get in (403, a token of no agent, no token, not a bearer token), a held poll and a job for its tags, the answer (from the right agent only, once), busy polls (409), bad answers (400, 404), no agent for the tags, no agent connected, held polls ending (204), a job no agent takes, an agent that does not answer, an output over the cap |
 | `t/117_qr_login.t` | `auth.pl`'s login from another device: a ticket for a live session only, lasts `QR_TTL`, used once, kept as a hash, at most `QR_MAX` open per user; peek uses nothing; redeem gives the phone its own session with the account's TOTP code (the test's account has one); the QR code is an SVG |
 | `t/194_qr_totp.t` | the QR login's second step: `qr/new` is 403 for an account with no TOTP (no ticket kept), 200 for one with it; redeem without a code or with a wrong one is 401 and uses the ticket up; the right code gives the phone its session; a code step is used once; an account that lost its TOTP is refused (403) and keeps the ticket; five wrong codes make the throttle's 429 with Retry-After and keep the ticket, which works after the wait. Skipped unless the accounts `daemon` and `nobody` exist |
+| `t/201_totp_crypt.t` | the encrypted two-step secrets file: the key (64 hex digits), seal and open (a new IV each time, the MAC refuses a changed byte, a wrong or missing key opens nothing and seals nothing), the file's bytes (IV, ciphertext, MAC), the logins refused while the file cannot be opened, a file in clear encrypted at the start (and left alone without the key), its RFC code still checked after that, and the default token lifetime (seven days) |
 | `t/198_totp_setup.t` | the two-step login set up on the page (auth.pl): `GET /auth/me` (401 without a login; `totp` and `fresh` by the account and the sign-in's age, `AI_AUTH_FRESH`); `POST /auth/totp/setup` (401 without a login, 403 for a sign-in that is not recent, 409 when the account has a second step; the secret, its otpauth link and QR code, `Cache-Control: no-store`; nothing kept before the code); `POST /auth/totp/confirm` (401 without a login, 403 for an old sign-in even with the right code, 400 with no set-up under way or one of ten minutes and more, 401 for a wrong code (kept nothing, still under way), 401 for five digits, 200 for the app's code: the secret kept at 0600, the QR login then works, 409 after) |
 | `t/197_login_providers.t` | the login page's sign-in buttons: `GET /auth/providers` says which of Google and GitHub are set up (none, one, both: `true` only for a sign-in with its client ID, secret and redirect), no secret or client ID in the answer, answered without a login; the page's buttons and divider start hidden, its script shows the ones the server sets up, and no answer means no buttons; nginx's `/auth/` has no login gate |
 | `t/196_github_login.t` | the sign-in with GitHub (auth.pl): 503 when not set up; the start redirects to GitHub with the app, the callback, the e-mail scope, no sign-up, and a state (kept per provider: a Google state is refused by the GitHub callback and a GitHub state by the Google one, each left for its own); a state of ten minutes that ran out is refused; the refusals before any token (no code or state, a state never made, GitHub's "no", the state used once even by a refused code); the exchange (a POST with the app's secret and the callback, asks for JSON) and the addresses (a GET with the token as a Bearer header; the token in no answer); the first verified address an account has is the login (not case; an unverified one, an address with no account, no addresses: 403, no session); GitHub's failures (a 500, an empty token, a code it does not take: 401, a non-JSON answer, the addresses failing or not a list: 502); `user email` for both providers; the curl configuration's header lines (the token escaped, the User-Agent, a line break refused) and a stand-in curl that gets the token in its configuration, not on its command line |

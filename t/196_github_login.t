@@ -25,6 +25,7 @@ local $ENV{AI_AUTH_EMAILS} = "$dir/emails.json";
 local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json";
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";
+local $ENV{AI_AUTH_TOTP_KEY} = '0123456789abcdef' x 4; # a test key, not a secret
 local $ENV{AI_AUTH_STATE} = "$dir/state";
 local $ENV{AI_AUTH_GITHUB_CLIENT_ID} = 'test-app-id';
 local $ENV{AI_AUTH_GITHUB_SECRET} = 'the-secret';

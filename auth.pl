@@ -33,7 +33,7 @@
 # Environment:
 #   AI_AUTH_LISTEN    host:port to listen on (default 0.0.0.0:9000)
 #   AI_AUTH_KEY       the RSA key file (default /var/lib/aicli-auth/jwt-rsa.pem)
-#   AI_AUTH_LIFETIME     seconds a token lasts; renewed in its second half (default 86400: a day idle)
+#   AI_AUTH_LIFETIME     seconds a token lasts; renewed in its second half (default 604800: seven days idle)
 #   AI_AUTH_API_LIFETIME seconds an API token lasts (POST /auth/api/token, for /api/flm/; default 604800: a week)
 #   AI_AUTH_SESSION_MAX  seconds from a login to the end of its session (default 2592000: a month)
 #   AI_AUTH_REVOKED      the revocation list (default /var/lib/aicli-auth/revoked.json)
@@ -45,7 +45,9 @@
 #   AI_AUTH_FAIL_RESET   seconds without a failure that start an account's count again (default 86400)
 #   AI_AUTH_SOURCE_LIMIT failures from one address within AI_AUTH_SOURCE_WINDOW before it waits (default 20)
 #   AI_AUTH_SOURCE_WINDOW the window of that count, seconds (default 900)
-#   AI_AUTH_TOTP         the two-step login secrets (default /var/lib/aicli-auth/totp.json, mode 0600)
+#   AI_AUTH_TOTP         the two-step login secrets (default /var/lib/aicli-auth/totp.json, mode 0600, encrypted)
+#   AI_AUTH_TOTP_KEY     the key of that file: 64 hex digits (deploy.sh makes it once). Without it, or a wrong one,
+#                        the file cannot be opened: TOTP set-up is refused and the logins are refused while it exists
 #   AI_AUTH_EMAILS       the addresses of the Google and GitHub sign-ins, per account (default /var/lib/aicli-auth/emails.json, 0600)
 #   AI_AUTH_GOOGLE_CLIENT_ID, AI_AUTH_GOOGLE_SECRET  the OAuth client of Google sign-in (unset: it is off)
 #   AI_AUTH_GOOGLE_REDIRECT   the callback's address as registered at Google (https://DOMAIN/auth/google/callback)
@@ -523,7 +525,7 @@ sub jwt_verify {
 
 our $REVOKED_DEFAULT = '/var/lib/aicli-auth/revoked.json';
 
-sub token_lifetime { return $ENV{AI_AUTH_LIFETIME} // 86400 }
+sub token_lifetime { return $ENV{AI_AUTH_LIFETIME} // 604800 }
 sub session_max    { return $ENV{AI_AUTH_SESSION_MAX} // 2592000 }
 sub api_lifetime   { return $ENV{AI_AUTH_API_LIFETIME} // 604800 }
 
@@ -718,8 +720,9 @@ sub source_of {
 # An account can have a secret (base32, 160 bits, made by `auth.pl user totp NAME`). Its login then
 # needs the password and the code of the app: 6 digits from HMAC-SHA1 of the time in 30 s steps.
 # A code is for the step it was made in, or the one before or after (clocks may differ), and each
-# step is accepted once: the last one used is kept. Secrets are in AI_AUTH_TOTP, a JSON file in the
-# volume with mode 0600, as the RSA key is. Digest::SHA is core Perl: no module is added.
+# step is accepted once: the last one used is kept. Secrets are in AI_AUTH_TOTP, a file in the volume with
+# mode 0600, as the RSA key is, and it is encrypted with AI_AUTH_TOTP_KEY (see totp_seal). The HMAC is
+# Digest::SHA, core Perl; the AES is Crypt::Rijndael, the Debian package libcrypt-rijndael-perl.
 
 our $TOTP_DEFAULT = '/var/lib/aicli-auth/totp.json';
 our $TOTP_STEP    = 30;
@@ -728,6 +731,59 @@ our $TOTP_WINDOW  = 1;   # the steps either side of the current one
 our $B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 sub totp_file { return $ENV{AI_AUTH_TOTP} // $TOTP_DEFAULT }
+
+# --- the encryption of that file -------------------------------------------------------------------
+# The file is ciphertext: AES-256 in CTR mode with a random IV (Crypt::Rijndael, loaded when it is used),
+# and an HMAC-SHA256 over the version, the IV and the ciphertext (encrypt then MAC). The two keys are the
+# HMAC-SHA256 of the master key with the labels 'enc' and 'mac'. The master key is AI_AUTH_TOTP_KEY, 64 hex
+# digits. Without it, or with a wrong one, nothing in the file can be read, and nothing can be written.
+our $TOTP_MAGIC = "v1\n";
+
+# the master key's bytes, or undef when AI_AUTH_TOTP_KEY is not 64 hex digits
+sub totp_key_bytes {
+    my $hex = $ENV{AI_AUTH_TOTP_KEY};
+    return undef unless defined $hex and $hex =~ m/\A[0-9a-fA-F]{64}\z/;
+    return pack('H*', $hex);
+}
+
+# the encryption key and the MAC key, or an empty list without a master key
+sub _totp_keys {
+    my $master = totp_key_bytes();
+    return () unless defined $master;
+    return (Digest::SHA::hmac_sha256('enc', $master), Digest::SHA::hmac_sha256('mac', $master));
+}
+
+# the text of the file for PLAIN (the JSON of the secrets). Dies without the key: a secret is not kept in clear.
+sub totp_seal {
+    my ($plain) = @_;
+    my ($enc, $mac) = _totp_keys();
+    die "auth: AI_AUTH_TOTP_KEY is not set (64 hex digits): the two-step secrets cannot be kept\n" unless defined $mac;
+    require Crypt::Rijndael;
+    my $iv  = random_bytes(16);
+    my $ctr = Crypt::Rijndael->new($enc, Crypt::Rijndael::MODE_CTR());
+    $ctr->set_iv($iv);
+    my $ct  = $ctr->encrypt($plain);
+    my $tag = Digest::SHA::hmac_sha256($TOTP_MAGIC . $iv . $ct, $mac);
+    return $TOTP_MAGIC . MIME::Base64::encode_base64($iv . $ct . $tag, '') . "\n";
+}
+
+# the JSON text in the file's DATA, or undef when it cannot be opened (no key, a wrong key, a changed file)
+sub totp_open {
+    my ($data) = @_;
+    my ($enc, $mac) = _totp_keys();
+    return undef unless defined $mac;
+    return undef unless defined $data and index($data, $TOTP_MAGIC) == 0;
+    my $raw = MIME::Base64::decode_base64(substr($data, length $TOTP_MAGIC));
+    return undef if length($raw) < 16 + 32;
+    my $iv  = substr($raw, 0, 16);
+    my $tag = substr($raw, -32);
+    my $ct  = substr($raw, 16, length($raw) - 48);
+    return undef unless _same($tag, Digest::SHA::hmac_sha256($TOTP_MAGIC . $iv . $ct, $mac));
+    require Crypt::Rijndael;
+    my $ctr = Crypt::Rijndael->new($enc, Crypt::Rijndael::MODE_CTR());
+    $ctr->set_iv($iv);
+    return $ctr->decrypt($ct);
+}
 
 sub base32_encode {
     my ($bytes) = @_;
@@ -780,16 +836,54 @@ sub _same {
     return $d == 0 ? 1 : 0;
 }
 
-# the secrets of the two-step logins. No file: nobody has one. A file that is there and cannot be read
-# or parsed is an error: taking it for empty would let every password log in without its second step.
+# the secrets of the two-step logins. No file: nobody has one. A file that is there and cannot be read,
+# opened or parsed is an error: taking it for empty would let every password log in without its second
+# step. A file in clear (the old format) is an error too, until the service has encrypted it (totp_migrate).
 sub load_totp {
     my $file = totp_file();
     return {} unless -e $file;
     my $data = _slurp($file);
     die "auth: cannot read $file\n" unless defined $data;
-    my $r = eval { $JSON->decode($data) };
+    die "auth: $file is in clear: set AI_AUTH_TOTP_KEY and start the service, it is encrypted then\n"
+        unless index($data, $TOTP_MAGIC) == 0;
+    my $plain = totp_open($data);
+    die "auth: $file cannot be opened: AI_AUTH_TOTP_KEY is missing or wrong\n" unless defined $plain;
+    my $r = eval { $JSON->decode($plain) };
     die "auth: $file is not the two-step logins' state\n" unless ref $r eq 'HASH';
     return $r;
+}
+
+# all the secrets, written to the file (encrypted)
+sub save_totp {
+    my ($all) = @_;
+    _write_state(totp_file(), totp_seal($JSON->encode($all)));
+    return;
+}
+
+# at the start: a file in clear (the old format) is encrypted with AI_AUTH_TOTP_KEY. Without the key it is
+# left as it is, and the logins are refused while it is there (load_totp). A file that cannot be parsed is
+# said, not fatal: the service starts, and the logins are refused.
+sub totp_migrate {
+    my $file = totp_file();
+    return 0 unless -e $file;
+    my $data = _slurp($file);
+    unless (defined $data) {
+        print STDERR "auth: cannot read $file\n";
+        return 0;
+    }
+    return 0 if index($data, $TOTP_MAGIC) == 0;
+    my $all = eval { $JSON->decode($data) };
+    unless (ref $all eq 'HASH') {
+        print STDERR "auth: $file is not the two-step logins' state: its logins are refused\n";
+        return 0;
+    }
+    unless (defined totp_key_bytes()) {
+        print STDERR "auth: $file is in clear and AI_AUTH_TOTP_KEY is not set: its logins are refused until it is\n";
+        return 0;
+    }
+    save_totp($all);
+    print STDERR "auth: $file encrypted (AI_AUTH_TOTP_KEY)\n";
+    return 1;
 }
 
 sub totp_enrolled {
@@ -819,7 +913,7 @@ sub totp_check {
     my $key = base32_decode($e->{secret}) // return 0;
     my $step = totp_step_of($key, $code, $now // time(), $e->{last}) // return 0;
     $e->{last} = $step;
-    _write_state(totp_file(), $JSON->encode($all));
+    save_totp($all);
     return 1;
 }
 
@@ -836,7 +930,7 @@ sub totp_store {
     my ($user, $secret, $last) = @_;
     my $all = load_totp();
     $all->{$user} = { secret => base32_encode($secret), last => $last };
-    _write_state(totp_file(), $JSON->encode($all));
+    save_totp($all);
     return;
 }
 
@@ -844,7 +938,7 @@ sub totp_remove {
     my ($user) = @_;
     my $all = load_totp();
     return 0 unless delete $all->{$user};
-    _write_state(totp_file(), $JSON->encode($all));
+    save_totp($all);
     return 1;
 }
 
@@ -884,6 +978,7 @@ sub totp_setup_response {
     my ($rsa, $req, $now) = @_;
     my $c = current_claims($rsa, $req, $now) or return _response(401, 'unauthorized');
     my $user = $c->{sub};
+    return _response(503, "two-step login is not set up on this server (AI_AUTH_TOTP_KEY)\n") unless totp_key_bytes();
     return _response(409, "two-step login is on already for this account\n") if totp_enrolled($user);
     return _response(403, "sign in again first: a two-step login is set up with a sign-in of the last "
         .fresh_login_seconds()." seconds\n") unless login_is_fresh($c, $now);
@@ -905,6 +1000,7 @@ sub totp_confirm_response {
     return _response(409, "two-step login is on already for this account\n") if totp_enrolled($user);
     return _response(403, "sign in again first: a two-step login is set up with a sign-in of the last "
         .fresh_login_seconds()." seconds\n") unless login_is_fresh($c, $now);
+    return _response(503, "two-step login is not set up on this server (AI_AUTH_TOTP_KEY)\n") unless totp_key_bytes();
     my $p = $TOTP_PENDING{$user};
     delete $TOTP_PENDING{$user} if $p and $p->{exp} <= $now;
     return _response(400, "no set-up is under way: start it again\n") unless $p and $p->{exp} > $now;
@@ -1743,6 +1839,7 @@ sub serve {
 
 sub main {
     my ($arg) = @ARGV;
+    totp_migrate();
     if (defined $arg and $arg eq 'user') {
         shift @ARGV;
         return user_command(@ARGV);

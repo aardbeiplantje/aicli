@@ -130,9 +130,11 @@ services:
       - aicli
     environment:
       AI_AUTH_LISTEN: 0.0.0.0:9000
-      # a token lasts an hour and is renewed while in use; a session lasts a month (then a login)
-      AI_AUTH_LIFETIME: ${AI_AUTH_LIFETIME:-86400}
+      # a token lasts seven days idle and is renewed while in use; a session lasts a month (then a login)
+      AI_AUTH_LIFETIME: ${AI_AUTH_LIFETIME:-604800}
       AI_AUTH_SESSION_MAX: ${AI_AUTH_SESSION_MAX:-2592000}
+      # the key of the two-step secrets (deploy.sh makes it once). Unset, or a wrong one, the file cannot be opened.
+      AI_AUTH_TOTP_KEY: ${AI_AUTH_TOTP_KEY:-}
       # the sign-in with Google (auth.pl): the OAuth client of the Google Cloud project, from .env. Unset, it is off.
       AI_AUTH_GOOGLE_CLIENT_ID: ${AI_AUTH_GOOGLE_CLIENT_ID:-}
       AI_AUTH_GOOGLE_SECRET: ${AI_AUTH_GOOGLE_SECRET:-}

@@ -25,6 +25,7 @@ my $key_file = "$dir/jwt-rsa.pem";
 local $ENV{AI_AUTH_KEY} = $key_file;
 local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json"; # the login's failed tries (the volume's file in use)
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";
+local $ENV{AI_AUTH_TOTP_KEY} = '0123456789abcdef' x 4; # a test key, not a secret
 
 # the key: made once, kept, mode 0600
 my $rsa = load_key($key_file);

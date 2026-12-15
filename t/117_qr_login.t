@@ -16,6 +16,7 @@ my $COOKIE = 'aicli_jwt';
 my $dir = File::Temp::tempdir("aicli_qr_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";       # a login from another device needs the second step
+local $ENV{AI_AUTH_TOTP_KEY} = '0123456789abcdef' x 4; # a test key, not a secret
 local $ENV{AI_AUTH_THROTTLE} = "$dir/throttle.json";
 local $RUN = sub { 0 }; # no usermod on the real 'nobody' (ensure_account_id fails inside its eval)
 my $KEY = '12345678901234567890';
