@@ -75,10 +75,11 @@ The rules and decisions the code follows are in AGENTS.md too.
   4. Self-service enrollment on the page (a logged-in session shows the code and asks for the first
      one, like the QR ticket): not built; the admin's `user totp NAME` in the container is the way now.
   5. Recovery codes: not built. A lost device is `user totp off NAME`, then `user totp NAME`.
-  6. Requiring the second step for every account (a policy): not decided; accounts without one log in
-     with the password as before. The QR login from another device needs the second step (decided by the
-     user, 2026-12-14: a stolen logged-in session must not be enough to log in on another device): an
-     account with no TOTP gets no QR ticket. Open: `POST /auth/api/token` (a week-long API token, made from
+  6. The second step is optional (decided by the user, 2026-12-15). An account with no TOTP logs in as
+     before, and its QR code is given as it is (this reverses the 2026-12-14 rule that a QR ticket needs
+     TOTP: a stolen logged-in session can now make a device login without a code, for an account with no
+     TOTP). Once an account has TOTP, a new login needs its code: the password (as now), and a GitHub or
+     Google sign-in (item 9). A renewal of a live session does not ask again. Open: `POST /auth/api/token` (a week-long API token, made from
      a live login) needs no second step yet; the same argument applies, so the question is whether it
      should ask the code too, and whether the page's "new API token" needs it.
   7. PAM's `pam_google_authenticator` was the other way to a second step. Not used (see AGENTS.md).
@@ -88,7 +89,31 @@ The rules and decisions the code follows are in AGENTS.md too.
      login is only as strong as the account's GitHub 2FA setting, and the token does not say whether 2FA was used.
      Open: a Google client and a GitHub OAuth app on the host (the redirect addresses; the Google consent screen's
      test user), a sign-in with each account's own login, whether a GitHub login should ask a TOTP code when the
-     account has one (not decided), and whether `POST /auth/api/token` (see 6) should ask a second step too.
+     account has one (decided 2026-12-15, item 9), and whether `POST /auth/api/token` (see 6) should ask a second step too.
+  9. The second step at a GitHub or Google sign-in (decided 2026-12-15; not built). When the verified address
+     belongs to an account with TOTP, the sign-in does not set the cookie: the callback keeps a pending login
+     (a 256-bit token, only its hash kept, five minutes, used once) and redirects to `login.html` with it in
+     the fragment (not in a URL the server logs). The page asks the code and posts `{pending, code}` to
+     `POST /auth/totp/finish`. The code is checked as the password login's is (`totp_check`: the steps, each
+     once, the throttle's count and waits). A wrong code ends the pending login, as a wrong QR code uses its
+     ticket up, and the sign-in starts again.
+     The session is then the one a password login makes. An account with no TOTP is signed in at once, as now.
+     Checks: `t/195`/`t/196` (the callbacks) get the pending path; a new `t/200_totp_login.t` for the finish.
+  10. Session length (decided 2026-12-15, built: `AI_AUTH_LIFETIME` 604800). A token lasts seven days idle
+     (it was a day), renewed in its second half, so an active session goes on. A login ends 30 days after it was
+     made (`AI_AUTH_SESSION_MAX`, 2592000, unchanged). An API token lasts 7 days (`AI_AUTH_API_LIFETIME`, 604800).
+  11. TOTP secrets encrypted (decided 2026-12-15, built: `totp_seal`, `t/201`; not yet run on the host). The
+     set-up is user-configurable on the page (t/198). Not built: turning it off on the page (a fresh sign-in and
+     a code), and item 9. The secrets file is ciphertext under `AI_AUTH_TOTP_KEY` (64 hex digits), made once by
+     `deploy.sh` (kept in `.env`, like `AI_GATE_SECRET`). Cipher: `Crypt::Rijndael` (Debian
+     `libcrypt-rijndael-perl`, approved; in `Dockerfile.auth`) in CTR mode with a random IV, then HMAC-SHA256 over
+     the version, IV and ciphertext (encrypt then MAC); the two keys are HMAC-SHA256 of the master key with the
+     labels `enc` and `mac`. Without the key, or with a wrong one, the file cannot be opened: the set-up is refused
+     (503), and every login is refused while the file exists, the accounts without TOTP too (the file does not
+     say which accounts it covers). A file in clear (the old format) is encrypted at the start (`totp_migrate`);
+     without the key it is left and refused. A lost key loses the secrets: each TOTP account then needs
+     `user totp off` and a new set-up. A key change needs a re-encrypt command (not built). The key in `.env`
+     protects a copy of the volume alone, not a copy of the volume and `.env` together.
 - **Git history** still has the domain and the public IPv6 prefix in older
   commits (removed from the tree). Rewriting `main` is undecided.
 - **Logs.** The dev setup keeps the nginx access and error logs, the squid log and the
@@ -143,12 +168,13 @@ Rules:
 - Kept across a restart (`invites.json`), unlike the QR tickets (memory only): an admin may make an
   invite and restart the service. A file that cannot be read or parsed refuses the invite, as the
   throttle and the secrets do.
-- Roles: none unless the invite names them (decided 2026-12-15). A role is a Unix group named `aicli-*`
-  (`valid_role`; `auth.pl role add`). No route checks a role today: nginx's gate needs only a login
-  (`/auth/verify` without `role=`). No roles are defined in the repository.
-- Second step: the invite does not set it up. The invitee sets it up on the page after accepting (the
-  sign-in is fresh, `t/198`), or the admin does it on the host (`user totp NAME`). Whether an invitee must
-  set it up before anything else is not decided (item 6 of "Open: the stack").
+- Roles: `aicli-user` unless the invite names others (decided 2026-12-15): an invitee gets the same
+  non-admin role as any user. A role is a Unix group named `aicli-*` (`valid_role`; `auth.pl role add`).
+  No admin role is defined yet, and no route checks a role today: nginx's gate needs only a login
+  (`/auth/verify` without `role=`).
+- Second step: optional (decided 2026-12-15, see "Open: the stack" 6, 8 and 9). The invite does not set it
+  up. The invitee sets it up on the page after accepting (the sign-in is fresh, `t/198`), or the admin does it
+  on the host (`user totp NAME`).
 - The public address for the link: `AI_AUTH_PUBLIC_URL`, set by compose from `PUBLIC_DOMAIN` as the
   redirects are (decided 2026-12-15).
 
