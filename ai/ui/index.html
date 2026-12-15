@@ -404,7 +404,7 @@
       </div>
       <div id="twofanote" hidden>another device needs a two-step login on this account: set it up first</div>
       <div id="qrbox" hidden>
-        <img id="qrimg" alt="QR code: scan it with the phone">
+        <img id="qrimg" alt="QR code: scan it with the phone" hidden>
         <div id="qrcount" role="timer" aria-live="off"></div>
         <div id="qrnote" role="status"></div>
         <button id="qrcopy" type="button" hidden>copy link</button>
@@ -2514,7 +2514,7 @@
   // has run out (the server's validity, counted here): the person has to ask for a new code.
   function qrClose() {
     clearInterval(qrTimer); qrTimer = 0; qrExpires = 0; qrcount.textContent = "";
-    qrbox.hidden = true; qrimg.removeAttribute("src"); qrnote.textContent = ""; qrcopy.hidden = true; qrurl = "";
+    qrbox.hidden = true; qrimg.removeAttribute("src"); qrimg.hidden = true; qrnote.textContent = ""; qrcopy.hidden = true; qrurl = "";
   }
   // the seconds the ticket has left, counted from the answer's arrival; at zero the box is reverted
   function qrTick() {
@@ -2548,7 +2548,7 @@
     var btn = this;
     btn.disabled = true;
     clearInterval(qrTimer); qrTimer = 0; qrcount.textContent = "";
-    qrimg.removeAttribute("src"); qrcopy.hidden = true; qrurl = "";
+    qrimg.removeAttribute("src"); qrimg.hidden = true; qrcopy.hidden = true; qrurl = "";
     qrShow("making the code...");
     qrbox.hidden = false;
     qrbox.scrollIntoView({ block: "nearest" });
@@ -2556,6 +2556,7 @@
       if (!r.ok) { return r.text().then(function (t) { qrShow(t.trim() || ("no code (" + r.status + ")")); }); }
       return r.json().then(function (d) {
         qrimg.src = "data:image/svg+xml;base64," + btoa(d.svg);
+        qrimg.hidden = false;
         qrurl = d.url || "";
         qrShow("scan it with the phone, then confirm there");
         qrcopy.hidden = !qrurl;
@@ -2604,7 +2605,9 @@
       if (!r.ok) {
         return r.text().then(function (t) {
           var text = t.trim() || ("no set-up (" + r.status + ")");
-          if (r.status === 403) { text = "log out, then log in again, then come back here: " + text; }
+          if (r.status === 403) {
+            text = "your sign-in is too old for the set-up, which needs one from the last few minutes: sign in again, then press set up two-step login";
+          }
           totpShow(text);
         });
       }

@@ -76,9 +76,9 @@ The rules and decisions the code follows are in AGENTS.md too.
      one, like the QR ticket): not built; the admin's `user totp NAME` in the container is the way now.
   5. Recovery codes: not built. A lost device is `user totp off NAME`, then `user totp NAME`.
   6. The second step is optional (decided by the user, 2026-12-15). An account with no TOTP logs in as
-     before, and its QR code is given as it is (this reverses the 2026-12-14 rule that a QR ticket needs
-     TOTP: a stolen logged-in session can now make a device login without a code, for an account with no
-     TOTP). Once an account has TOTP, a new login needs its code: the password (as now). A GitHub or Google
+     before, but gets no QR code for another device: the 2026-12-14 rule stands (decided again by the user,
+     2026-12-15: a third person at the desk could take a logged-in session too easily, and a copied link can be
+     mailed). Once an account has TOTP, a new login needs its code: the password (as now). A GitHub or Google
      sign-in does not ask it (item 9, a TODO). A renewal of a live session does not ask again. Open: `POST /auth/api/token` (a week-long API token, made from
      a live login) needs no second step yet; the same argument applies, so the question is whether it
      should ask the code too, and whether the page's "new API token" needs it.

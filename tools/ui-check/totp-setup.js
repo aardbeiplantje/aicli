@@ -86,7 +86,7 @@ function serviceFor(state) {
         await p.waitForTimeout(400);
         if (!sc.start.fresh) {
           const note = await p.textContent('#totpnote');
-          check(/log out, then log in again/.test(note) && /sign in again first/.test(note), `${tag} an old sign-in is told to log in again`);
+          check(/too old for the set-up/.test(note) && /sign in again/.test(note) && !/log out/.test(note), `${tag} an old sign-in is told to sign in again (not to log out)`);
           check(await p.evaluate(() => document.getElementById('totpform').hidden), `${tag} and no code is asked for`);
         } else {
           const shown = await p.evaluate(() => ({

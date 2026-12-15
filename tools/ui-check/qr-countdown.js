@@ -22,6 +22,9 @@ const TTL = 6;
     route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ svg: SVG, url: 'https://ai.example.test/login.html#qr=check' + asked, ttl: TTL }) + '\n' });
   });
+  // the other-device button is enabled for an account with a second step (the page asks /auth/me)
+  await p.route('**/auth/me', route => route.fulfill({ status: 200, contentType: 'application/json',
+    body: JSON.stringify({ user: 'acme', totp: true, fresh: true }) + '\n' }));
   await p.goto(url + '/?token=' + token);
   await p.waitForFunction(() => document.getElementById('status').textContent.startsWith('session'), null, { timeout: 15000 });
   await p.click('#menu-btn');
@@ -62,6 +65,20 @@ const TTL = 6;
   await p.waitForTimeout(1200);
   check(await p.textContent('#qrcount') === '' && (await p.getAttribute('#qrimg', 'src')) === null,
     'close stops the count, and the box is reverted');
+
+  // a refused request says why and shows no picture: no empty white square
+  await p.unroute('**/auth/qr/new');
+  await p.route('**/auth/qr/new', route => route.fulfill({ status: 403, contentType: 'text/plain',
+    body: 'a two-step login is needed first\n' }));
+  await p.click('#qrnew');
+  await p.waitForFunction(() => document.getElementById('qrnote').textContent.includes('two-step'), null, { timeout: 10000 });
+  const refused = await p.evaluate(() => ({
+    shown: document.getElementById('qrbox').hidden === false,
+    imgHidden: document.getElementById('qrimg').hidden,
+    src: document.getElementById('qrimg').getAttribute('src'),
+  }));
+  check(refused.shown && refused.imgHidden && refused.src === null,
+    'a refused request shows its reason and no empty picture');
 
   check(errors.length === 0, 'no page errors (' + JSON.stringify(errors) + ')');
   await b.close();
