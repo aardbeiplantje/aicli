@@ -78,8 +78,8 @@ The rules and decisions the code follows are in AGENTS.md too.
   6. The second step is optional (decided by the user, 2026-12-15). An account with no TOTP logs in as
      before, and its QR code is given as it is (this reverses the 2026-12-14 rule that a QR ticket needs
      TOTP: a stolen logged-in session can now make a device login without a code, for an account with no
-     TOTP). Once an account has TOTP, a new login needs its code: the password (as now), and a GitHub or
-     Google sign-in (item 9). A renewal of a live session does not ask again. Open: `POST /auth/api/token` (a week-long API token, made from
+     TOTP). Once an account has TOTP, a new login needs its code: the password (as now). A GitHub or Google
+     sign-in does not ask it (item 9, a TODO). A renewal of a live session does not ask again. Open: `POST /auth/api/token` (a week-long API token, made from
      a live login) needs no second step yet; the same argument applies, so the question is whether it
      should ask the code too, and whether the page's "new API token" needs it.
   7. PAM's `pam_google_authenticator` was the other way to a second step. Not used (see AGENTS.md).
@@ -89,8 +89,11 @@ The rules and decisions the code follows are in AGENTS.md too.
      login is only as strong as the account's GitHub 2FA setting, and the token does not say whether 2FA was used.
      Open: a Google client and a GitHub OAuth app on the host (the redirect addresses; the Google consent screen's
      test user), a sign-in with each account's own login, whether a GitHub login should ask a TOTP code when the
-     account has one (decided 2026-12-15, item 9), and whether `POST /auth/api/token` (see 6) should ask a second step too.
-  9. The second step at a GitHub or Google sign-in (decided 2026-12-15; not built). When the verified address
+     account has one (a TODO, not decided: item 9), and whether `POST /auth/api/token` (see 6) should ask a second step too.
+  9. TODO: the second step at a GitHub or Google sign-in (not built; not decided). The user's view (2026-12-15):
+     the OAuth sign-in is designed without a second step, and the TOTP code is there against someone at the
+     keyboard, not against a session taken elsewhere. So a GitHub or Google sign-in does not ask the code, even
+     for an account with TOTP, and that stays unless this is taken up again. If it is, the design is: when the verified address
      belongs to an account with TOTP, the sign-in does not set the cookie: the callback keeps a pending login
      (a 256-bit token, only its hash kept, five minutes, used once) and redirects to `login.html` with it in
      the fragment (not in a URL the server logs). The page asks the code and posts `{pending, code}` to
