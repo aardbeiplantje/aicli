@@ -99,6 +99,85 @@ The rules and decisions the code follows are in AGENTS.md too.
   volumes are named or RAM, so compose makes no anonymous volumes; the old anonymous ones on
   a host are removed by hand (`docker volume rm`).
 
+## Open: invitations (auth)
+
+Decided by the user on 2026-12-15: copy-link invites, no mail. The admin copies a one-time link and
+sends it through their own mail or messenger. The mail options that were weighed are below.
+
+Why an invite at all: the Google and GitHub sign-in already signs in an existing account whose stored
+address the provider verified (`account_of_address`). An invite adds what that cannot do: create the
+account for a person the server does not know yet, with its name, address and roles set by the admin,
+claimable once, and only by the verified address.
+
+There is no admin portal yet. The admin acts in the auth container, as with `user add`. The commands
+call the functions a portal would call later.
+
+Admin side (`auth.pl`):
+- `invite NAME ADDRESS [ROLE...]`: refuses a NAME that is valid and free (no account of that name) and an
+  ADDRESS that no account has stored. Makes a 256-bit token and keeps only its SHA-256 and the invite
+  (name, address, roles, expiry) in `invites.json` (0600, in the volume, as the TOTP file is). Prints the
+  link once: `AI_AUTH_PUBLIC_URL` + `/login.html#invite=TOKEN`.
+- `invite list`: the open invites (name, address, expiry). No token.
+- `invite cancel NAME`: drops the open invite.
+
+Invitee side:
+1. The link opens `login.html`. The page reads the fragment (the server does not get it on the page
+   load, so nginx's log does not have it). It says which address to sign in with, and shows only the
+   providers the server has set up (`/auth/providers`, as now).
+2. The page POSTs the token in a body to `POST /auth/invite/start` with `{"token","provider"}`, never in
+   a URL (nginx logs URLs). The answer is the provider's authorize URL. The OAuth state
+   (`oauth_state_new`) keeps the invite's hash next to the provider and the nonce.
+3. The existing callbacks (`github_callback`, `google_callback`) find an invite on the state. The invite's
+   address must be one of the provider's verified addresses. GitHub: any verified address of
+   `/user/emails`, not only the first one (the current code takes the first). A mismatch is 403 and the
+   invite stays open, so the right address can try before it expires.
+4. On a match: create the account (`useradd -M -s /usr/sbin/nologin -U NAME`, the roles with `groupadd -f`
+   and `gpasswd -a`, `ensure_account_id`, the password left locked: the account signs in with the
+   providers only), store the address (`email_set`), delete the invite, `save_accounts()`, then
+   `oauth_login`. The sign-in is fresh, so the page can set up the second step (`t/198`) at once.
+
+Rules:
+- Token: 256 bits, base64url, only its SHA-256 is kept (as the QR tickets: `_ticket_key`).
+- Expiry: `AI_AUTH_INVITE_TTL`, default 3600 s, one hour (decided 2026-12-15).
+- One use: the invite is deleted when the account is made. A refused sign-in does not use it.
+- Kept across a restart (`invites.json`), unlike the QR tickets (memory only): an admin may make an
+  invite and restart the service. A file that cannot be read or parsed refuses the invite, as the
+  throttle and the secrets do.
+- Roles: none unless the invite names them (decided 2026-12-15). A role is a Unix group named `aicli-*`
+  (`valid_role`; `auth.pl role add`). No route checks a role today: nginx's gate needs only a login
+  (`/auth/verify` without `role=`). No roles are defined in the repository.
+- Second step: the invite does not set it up. The invitee sets it up on the page after accepting (the
+  sign-in is fresh, `t/198`), or the admin does it on the host (`user totp NAME`). Whether an invitee must
+  set it up before anything else is not decided (item 6 of "Open: the stack").
+- The public address for the link: `AI_AUTH_PUBLIC_URL`, set by compose from `PUBLIC_DOMAIN` as the
+  redirects are (decided 2026-12-15).
+
+Checks to write (`t/199_invite.t`, with the stubs of `t/195` and `t/196`):
+- admin: a taken name, a stored address, a bad name or address refused before any change; the token kept
+  only as its hash; the file 0600; the link printed once and `list` without the token; `cancel`.
+- start: an unknown, expired or used token refused; no provider set up is 503; the token in the body.
+- callback: GitHub with the invite's address among several verified ones; Google with its address; a
+  mismatch is 403 and the invite is still there; a match makes the account (a stub for `useradd`, the
+  roles, the stored address, a locked password), the cookie, and a second use is refused; an expired
+  invite refused; an open invite still there after a restart.
+- nginx: `/auth/invite/` is under the login zone's limit (as `t/193` does for the logins).
+- page: `tools/ui-check/invite.js`: the fragment shows the address and the buttons; no token in any request
+  URL; no buttons when no provider is set up.
+
+Not in this step: an admin page (it needs a role for admins, none is defined yet; `aicli-admin` is the
+likely name), an invite by mail, requests from people who are not invited.
+
+Mail: the options weighed on 2026-12-15, none chosen. Re-open when an invite must reach someone who cannot
+be given a link in person.
+- Cloudflare Email Sending on `purhie.aardbeiplantje.link`. Free: only verified addresses, and each one gets
+  Cloudflare's own verification mail first. Any recipient needs Workers Paid ($5 a month, per the docs). It
+  is SMTP (`smtp.mx.cloudflare.net:465`, user `api_token`) or REST. The apex of that domain has no SPF or MX
+  record (checked 2026-12-15), and `_dmarc` is `p=reject`. DKIM was not checked (no selector). Check the
+  onboarding in the dashboard before any mail is sent.
+- The Proximus relay (`relay.proximus.be`, 587, STARTTLS): not tried. It may take mail only from the
+  customer's own connection.
+- Another transactional provider: free tiers and terms not checked.
+
 ## Open: web interface
 
 - **Projects and `--root`:** built and tested with a fake docker and the socket
