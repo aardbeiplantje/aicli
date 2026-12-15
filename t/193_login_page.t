@@ -24,6 +24,18 @@ like($page, qr/<input id="qrcode" inputmode="numeric" autocomplete="one-time-cod
      "the QR box has the code field");
 like($page, qr/body: JSON\.stringify\(\{ ticket: qrTicket, code: code \}\)/, "the redeem sends the ticket and the code");
 like($page, qr/r\.status === 403/, "a 403 (no second step for the account) has its text");
+
+# the back button: a browser that is logged in and opens this page goes to the chat (GET /auth/me answers 200),
+# and a login replaces this page in the history (location.replace), so back does not show it
+like($page, qr/fetch\("\/auth\/me", \{ credentials: "same-origin", cache: "no-store" \}\)/,
+     "the page asks the session when it opens (GET /auth/me, not cached)");
+like($page, qr/if \(r\.ok\) \{ location\.replace\("\/"\); \}/, "a session goes to the chat with replace");
+like($page, qr/hash\.indexOf\("#qr="\) === 0/, "a ticket from another device is not checked for a session");
+like($page, qr/ev\.persisted/, "a page back from the browser's cache asks the session again");
+unlike($page, qr/location\.href = "\/"/, "no login leaves this page in the history (location.href)");
+my $replaces = () = $page =~ m/location\.replace\("\/"\)/g;
+is($replaces, 3, "the session check and the two logins (password and QR) use replace");
+
 my ($qrbox) = $page =~ m/(<div id="qrask".*?<\/div>)\s*<form/s;
 ok(defined $qrbox && $qrbox =~ m/id="qrerr"/, "the QR box's error line is in the box (not in the hidden form)");
 like($page, qr/function waitText\(r\)/, "one function makes the wait text");
