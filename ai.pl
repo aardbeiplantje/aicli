@@ -559,7 +559,7 @@ default the model's own), the seed (default 42) and the model (C<flux2-klein-4b>
 the service checks each model's sizes and steps). For C<minimax-h3-image>, C<expand> (C<true>, C<false>
 or empty for the server's default) sets its prompt expansion, and C<fast> (C<true> runs the fast linears;
 empty or C<false> is the exact path, the default). The same model, prompt, size, steps and seed give the same image. An edit: the image argument names a picture of the workspace (PNG, JPEG,
-GIF or WebP) that the prompt changes, by C<flux2-klein-4b> (the default) or C<qwen-image-2.1> (the models that edit; the output
+GIF or WebP) that the prompt changes, by C<flux2-klein-4b> (the default), C<flux2-klein-9b-nvfp4> or C<qwen-image-2.1> (the models that edit; the output
 keeps the picture's shape, the size is its pixel budget). The picture is written whole:
 the file it replaces goes to the undo journal first, and a failed request leaves
 nothing behind. Only with B<AI_IMAGE_URL> set.

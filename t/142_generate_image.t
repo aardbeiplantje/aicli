@@ -395,7 +395,7 @@ ok(!defined tools::offered_file('bash', ['ls'], $ws), "a tool that writes no fil
 
 # ---------------------------------------------------------------------------
 # an edit: a picture of the workspace goes to POST /v1/images/edits in base64, with the prompt and the size; the output keeps the
-# picture's shape; the model is flux2-klein-4b (the default) or qwen-image-2.1 (the models that edit here); the arguments are checked
+# picture's shape; the model is flux2-klein-4b (the default), flux2-klein-9b-nvfp4 or qwen-image-2.1 (the models that edit here); the arguments are checked
 # before anything is asked
 
 my $edit_ws = workspace();
@@ -436,13 +436,27 @@ my $edit_ws = workspace();
     is(slurp("$edit_ws/green.png"), $PNG, "the file is the PNG the service sent");
     @tools::CHANGES = ();
 }
+{  # flux2-klein-9b-nvfp4 asked for: an edit as the klein 4B's, to the edits path, with its model named in the request
+    @REQ = ();
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c',
+        ['make the cube red', 'red.png', '512x512', '4', '9', 'flux2-klein-9b-nvfp4', 'input.png']);
+    ok(!$err, "an edit with flux2-klein-9b-nvfp4 is made") or diag($err);
+    like($res // '', qr/wrote red\.png: 512x512, seed 9, \d+ bytes \(an edit of input\.png\)/, "the result names the edit and its source");
+    is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/images/edits', "an edit with flux2-klein-9b-nvfp4 goes to the edits path");
+    is_deeply($J->decode($REQ[-1]{data}),
+        {model => 'flux2-klein-9b-nvfp4', prompt => 'make the cube red', response_format => 'b64_json', size => '512x512', steps => 4, seed => 9,
+         image => MIME::Base64::encode_base64($PNG, '')},
+        "the request: the picture in base64, the prompt, the size, the steps and the seed");
+    is(slurp("$edit_ws/red.png"), $PNG, "the file is the PNG the service sent");
+    @tools::CHANGES = ();
+}
 {
     my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', 'input.png']);
-    like($err // '', qr/an edit takes flux2-klein-4b or qwen-image-2\.1/, "an edit with another model is refused");
-    # the FLUX.2 9B and dev models do not edit here yet: refused before anything is asked
-    for my $model (qw(flux2-klein-9b flux2-klein-9b-nvfp4 flux2-dev)) {
+    like($err // '', qr/an edit takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2\.1/, "an edit with another model is refused");
+    # the BF16 FLUX.2 9B and dev models do not edit here yet: refused before anything is asked
+    for my $model (qw(flux2-klein-9b flux2-dev)) {
         ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', $model, 'input.png']);
-        like($err // '', qr/an edit takes flux2-klein-4b or qwen-image-2\.1 .*model is '\Q$model\E'/, "an edit with $model is refused");
+        like($err // '', qr/an edit takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2\.1 .*model is '\Q$model\E'/, "an edit with $model is refused");
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', 'missing.png']);
     like($err // '', qr/no such file: missing\.png/, "an edit of a missing picture is refused");
