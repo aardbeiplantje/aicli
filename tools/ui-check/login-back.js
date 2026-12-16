@@ -23,6 +23,7 @@ const TICKET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
   // the answers of the auth service for the browser's session: 200 when logged in, else 401
   let session = 401;
+  let providers = { google: false, github: false };  // which sign-ins the server has set up (GET /auth/providers)
   await p.route('**/*', route => {
     const u = new URL(route.request().url());
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) + '\n' });
@@ -33,8 +34,10 @@ const TICKET = 'abcdefghijklmnopqrstuvwxyz0123456789';
         : route.fulfill({ status: 401, contentType: 'text/plain', body: 'unauthorized\n' });
     }
     if (u.pathname === '/auth/login') { session = 200; return json({ ok: true }); }
-    if (u.pathname === '/auth/providers') return json({ google: false, github: false });
+    if (u.pathname === '/auth/providers') return json(providers);
     if (u.pathname === '/auth/qr/peek') return json({ user: 'acme' });
+    // the sign-in with GitHub: the provider's round trip ends at the chat (a redirect, as the callback does)
+    if (u.pathname === '/auth/github/start') return route.fulfill({ status: 302, headers: { location: '/' }, body: '' });
     return route.fulfill({ status: 404, contentType: 'text/plain', body: 'not here\n' });
   });
 
@@ -75,6 +78,20 @@ const TICKET = 'abcdefghijklmnopqrstuvwxyz0123456789';
   await p.waitForTimeout(500);
   check(new URL(p.url()).pathname === '/login.html' && await p.isVisible('#qrask'),
     'a ticket from another device stays on the login page for the code, even when logged in');
+
+  // 5. a sign-in with GitHub from the login page: the login page is not kept in the history either, so back from
+  // the chat does not show it (the link would stack a new entry on the login page, and back would forward again)
+  session = 401;
+  providers = { google: false, github: true };
+  await p.goto(ORIGIN + '/');
+  await p.goto(ORIGIN + '/login.html');
+  await p.waitForFunction(() => !document.getElementById('github').hidden, null, { timeout: 10000 }).catch(() => {});
+  await p.click('#github');
+  await p.waitForURL(u => u.pathname === '/', { timeout: 10000 }).catch(() => {});
+  check(new URL(p.url()).pathname === '/', 'a sign-in with GitHub ends in the chat (' + p.url() + ')');
+  await p.goBack();
+  check(!/login/.test(p.url()), 'after a sign-in with GitHub, back does not show the login page (' + p.url() + ')');
+  providers = { google: false, github: false };
 
   check(errors.length === 0, 'no page errors (' + JSON.stringify(errors) + ')');
   await b.close();

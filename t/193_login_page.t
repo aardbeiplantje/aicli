@@ -35,6 +35,11 @@ like($page, qr/ev\.persisted/, "a page back from the browser's cache asks the se
 unlike($page, qr/location\.href = "\/"/, "no login leaves this page in the history (location.href)");
 my $replaces = () = $page =~ m/location\.replace\("\/"\)/g;
 is($replaces, 3, "the session check and the two logins (password and QR) use replace");
+# the sign-in links (Google, GitHub) replace this page too: a plain link would keep it in the history
+like($page, qr/\["google", "github"\]\.forEach/, "the sign-in links get the replace handler");
+like($page, qr/if \(ev\.button !== 0 \|\| ev\.ctrlKey \|\| ev\.metaKey \|\| ev\.shiftKey \|\| ev\.altKey\) \{ return; \}/,
+     "a modified click (a new tab) keeps the link's own behaviour");
+like($page, qr/location\.replace\(ev\.currentTarget\.href\)/, "a sign-in link replaces this page with its address");
 
 my ($qrbox) = $page =~ m/(<div id="qrask".*?<\/div>)\s*<form/s;
 ok(defined $qrbox && $qrbox =~ m/id="qrerr"/, "the QR box's error line is in the box (not in the hidden form)");

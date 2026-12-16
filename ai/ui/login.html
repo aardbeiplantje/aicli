@@ -74,6 +74,16 @@ fetch("/auth/providers", { credentials: "same-origin" }).then(function (r) {
   });
   document.getElementById("or").hidden = !any;
 }).catch(function () { /* no list: no buttons */ });
+// the sign-in with Google or GitHub replaces this page in the history: a plain link would keep the login page
+// before the chat, and back would show it, then forward it again. A new tab (a modifier key, the middle button)
+// keeps the link's own behaviour.
+["google", "github"].forEach(function (name) {
+  document.getElementById(name).addEventListener("click", function (ev) {
+    if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) { return; }
+    ev.preventDefault();
+    location.replace(ev.currentTarget.href);
+  });
+});
 // a login from another device: the QR code of a logged-in browser (#qr=TICKET, not sent anywhere
 // but here). The ticket is asked about (peek: nothing used) and used only when the user confirms.
 var qrTicket = null;
