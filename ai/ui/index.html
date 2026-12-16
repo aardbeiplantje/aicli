@@ -2668,11 +2668,12 @@
         if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not deleted"); }); }
       }).catch(function () { add("error", "the chat does not answer"); });
   });
-  // the login ends here (the session is revoked at the auth service); the login page after it
+  // the login ends here (the session is revoked at the auth service); the login page after it. location.replace,
+  // so the chat is not kept in the history: back after a logout does not show the chat again
   document.getElementById("logout").addEventListener("click", function () {
     fetch("/auth/logout", { method: "POST", credentials: "same-origin" })
       .catch(function () { /* the page goes to the login anyway */ })
-      .then(function () { location.href = "/login.html"; });
+      .then(function () { location.replace("/login.html"); });
   });
 })();
 </script>
