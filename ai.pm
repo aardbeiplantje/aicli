@@ -6870,6 +6870,16 @@ sub _write_whole {
 # workspace (image) it is an edit of that picture by the prompt (flux2-klein-4b, the default, or qwen-image-2.1): POST
 # /v1/images/edits with the picture in base64. The server makes one image at a time; a 1024 x 1024 image takes about 30
 # seconds (about 40 with flux2-klein-4b, 2.5 minutes with qwen-image-2.1).
+# A picture the image tool made goes to the model with the next message, as the image tool's own picture does (image_4e0b): the model
+# gets it without a second call. The turn has no image tool from here on (request, $ai::TURN_PICTURES).
+sub attach_generated {
+    my ($to, $png) = @_;
+    return if $tools::ASYNC;  # a sub-agent cannot look at pictures (image_4e0b)
+    push @tools::IMAGES, {path => ai::to_text($to), mime => 'image/png', data => MIME::Base64::encode_base64($png, '')};
+    $ai::TURN_PICTURES = 1;
+    return;
+}
+
 sub generate_image_3a7c {
     my ($t_args) = @_;
     my ($prompt, $out, $size, $steps, $seed, $model, $image, $expand, $fast) = map {utils::trim($t_args->[$_] // '')} 0 .. 8;
@@ -6954,6 +6964,7 @@ sub generate_image_3a7c {
         my $path = _path($to);
         die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
         _write_whole($path, $png, 'generate_image', $to);
+        attach_generated($to, $png);
         my $what = defined $picture ? " (an edit of $image)" : length $model ? " ($model)" : '';
         # the caption the server expanded the prompt to (minimax-h3-image with its expander), when it did
         my $revised = ref($reply) eq 'HASH' && ref($reply->{data}) eq 'ARRAY' && ref($reply->{data}[0]) eq 'HASH'
@@ -7099,6 +7110,7 @@ sub _finish_qi1 {
     my $path = _path($to);
     die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
     _write_whole($path, $png, 'generate_image', $to);
+    attach_generated($to, $png);
     my $shown = $size // $r->{job}{options}{size} // '?';  # (a MiniMax picture with no size asked: the server's, from the job's state)
     return ai::to_bytes("wrote $to: $shown, seed $seed, ".length($png)." bytes (".($model // 'qwen-image-1').")\n");
 }
