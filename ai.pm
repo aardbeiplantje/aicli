@@ -1691,9 +1691,27 @@ sub request_stamp {
         request_user(), substr(Digest::SHA::sha256_hex($body // ''), 0, 16));
 }
 
+# Set for a turn that carries pictures (chat_completion). The request then gets a note on its last user message: the picture is
+# shown as it is, and it is not cropped, resized or converted unless the user asks for that. The note is added to a copy of the
+# messages, so the stored conversation and its system prompt do not change.
+our $TURN_PICTURES = 0;
+sub picture_note_msgs {
+    my ($msgs) = @_;
+    return $msgs unless $TURN_PICTURES;
+    my @m = @$msgs;
+    my $last;
+    for my $i (0 .. $#m) { $last = $i if ($m[$i]{role} // '') eq 'user' }
+    return $msgs unless defined $last;
+    my %u = %{$m[$last]};
+    $u{content} = to_text($u{content}) . "\n\n(The picture with this message is shown to you as it is. Do not crop, resize or convert it "
+                 ."unless the user asks for that; the convert tool is for what the user asks.)";
+    $m[$last] = \%u;
+    return \@m;
+}
+
 sub request_completion {
     my ($msgs, %o) = @_;
-    my $req = build_request($msgs);
+    my $req = build_request(picture_note_msgs($msgs));
     return ('', "ERROR: no raw prompt format known for model '".($SESSION_MODEL // '')."' (AI_RAW)", {})
         unless defined $req;
     log::info($req);
@@ -2426,6 +2444,7 @@ sub chat_completion {
     return 0 if over_budget();
     jobs::deliver();
     my $pic = picture_turn($input);
+    local $TURN_PICTURES = @{$pic->{pictures}} ? 1 : 0;
     append_messages({role => 'user', content => to_text($input), (@{$pic->{pictures}} ? (images => $pic->{pictures}) : ())});
     my $chat = current_label();
     # the pictures are shown to the user in the chat, whether or not a model looks at them
