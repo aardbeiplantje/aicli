@@ -5422,8 +5422,8 @@ sub req {
     $req->{stream_options} = {include_usage => $Types::Serialiser::true}
         if ($::ORIG_ENV{AI_USAGE} // 1);
     # the tools, natively: the server turns the model's calls into tool_calls
-    # (a picture turn has no image tool: the picture is already in the message, a second look only repeats it)
-    $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image'] : []))
+    # (a picture turn has no image or ocr tool: the picture is already in the message, a second look or a text read only repeats it)
+    $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'ocr'] : []))
         if ai::native_calls();
     # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
     $req->{tool_choice} = 'none' if $ai::ANSWER_ONLY and $req->{tools};
