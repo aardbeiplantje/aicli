@@ -371,6 +371,227 @@ The slow tools are jobs (AGENTS.md, "Jobs"). Open:
   with pending jobs is kept (`_idle_check`); a job that never ends keeps its worker until the job's own
   timeout ends it (`AI_3D_TIMEOUT`; `AI_IMAGE_TIMEOUT`, `AI_SPEECH_TIMEOUT`, `AI_AUDIO_TIMEOUT`: an hour each).
 
+## Open: usage, context and billing per account
+
+Not built. Per account, and billing-grade: the counts are exact records a bill can be made from (per-account billing is
+assumed). The account's view is what it used in the last 5 hours and in the last 7 days. There is no limit yet. Context
+analytics says what fills each request.
+
+**What exists.** Per session, in the file `usage`: requests, prompt and completion tokens, the tools' calls and seconds
+(`record_usage`, `tool_stat`). Nothing there has a time, so no window can be made from it, and `/usage reset` clears it,
+so it cannot be the account's count. The API's cached prompt tokens and llama.cpp's timings are read but not kept; the
+reasoning tokens are not read at all. Not counted anywhere: bytes, request size, pictures sent, tool CPU, storage, the
+service jobs' time, speech audio.
+
+**What is counted.** Total tokens is the headline. The other columns are its parts, or other units kept apart:
+- **New prefill:** prompt tokens the server had to compute (the prompt minus the cached ones).
+- **Cached prefill:** prompt tokens from the cache (`prompt_tokens_details.cached_tokens`, llama.cpp `cache_n`,
+  Anthropic `cache_read_input_tokens`). Anthropic's `cache_creation_input_tokens` is a column of its own.
+- **Sent:** prompt tokens as the request has them (new plus cached). Kept beside the others: it is what a plain sum of
+  the API's numbers gives, and it overstates the work (example below).
+- **Output:** completion tokens, of which **thinking**: the server's `reasoning_tokens` when it sends them, else an
+  estimate from the thinking's characters (marked `~`).
+- **Images:** pictures sent and their tokens (an estimate: `chars_of` takes 6000 characters a picture).
+- **Request size:** the body's bytes for each request (its messages and tool schemas too). Per window: the count, the
+  mean and the largest.
+- **Bandwidth:** bytes the agent sends and receives: model requests, the page (events out; uploads and `GET /file` in),
+  web fetch and search, the job and speech services, live audio. Headers are not counted.
+- **Storage:** two numbers. Stored now: the account's project files and the sessions of its projects (walked, cached
+  60 s). Written in the window: new bytes of file contents from the file tools, uploads, job results and undo copies.
+- **CPU:** seconds of tool children (bash, perl, grep, convert, the file tools' forks). In `loop::_child_done`, from
+  `POSIX::times()` (its child fields) read around the `waitpid`: exact per child, 10 ms resolution. The chat's own CPU
+  per turn from `times()`. The master's serving, per request: `times()` around each request it handles, charged to the
+  account of that request. The box's CPU: the whole machine's busy share from `/proc/stat`, sampled every 10 s, set beside
+  the accounts' seconds, so idle and unattributed CPU show.
+- **GPU:** the server's compute seconds, from llama.cpp's `prompt_ms` and `predicted_ms`. These are the server's own
+  times, not a GPU counter. Cloud providers report none: recorded as absent. Service jobs (image, audio, 3D, speech)
+  record their wall seconds, since their GPU time is not reported.
+- **Speed:** tokens over seconds, summed in the window (new prefill over prompt seconds, output over generation
+  seconds). Not an average of rates.
+
+**Which tokens.** An agent loop sends the whole conversation with each request. Example: 20 requests, the prompt starts at
+10k tokens and grows by 1k with each one. Input sent: 20 x 10k + 1k x (0 + ... + 19) = 390k. New prefill, with the earlier
+conversation in the cache: 10k + 19 x 1k = 29k. The headline is **total tokens**, as providers count and bill them: input
+(cached included) plus output (thinking included). New prefill is the box's own work, kept beside it for capacity planning.
+It is not what an account is billed.
+
+**Context analytics.** What fills the context of each request, in parts, so that "why is it full" has an answer. The
+parts are measured from the strings the request is built from, before it is sent:
+- **System:** `system.base` (the session's stored prompt), `system.project` (the project's AGENTS.md,
+  `project_instructions()`), `system.context` (the workspace and locale lines of `prompt_context()`), and
+  `system.template` (the text tools section; text-call mode only).
+- **Tools:** the native schemas (the `tools` field of the request, `tools::native_list()`). `tools.builtin` is aicli's own,
+  with the size of each tool. `mcp` is the schemas of external MCP servers. aicli has no MCP client today (no code, no
+  config), so the column is zero until one exists. The plan does not invent one.
+- **Messages:** `user.text`, `user.pictures`, `user.jobs` (the results of jobs), `assistant.text` (the answer without its
+  thinking, which the chat does not keep), `assistant.calls` (the names and arguments of the calls), `results.<tool>`
+  (each result under the tool that made it), `summary` (the compaction summary and the pinned first request).
+- **Overhead:** the server's prompt total minus the parts: the chat template's tokens, role markers, the call wrapping.
+  It is the difference to what the server counted, so nothing is guessed there.
+
+Tokens per part: characters over the model's `chars_per_token` (learned per model), scaled so that the parts plus the
+overhead equal the server's prompt count. Characters are exact; tokens are estimates, marked `est` when the server reported
+no prompt count. A picture is estimated at 1500 tokens (`chars_of`'s 6000 characters).
+
+**Prefix and cache breaks.** The system and the tools are the start of every request of a session. Their bytes are hashed
+per request (16 hex digits, like the request stamp's `sum`). A hash that changes within a session is a cache break: the
+analytics counts them and shows why the cache missed (the prefix changed, or the cached tokens fell). This checks the
+AGENTS.md rule ("never rewrite the start of a conversation") on real requests, not only in `t/90`.
+
+**Thinking is not context.** The chat keeps the answer without its thinking, so the thinking tokens count as the output of
+their request and never as prompt later.
+
+**Store.** Each request's line in the ledger carries one object `ctx` (about 20 numbers, no text). The master keeps each
+session's last request in memory (read back from the ledger's tail at start) for the page's "now" view. The daily rollups
+keep the parts' sums per account, so the account's history of its context mix is there too.
+
+**Where it is stored: files in the state volume, not Redis.** Redis, or any server, is the wrong tool at this size and for
+this use:
+- The stack already keeps its account state as files in the volume: `auth.pl` has the passwords, the throttle, the second
+  steps' secrets and the revocation list there. Billing records beside them share their backup and their failure domain.
+  No new container, no new secret, no new CPAN module.
+- The size is small. A request line is about 0.5 KB with `ctx` (an estimate, to be measured). 1,000 requests a day for an
+  account is about 0.5 MB a day raw; a daily rollup is about 100 bytes a model a day.
+- One writer per account (the master; the terminal's own lines behind `flock`). That is the concurrency Redis would give.
+- Redis is the right tool for live counters shared between processes or hosts, for example to refuse a request at the
+  moment it is made across several agents. That is a later decision (below). Even then it would hold the live counts, not
+  the bill: a bill needs records that a memory store can lose.
+- The next step, if reports outgrow the files: SQLite through `DBD::SQLite` (Debian `libdbd-sqlite3-perl`; needs your
+  approval, as `libcrypt-rijndael-perl` did). `ledger.pm` is the only module that touches the store, so the change stays there.
+
+**Design.**
+- **A ledger per account:** `$BASE_DIR/usage/<account>.jsonl`, one line per request, per tool run that used CPU or wrote
+  bytes, per job end and per speech call. Keys: time (epoch seconds), session name, provider, model, the numbers above,
+  and `est` for an estimated number. The account is the first part of the project's directory (what `_owns` compares),
+  `local` for a terminal chat with no project. No prompt text, no file names, no address: the account ID only.
+- **One writer per ledger.** A worker emits a `usage` event and the master's `_worker_event` writes it (a worker does not
+  write the state directory). The terminal chat writes its own. An append takes `flock` (core `Fcntl`) and writes one line.
+- **Rolling windows:** now minus 5 hours, now minus 7 days. The master keeps the sums in memory: rebuilt from the file at
+  start, an entry leaves the sums when its time passes. A page state never reads the file.
+- **Retention:** raw lines for 8 days. A day's raw lines are removed only after its daily rollup is written (a temp file,
+  then a rename; see Billing). Checked at start and hourly.
+- **`/usage reset` does not touch the ledger:** an account cannot reset its own count.
+- **Failed or cut requests:** their bytes count (they were sent). Tokens count only when the server reported them.
+  Each retry is a request of its own, and re-sends the prompt.
+- **`AI_USAGE=0`** (no usage from the API): the numbers are estimates and are marked `est`.
+
+**Billing (per account).** The account pays for what its projects' sessions do: chats, sub-agents, tool runs, jobs, speech
+and the page's traffic. The `local` account (the terminal with no project, the operator) is not billed.
+- **Prices are the operator's, not the account's, and not in the repo:** a file `$BASE_DIR/prices.json`. Per provider and
+  model: three rates per million tokens, by class: new input, cached input (lower than new input), and output (thinking
+  included). A fourth rate for cache writes, where a provider charges for them (Anthropic does). The sold unit is the total
+  token count, priced by these classes. Per job: per image, per second of audio,
+  per 3D model, per second of speech. Per GB of bandwidth, per GB-month of storage, per second of CPU and of server compute
+  (zero by default). Each entry has a `from` day, and a day is priced with the entry in effect that day, so a price change
+  does not rewrite the past.
+- **The ledger holds counts, never money.** A bill is a period's counts times its prices.
+- **Records are not edited.** A raw line is appended, and is removed only once its day is in a daily rollup. Each record
+  has an id (the request stamp with its attempt; for jobs and speech, the job's id). The rollup skips ids it has already
+  counted, so a replayed event is not counted twice.
+- **Daily rollups:** `$BASE_DIR/usage/<account>.days.jsonl`, one line per UTC day and model, with all counts (the estimated
+  ones apart, see below) and no ids. Kept for good: about 100 bytes a model a day. A day's rollup is written (temp file,
+  then a rename) before its raw lines are pruned, so a crash in between counts the day once.
+- **Periods are UTC days and months.** The page shows the account's time zone; a bill does not depend on it.
+- **Estimates are marked and kept apart:** a count that is estimated (`AI_USAGE=0`, thinking tokens, pictures, the context
+  parts) is in its own column. Whether a bill charges it is a decision (below).
+- **What the account cannot do:** write the ledger (a worker has no write right to the state directory, and no tool path
+  leads there: test it), reset it (`/usage reset` does not touch it), or delete its records. Deleting the account
+  (`auth.pl user del`) keeps its rollups.
+- **Remote agents:** a job on an agent runs on the user's own machine. Its numbers (CPU, storage, bandwidth of the job)
+  reach the broker with the job's result and go to the account's ledger there. That is a later phase. The broker can
+  only take what the agent reports, and whether those numbers are billed is a decision (below).
+
+**Where it shows.** The page: a table in the menu, measures as rows, `5 h` and `1 w` as columns, and "the oldest counted
+request leaves at HH:MM" in the account's time zone. `GET /usage` for the page's account, as the other routes. The
+terminal: `/usage` adds the account's two windows under the session's. Not in the prompt: the model does not see it.
+
+**Phases** (each with its tests; the next free test numbers are `t/203` on). The prices and the box's costs are not needed
+for phases 1 to 5; phase 6 shows counts, and says the price is missing, until they are in their files:
+1. **Capture.** `request_completion` keeps the bytes, timings, reasoning, cache creation, pictures, request size, the prefix
+   hash and the context parts (`ctx`); `loop::_child_done` reads the CPU, and the master `times()` per request; `jobs::_finish` and the speech calls keep seconds
+   and bytes. Tests: a fake stream with llama.cpp timings, OpenAI cached tokens, Anthropic cache read and creation, reasoning
+   tokens; a stream with no usage (marked estimate); a child that burns CPU and one that sleeps; the parts with the overhead
+   as the rest add up to the server's prompt count; a result counted under its tool's name; the prefix hash the same for the
+   same system and tools, and changed by one tool's schema.
+2. **`ledger.pm`:** `add` (with the id), `window`, `rollup(day)`, `prune` (only days already in a rollup), the `flock`, the
+   line format; a bad line is skipped; no file means zero. Its file goes in the Dockerfile's `COPY` lines (`t/106` checks
+   them). Test `t/203_ledger.t`: the window's edge, accounts kept apart, two writers, a replayed id counted once, the rollup
+   before the prune, a rollup whose prune crashed counted once, the clock injected.
+3. **Master and terminal:** the `usage` event, the lines of `/usage`, the reset that leaves the ledger. Test `t/204`.
+4. **Context views:** the page's context panel (the session's last request by part, with bars; the tool results by tool;
+   the cache breaks), and the same lines in `/context`. Tests `t/205` and `tools/ui-check/context.js`.
+5. **Page account view:** the state's window sums, `GET /usage` for the page's account, the menu table; one account never
+   sees another's (as `t/129`). Tests `t/206` and `tools/ui-check/usage.js` in headless Firefox.
+6. **Billing:** `prices.json` (its checks and the `from` days), the bill of a period (counts and cost per model and
+   measure), `GET /usage/bill?month=YYYY-MM` for the account, and the same report for the operator on the command line.
+   Test `t/207_bill.t`: a price change does not rewrite past days; a month across the UTC midnight; estimates in their own
+   column and not charged by default; a cached token is priced at the cached rate and a new one at the new rate; a model
+   with no price shows its counts and says the price is missing.
+7. **Storage walk:** cached 60 s, at most 100,000 files; past that the number is marked partial. Test on a tree of known size.
+8. **Docs:** README (`/usage`, the context, the bill, the page), AGENTS.md (Layout: `ledger.pm`; Status; the test table),
+   and this item moved to Status.
+
+**Decisions to confirm** (per-account billing settles the account as the unit):
+1. **Store:** files in the state volume, not Redis; SQLite later if the reports need it. [files]
+2. **Windows:** rolling 5 hours and 7 days, not fixed blocks. [rolling]
+3. **Headline (decided):** total tokens, as providers count them. Cached, thinking and new prefill are shown beside it.
+   **Cached input is priced lower than new input (decided).**
+4. **Prices:** you give the rates per million tokens per model (new input, cached input, output, and cache writes if a
+   provider charges for them), and the per-job rates. I will not invent them. Until then a bill shows counts and no cost.
+5. **Estimates in a bill:** charge only the reported counts, and show the estimated ones without a charge? [yes]
+6. **Periods:** UTC days and months for bills. [UTC]
+7. **Context in cost:** show each part's share of the prompt, or split the cost of new prefill across the parts pro rata
+   (an approximation)? [share only, first]
+8. **Deleted accounts:** keep their rollups with no end date? [keep]
+9. **Limits:** none for now. A limit needs the same counts checked at request time. That is where shared live counters
+   (Redis or the broker) would come in, if several hosts serve one account. [count and bill only]
+
+**Risks.** Cloud numbers are the provider's usage, not our GPU. GPU seconds exist only for llama.cpp servers; the GPU time of
+the image, 3D and speech services is unknown. Thinking tokens are estimated unless the server counts them. The master's own
+CPU is attributed per request (see the CPU bullet), and the box's other CPU is shared. Storage walks cost disk reads on big trees: that is why they are cached. The context parts are
+exact in characters and approximate in tokens: the per-model ratio is a guess for JSON schemas, which are denser than
+prose. A remote agent's numbers are billed as it reports them, which is a trust decision, not a measurement.
+
+## Open: selling capacity from this box (the statistics)
+
+Assumed: the account's usage is sold, and the box (one Strix Halo machine, AMD gfx1151, 128 GB of unified memory) is the capacity.
+The unit sold is total tokens, as other providers charge, priced by class: new input, cached input (lower), output. The NPU is left out; the CPU is in. Prices are
+an operator file, as in the usage plan; so are the box's costs. The ledger keeps counts. Five layers, from the hardware up:
+
+- **The box (device truth, not the server's word).** GPU busy percent, sampled every 10 s from the driver's sysfs
+  (`gpu_busy_percent` on the AMD device), with memory in use (VRAM and GTT). Power and temperature where the driver shows
+  them (a wall meter, if there is one, is the only true power). The CPU's busy share of the whole machine (`/proc/stat`), and per process (the master, each worker, the model servers).
+  Unified memory: the GPU and the CPU share one 128 GB RAM, so memory is one number, with its parts (model weights, KV
+  cache, the rest). The headroom is 128 GB minus what the loaded models and their caches take. Cold model loads,
+  container restarts, throttling, free disk. Not checked: whether the container can see these files, and whether llama.cpp
+  was started with `--metrics`. The `/metrics` route and `/slots` give queue, KV cache use and the requests deferred.
+- **The service (per model and per service).** Prefill and decode tokens per second at the concurrency actually seen.
+  Time to first token and end-to-end time as histograms per hour (p50 and p95 come from the buckets; raw values are not
+  kept). Queue wait: the time before the server takes a request. In flight: the peak per hour, a day-by-hour heatmap. Errors by
+  class (429, 5xx, timeout, context too long, stopped by the user), and retries. Cache hit rate: cached over prompt tokens,
+  the biggest capacity saving, and at the lower cached rate it also sets the revenue per token. Speech: real-time factor and live lag. Jobs: time and failures per kind.
+- **The buyers (per account).** The 5 h and 1 w total tokens first, then the other resources (the usage plan): the CPU
+  seconds too. The mix: models, services, share of
+  GPU seconds in the window. Context efficiency: prompt size, cache rate, cache breaks (the context analytics). Fair share
+  under contention: the GPU share an account had in busy hours and the wait it got. Accounts: new, active, requests per
+  account per day (the rollups; the account list from `auth.pl`).
+- **The economics (operator inputs, not prices).** Cost per GPU hour (depreciation, power, space) from an operator file
+  like `prices.json`. Idle cost: unsold GPU hours times that cost, the number that says whether the box pays. Cost per
+  million total tokens at the measured throughput and utilization (computed, not stored), set against the providers'
+  per-token prices. Break-even utilization: the share of
+  hours that must be sold for the cost to be covered at the price file's rates. Headroom: the tokens per second at
+  saturation against the busiest hour. Saturation is only measured by a load test, which the stack does not have yet.
+- **The promise (what a buyer is told).** Endpoint availability from outside (a synthetic check through nginx, every
+  minute), not from the box. Per model: the time-to-first-token and speed targets, and the share of requests that met them.
+
+**Contention is the number a seller needs most.** The GPU serves chat prefill, speech, vision and the jobs at once. The
+log of 2026-12-12 shows it: 12 s of audio took 30 s behind a 13,892-token prefill. So the queue wait is attributed to the
+service that held the GPU, per hour, so that one service's load can be seen against another's latency.
+
+**Build order** (cheapest with the most value first): the GPU and CPU busy shares from the box, and the first-token and queue times from
+the chat's own timing; the per-account GPU seconds (phase 1 of the usage plan); the cache rate and the idle share; then the
+economics, which need the box's cost numbers. The buyers see only their own numbers; the box's numbers are the operator's.
+
 ## Ideas, not started
 
 - **Sub-agent roles:** a config file with endpoints and models, a `role`
