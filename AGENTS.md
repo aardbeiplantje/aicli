@@ -912,6 +912,19 @@ that fails sets the marker file `failed` in the session dir (`_failed()`, `faile
 `{restart => 1}` (the worker queues it, `ui::input()` passes it, `chat_loop` runs it in the turn
 flow). Only the last turn of a session can be restarted, and only while nothing came after it.
 
+`redo` (the page's redo button, `POST /redo`) makes the last request again with its answer taken out. The page's button shows
+"ok" and "cancel" on the first click, and is enabled on the last exchange only, as revert is. The worker queues `{redo => 1}`
+(`worker::_message`, refused with "wait for the answer" while a turn runs); `ui::input()` passes it and `chat_loop` runs
+`redo_turn()` (ai.pm): the messages after the last `is_user_input` are archived, the chat is written without them, the `failed`
+marker is cleared, their jobs are dropped (`jobs::drop`), a `redo` event tells the page to take the answer off (the question's
+pictures stay), and `run_turn()` makes the request again. t/159_redo.t.
+
+A tool's result on the page is a summary line (`output: N lines, X KB`) that opens to the whole output on a click, with a
+download button. Up to `AI_TOOL_INLINE` bytes (64 KB) the whole output goes in the event (`full`); a larger one is kept in
+`<session>/outputs/<call id>.txt` and fetched by `GET /output?session=&id=[&download=1]` (`ui::_output`, with the owner check
+of `_file`). The model still gets the cut copy (`AI_TOOL_MAX_OUTPUT`). Helpers: `output_key`, `output_summary`, `output_view` in
+ai.pm; `$LAST_OUTPUT` is set by `execute_tool`. t/157_tool_output.t.
+
 ## Sessions
 
 `meta` (JSON lines, `record_meta()`, `meta_of()`): the thinking and the usage line of each kept
@@ -1059,7 +1072,9 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/163_job_watch.t` | a job the model only asks about, in native calls and in the text: a turn whose calls are all checks of running jobs gets one answer in text (asked with `tool_choice none`; a call in it is not run) and ends; a check of a job that is done, a cancel and a turn with another call go on with the model; `jobs::watching` with no calls |
 | `t/162_jobs.t` | jobs (package jobs): a call answers its job's id at once, parallel jobs, the cap (AI_MAX_JOBS), a result delivered once (a user message with the id and state), a failed job, a cancel (the job tool; a late answer is nobody's), the job tool's list, status and refusals, the wake of an idle chat and no wake of a busy one, a start that dies takes no slot, a local job ends with the process, and a remote one is cancelled in its service too, the web master's idle check keeps a worker with jobs |
 | `t/160_highlight.t` | syntax highlighting: the languages (tags, extensions), the tokens of each language (lossless, the classes), the lines, the terminal colours; diffs as rows (`ai::diff_rows`: the old or new text per line, the gaps, the maximum) and as the terminal draws them; the page's `diff` event (show_changes with an event sink, a binary file by its name); with node: the page's highlighter gives the same tokens as highlight.pm |
+| `t/159_redo.t` | the redo of the last request: its answer is taken out (archived), the question stays once, and the request is made again; `redo_turn()`.
 | `t/158_model_view.t` | the 3D view of a model on the page: `/viewer.js` and the `.js` files of `ai/ui/vendor/three` behind the login (nothing else of that directory, no `..`), `GET /file` sends a `.glb` and an `.stl` as downloads, the page's import map and no script from outside, the vendored files as `NOTICE` names them (checksums, no other `.js`, the MIT license); with node: the parsers of the viewer (a binary STL, a glTF with its own data, a glTF with a web address: no request leaves the page) |
+| `t/157_tool_output.t` | a tool's output on the page: the summary line, the whole output inline up to `AI_TOOL_INLINE`, and a larger one fetched by `/output` (`ui::_output`).
 | `t/157_voice_tools.t` | transcribe (the multipart request: the file, the language, the task; the text; no text; a 413 said as the size sent; refusals), voices (the names and their words, a filter, none), create_voice (the request; a name the service has, a refusal with its reason; refusals) |
 | `t/146_generate_audio.t` | the generate_audio tool: the clip is a job (`POST /v1/audio/jobs`, its states polled, its WAV fetched) and the WAV written whole and journaled, a name taken goes to the next free one, the request (the seconds, steps and seed, the defaults), the refusals (no request made), a busy (429) or failed job and a non-WAV answer leave no file, the file offered |
 | `t/143_speech.t` | the speech tool: the WAV written whole (a temp name renamed when whole), a name taken goes to the next free one and the file there stays, the request, the default name, the refusals (no request made), an answer that is not a WAV leaves no file, the file offered |
