@@ -2481,8 +2481,20 @@ sub vision_label {
     my $flag = $::ORIG_ENV{AI_VISION} // '';
     return undef if length($flag) and !$flag;
     return current_label() if current_vision();
+    return vision_default();
+}
+
+# the vision models the server lists for the chat's provider, as labels (provider/id), in order
+sub vision_models {
     my $prefix = "$AI_PROVIDER/";
-    my @seen = grep {index($_, $prefix) == 0 and grep {$_ eq 'vision'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+    return grep {index($_, $prefix) == 0 and grep {$_ eq 'vision'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+}
+
+# the vision model that is used when none is chosen for a picture: AI_VISION_MODEL when it is listed (a label or an id), else
+# Qwen3.5-4B when it is listed, else the first listed. undef when none is listed.
+sub vision_default {
+    my $prefix = "$AI_PROVIDER/";
+    my @seen = vision_models();
     my $want = $::ORIG_ENV{AI_VISION_MODEL} // '';
     if (length $want) {
         my ($named) = grep {$_ eq $want or $_ eq "$prefix$want"} @seen;
@@ -2491,6 +2503,15 @@ sub vision_label {
     # the default (the user's decision, 2026-12-04): the small tower, Qwen3.5-4B; its 27B and 35B towers take about 5x as long
     my ($four) = grep {m{\bQwen3\.5-4B\b}} @seen;
     return $four // $seen[0];
+}
+
+# the listed vision model a name picks (its id, or its label), undef when it is not one
+sub vision_pick {
+    my ($name) = @_;
+    return undef unless length($name // '');
+    my $prefix = "$AI_PROVIDER/";
+    my ($hit) = grep {$_ eq $name or $_ eq "$prefix$name"} vision_models();
+    return $hit;
 }
 
 # The pictures of a message and the model that sees them for this turn: {found, by, pictures}. found: the pictures the message names
@@ -6333,6 +6354,18 @@ EOb
         # would stay in the conversation
         available => sub {ai::vision_allowed() ? 1 : 0},
     },
+    look => {
+        description => "ask a vision model about a picture of the workspace (PNG, JPEG, GIF or WebP) and get its answer: the picture is sent to that model only, you get its text. The question is what to ask (empty: describe the picture). The model is empty for the default (the chat's own model when it sees pictures, else AI_VISION_MODEL, else Qwen3.5-4B); give another vision model's id as the server's models list shows it (for example gemma-4-26B-A4B-it) to ask that one instead",
+        syntax => "///LOOK_6d2e+EO_a83f+EO_0c51+EO_e7b9\n{{path}}\nEO_a83f[LENGTH({{path}})]\n{{question}}\nEO_0c51[LENGTH({{question}})]\n{{model}}\nEO_e7b9[LENGTH({{model}})]\nLOOK_6d2e",
+        properties  => {
+            "path"     => {type => "string", description => "The picture file in the workspace"},
+            "question" => {type => "string", description => "What to ask about the picture; empty: a description"},
+            "model"    => {type => "string", description => "The vision model's id, as models lists it; empty for the default"},
+        },
+        required => ["path"],
+        # a sub-agent has no look (its request would hold the event loop); needs a vision model in the server's list
+        available => sub {(!$ai::IN_AGENT and ai::vision_models()) ? 1 : 0},
+    },
     convert => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "convert a picture with ImageMagick and write it to the output name: a smaller size (the proportions are kept, a picture is never made bigger), a crop, a turn, another format (by the name: png, jpg, gif, webp, bmp, tif), the quality of jpg and webp, and the colours: gray (black and white) or sepia. The metadata (GPS, camera) is removed and the picture turned upright. Input and output are in the workspace",
@@ -7859,24 +7892,68 @@ sub image_4e0b {
     die "a sub-agent cannot look at pictures\n" if $tools::ASYNC;
     my $path = _path($t_args->[0]);
     die "not a file: $path\n" unless -f $path;
+    my ($mime, $bytes, $note) = picture_for_api($path);
+    push @tools::IMAGES, {path => ai::to_text($path), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')};
+    return "[OK] image attached: $path ($mime, ".length($bytes)." bytes$note), it comes with the next message";
+}
+
+# a picture file as the APIs take it: ($mime, $bytes, $note). Over AI_IMAGE_MAX (5 MB by default, the smallest limit of the
+# APIs) a smaller JPEG copy goes instead, when ImageMagick can make one; $note says so.
+sub picture_for_api {
+    my ($path) = @_;
     my $size = -s $path;
-    my $max  = $::ORIG_ENV{AI_IMAGE_MAX} // 5242880; # 5 MB, the smallest limit of the APIs
+    my $max  = $::ORIG_ENV{AI_IMAGE_MAX} // 5242880;
     my $mime = _image_type(_read_bytes($path, 16))
         or die "not a PNG, JPEG, GIF or WebP image: $path\n";
-    my ($bytes, $note) = ('', '');
     if($max and $size > $max){
-        # too big for the API: a smaller JPEG copy goes instead, if ImageMagick can make one
         my ($small) = eval {_shrink($path, $max)};
         die sprintf("%s is %d bytes, more than AI_IMAGE_MAX (%d), and could not be made smaller%s\n",
             $path, $size, $max, $@ ? ": ".((split m/\n/, $@)[0] // '') : '')
             unless defined $small;
-        ($bytes, $mime) = @$small;
-        $note = ", made from $size bytes";
-    } else {
-        $bytes = _read_bytes($path);
+        my ($bytes, $small_mime) = @$small;
+        return ($small_mime, $bytes, ", made from $size bytes");
     }
-    push @tools::IMAGES, {path => ai::to_text($path), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')};
-    return "[OK] image attached: $path ($mime, ".length($bytes)." bytes$note), it comes with the next message";
+    return ($mime, _read_bytes($path), '');
+}
+
+# look at a picture with a vision model: the picture and the question go to the model (the chat's own, or the one named), and
+# its answer comes back as the tool's text. The default is the one the picture turns use (ai::vision_label), else ai::vision_default.
+sub look_6d2e {
+    my ($t_args) = @_;
+    die "a sub-agent cannot ask a vision model\n" if $tools::ASYNC;
+    my $in       = utils::trim($t_args->[0] // '');
+    my $question = utils::trim($t_args->[1] // '');
+    my $name     = utils::trim($t_args->[2] // '');
+    die "no picture is given\n" unless length $in;
+    my $path = _path($in);
+    die "not a file: $path\n" unless -f $path;
+    my $prefix = "$ai::AI_PROVIDER/";
+    my $label;
+    if(length $name){
+        $label = ai::vision_pick($name)
+            or die "$name is not a vision model the server lists for $ai::AI_PROVIDER (the vision models: "
+                .join(', ', map {s/\A\Q$prefix\E//r} ai::vision_models()).")\n";
+    } else {
+        $label = ai::vision_label() // ai::vision_default()
+            or die "no vision model is listed for $ai::AI_PROVIDER (the server's models list has none with the capability vision)\n";
+    }
+    (my $id = $label) =~ s/\A\Q$prefix\E//;
+    my ($mime, $bytes) = picture_for_api($path);
+    my @msgs = ({
+        role    => 'user',
+        content => ai::to_text(length $question ? $question : 'Describe this picture.'),
+        images  => [{path => ai::to_text($path), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')}],
+    });
+    my ($resp, $err, $info) = do {
+        local $ai::SESSION_MODEL = $id;
+        local $ai::TURN_PICTURES = 0; # the picture note is for the chat's own turns
+        ai::request_completion(\@msgs, quiet => 1);
+    };
+    die "the vision model $label failed: $err\n" if defined $err and !length($resp // '');
+    ai::record_usage(\@msgs, $resp, $info);
+    my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
+    die "the vision model $label gave no answer\n" unless length $answer;
+    return "answer of $label about $in:\n$answer";
 }
 
 # the format of a picture by its first bytes (undef: not one of the formats)
