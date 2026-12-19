@@ -2734,6 +2734,8 @@ sub run_turn {
             status_info(out => $u[1], info => $info);
             # the footer has it all, the line is for when there is none
             my $usage = usage_line(@u, $info);
+            # the model that answered comes first: the page shows it next to the answer's buttons, for testing which model replied
+            $usage = "model ".current_label()." | $usage" if length current_label();
             record_meta($answer, $resp, $info, $usage) if $kept;
             emit(usage => {text => $usage}); # the web page, as well as the terminal
             print "${colors::cyan_color}$usage${colors::reset_color}\n"
