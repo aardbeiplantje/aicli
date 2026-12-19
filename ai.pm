@@ -2495,6 +2495,7 @@ sub retry_delay {
 # run. Every step is appended to the chat file, each request is built from it.
 # Returns true when the turn ended with an answer, false on an error.
 our $ANSWER_ONLY = 0; # set for the one request that asks for an answer in text (provider::req: tool_choice none)
+our $PLAIN_ANSWER = 0; # set for a request that has no tools at all (look: the vision model answers in text, it does not call tools)
 
 sub chat_completion {
     my ($input) = @_;
@@ -5506,7 +5507,7 @@ sub req {
     # (a picture turn has no image, ocr or convert tool: the picture is already in the message; a second look, a text read or a
     # changed copy only repeats it or makes the model work on a copy)
     $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'ocr', 'convert'] : []))
-        if ai::native_calls();
+        if ai::native_calls() and !$ai::PLAIN_ANSWER;
     # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
     $req->{tool_choice} = 'none' if $ai::ANSWER_ONLY and $req->{tools};
     # the reasoning of the model, when it is set (/thinking, the page's menu, the model's thinking tool, AI_THINKING): a level is
@@ -8007,6 +8008,7 @@ sub look_6d2e {
     my ($resp, $err, $info) = do {
         local $ai::SESSION_MODEL = $id;
         local $ai::FORCE_PICTURES = 1; # this model is asked for the picture, whatever the chat's AI_VISION says
+        local $ai::PLAIN_ANSWER = 1;   # no tools in this request: a tool call would come back as no answer
         local $ai::TURN_PICTURES = 0; # the picture note is for the chat's own turns
         ai::request_completion(\@msgs, quiet => 1);
     };

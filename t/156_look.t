@@ -161,4 +161,13 @@ my $ANSWER = "a cat";
     is($ASKED[0]{msgs}[0]{images}[0]{mime}, 'image/png', 'look attaches the picture for the model it asks');
 }
 
+# 5. the look request carries no tools (a tool call from the vision model would come back as no answer)
+{
+    fresh('text-1', AI_VISION_MODEL => undef);
+    my $plain = do { local $ai::PLAIN_ANSWER = 1; ai::build_request([{role => 'user', content => 'x'}]) };
+    unlike($plain, qr/"tools"/, 'a plain-answer request has no tools');
+    my $normal = ai::build_request([{role => 'user', content => 'x'}]);
+    like($normal, qr/"tools"/, 'an ordinary request still has its tools');
+}
+
 done_testing();
