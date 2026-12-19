@@ -255,6 +255,9 @@ sub input {
             if(ref $item eq 'HASH' and $item->{restart}){
                 return $item; # chat_loop makes the failed request again
             }
+            if(ref $item eq 'HASH' and $item->{redo}){
+                return $item; # chat_loop makes the last request again, its answer taken out
+            }
             if(ref $item eq 'HASH' and exists $item->{models}){
                 _send_models(1);
                 next;
@@ -2313,6 +2316,13 @@ sub _dispatch {
         return _json($cn, 202, {ok => \1});
     }
     # make the request that failed of the active session's turn again (a restart in the page)
+    # make the last request of the active session's chat again, its answer taken out (a redo in the page)
+    if($p eq '/redo' and $m eq 'POST'){
+        return _json($cn, 503, {error => "no session"}) unless defined $active;
+        return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
+        _send_to($active, {redo => 1});
+        return _json($cn, 202, {ok => \1});
+    }
     if($p eq '/restart' and $m eq 'POST'){
         return _json($cn, 503, {error => "no session"}) unless defined $active;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
@@ -2411,7 +2421,7 @@ sub _dispatch {
         close($ffh);
         return _respond($cn, 200, 'font/woff2', $font);
     }
-    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|settings/position|settings/speech|rewind|restart|file)$};
+    return _respond($cn, 405, 'text/plain', "method not allowed\n") if $p =~ m{^/(events|message|session|session/delete|session/rename|project|voice|abort|state|settings|settings/locate|settings/position|settings/speech|rewind|restart|redo|file)$};
     return _respond($cn, 404, 'text/plain', "not found\n");
 }
 

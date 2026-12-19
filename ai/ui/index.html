@@ -1897,10 +1897,53 @@
       catch (err) { add("error", "revert failed: " + (err && err.message ? err.message : String(err))); }
     });
     cancel.addEventListener("click", disarm);
+    // redo: the same question again, a new answer. The first click shows "ok" and a "cancel"; ok takes the answer off the chat
+    // and asks again (the server makes the request again on the chat as it is)
+    var redo = el("button"), redoCancel = el("button"), redoArmed = null;
+    redo.type = "button";
+    redo.className = "redo";
+    redo.textContent = "redo";
+    redo.title = "take the answer out and ask the same question again (only the last exchange can be redone)";
+    redoCancel.type = "button";
+    redoCancel.className = "cancel";
+    redoCancel.textContent = "cancel";
+    redoCancel.hidden = true;
+    function redoDisarm() {
+      clearTimeout(redoArmed); redoArmed = null;
+      redo.textContent = "redo"; redo.classList.remove("armed");
+      redoCancel.hidden = true;
+    }
+    redo.addEventListener("click", function () {
+      if (!redoArmed) {
+        redo.textContent = "ok";
+        redo.classList.add("armed");
+        redoCancel.hidden = false;
+        redoArmed = setTimeout(redoDisarm, 4000);
+        return;
+      }
+      redoDisarm();
+      try { redoFrom(answer); }
+      catch (err) { add("error", "redo failed: " + (err && err.message ? err.message : String(err))); }
+    });
+    redoCancel.addEventListener("click", redoDisarm);
     tag.appendChild(span);
     tag.appendChild(btn);
     tag.appendChild(cancel);
+    tag.appendChild(redo);
+    tag.appendChild(redoCancel);
     answer.appendChild(tag);
+  }
+  // the redo of the last exchange: the question stays on the page, the answer (and what came after the question) goes off it,
+  // and the server makes the request again
+  function redoFrom(answer) {
+    var kids = Array.prototype.slice.call(log.children), u = -1, k;
+    for (k = kids.length - 1; k >= 0; k--) { if (kids[k].classList.contains("user")) { u = k; break; } }
+    for (k = kids.length - 1; k > u; k--) { log.removeChild(kids[k]); }
+    current = null;
+    refreshReverts();
+    fetch("/redo", { method: "POST", credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not redone"); }); }
+    }).catch(function () { add("error", "the chat does not answer"); });
   }
   function addTag(answer, text) {
     makeRevert(answer, text);
@@ -1938,8 +1981,9 @@
     }
     // enabled on the last exchange's revert, also while its answer runs (a revert asked then cancels the answer first)
     var owner = lastOwner();
-    Array.prototype.forEach.call(log.querySelectorAll(".tag > button.revert"), function (b) {
-      b.disabled = !owner || b.parentNode.parentNode !== owner;
+    Array.prototype.forEach.call(log.querySelectorAll(".tag > button.revert, .tag > button.redo"), function (b) {
+      // a redo waits for the running answer to end (a revert cancels it first)
+      b.disabled = !owner || b.parentNode.parentNode !== owner || (busy && b.classList.contains("redo"));
     });
     // a restart: next to the revert of the last exchange, while a request of its turn failed (not while a turn runs)
     Array.prototype.forEach.call(log.querySelectorAll(".tag > button.restart"), function (b) { b.parentNode.removeChild(b); });

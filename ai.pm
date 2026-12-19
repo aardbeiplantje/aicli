@@ -2800,6 +2800,24 @@ sub restart_turn {
     return run_turn();
 }
 
+# Redo the last request: its answer (the calls, their results, the text) is taken out, the question stays, and the request is made
+# again on the chat as it stands. Returns what run_turn returns; 0 when there is no question to ask again.
+sub redo_turn {
+    return 0 if over_budget();
+    my @msgs = load_messages();
+    my ($i) = grep {is_user_input($msgs[$_])} reverse 0 .. $#msgs;
+    return 0 unless defined $i;
+    my @gone = @msgs[$i + 1 .. $#msgs];
+    if(@gone){
+        archive_messages(@gone);
+        write_messages(@msgs[0 .. $i]);
+        _failed(0);
+        jobs::drop(map {m/\bjob (J\d+) started \(/g} map {$_->{content} // ''} @gone);
+    }
+    log::info("redo: the last request is made again");
+    return run_turn();
+}
+
 #------------------------------------------------------------------------------
 # sessions, models, prompts
 
@@ -5125,11 +5143,12 @@ sub chat_loop {
         # a restart (the web page's button: the input gives it as a hash) makes the failed request again
         my $restart = ref($chat_request) eq 'HASH' && $chat_request->{restart};
         my $job_turn = ref($chat_request) eq 'HASH' && $chat_request->{job_turn};
-        next if !$restart and $chat_request =~ m/^\s*$/;
+        my $redo = ref($chat_request) eq 'HASH' && $chat_request->{redo};
+        next if !$restart and !$redo and $chat_request =~ m/^\s*$/;
         {
             local $BUSY = 1;
             emit(turn => {state => 'start'});
-            eval {($restart ? restart_turn() : $job_turn ? job_turn() : chat_completion($chat_request)); 1}
+            eval {($restart ? restart_turn() : $redo ? redo_turn() : $job_turn ? job_turn() : chat_completion($chat_request)); 1}
                 or do {
                     my $err = $@ =~ s/\s+\z//r;
                     log::error(${colors::red_color}.$err.${colors::reset_color});
