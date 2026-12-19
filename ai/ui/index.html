@@ -823,6 +823,71 @@
     scrollEnd();
     return box;
   }
+  // a tool's output: a line with its size, and the output itself on a click, as a thinking block opens. The whole output is in
+  // the event when it is short (full); a long one is fetched from the server (/output, by its id) when it is opened. The
+  // download button saves the whole output.
+  function resultBlock(summary, full, id, session) {
+    var box = document.createElement("div");
+    box.className = "msg result";
+    var head = document.createElement("button");
+    head.type = "button";
+    head.className = "think-head";
+    head.setAttribute("aria-expanded", "false");
+    head.textContent = summary; // never innerHTML
+    var body = document.createElement("div");
+    body.className = "think-body";
+    body.hidden = true;
+    var pre = document.createElement("pre");
+    pre.className = "tool-full";
+    var dl = document.createElement("button");
+    dl.type = "button";
+    dl.className = "tool";
+    dl.textContent = "download";
+    body.appendChild(pre);
+    body.appendChild(dl);
+    var loaded = full !== undefined && full !== null;
+    if (loaded) { pre.textContent = full; }
+    function url(download) {
+      return "/output?session=" + encodeURIComponent(session || "") + "&id=" + encodeURIComponent(id || "")
+        + (download ? "&download=1" : "");
+    }
+    function load() {
+      if (loaded || !id) { return; }
+      loaded = true;
+      pre.textContent = "loading\u2026";
+      fetch(url(false), { credentials: "same-origin" }).then(function (r) {
+        if (!r.ok) { throw new Error("no output"); }
+        return r.text();
+      }).then(function (text) {
+        pre.textContent = text;
+      }).catch(function () {
+        loaded = false;
+        pre.textContent = "the output could not be loaded";
+      });
+    }
+    head.addEventListener("click", function () {
+      body.hidden = !body.hidden;
+      head.setAttribute("aria-expanded", String(!body.hidden));
+      if (!body.hidden) { load(); }
+    });
+    dl.addEventListener("click", function () {
+      var a = document.createElement("a");
+      if (id) {
+        a.href = url(true);
+      } else {
+        a.href = URL.createObjectURL(new Blob([pre.textContent], { type: "text/plain" }));
+      }
+      a.download = "output.txt";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
+    box.appendChild(head);
+    box.appendChild(body);
+    log.appendChild(box);
+    scrollEnd();
+    return box;
+  }
   // a file a tool wrote in the session: a picture or a sound shown inline (the server sends it,
   // the same file opens in a tab of its own), and a download. The path is the file's name in the
   // session's project, and the session is the one it was written in (a switch may come before a click).
@@ -1617,7 +1682,8 @@
         // a tool call of the chat: its line and its result, drawn as the live ones are
         if (m.role === "tool") {
           toolLine(m.text, m.full);
-          if (m.result !== undefined && m.result !== null) { add("result", m.result); }
+          if (m.output || m.result_full !== undefined) { resultBlock(m.result, m.result_full, m.output, d.session); }
+          else if (m.result !== undefined && m.result !== null) { add("result", m.result); }
           (m.files || []).forEach(function (f) { fileBlock(d.session, f.path, f.v); });
           current = null;
           return;
@@ -1914,7 +1980,9 @@
   es.addEventListener("result", function (e) {
     waitHide();
     thinkEnd();
-    add("result", JSON.parse(e.data).text);
+    var d = JSON.parse(e.data);
+    if (d.output || d.full !== undefined) { resultBlock(d.text, d.full, d.output, currentSession); }
+    else { add("result", d.text); }
     current = null;
   });
   // the diff of a file a tool changed: its rows (ui.pm sends them as ai::diff_rows made them)

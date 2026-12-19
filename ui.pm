@@ -511,7 +511,7 @@ sub _history_data {
             push @items, $out;
         }
         for my $tc (@{$m->{tool_calls} // []}) {
-            push @items, _tool_item($tc, ($result_of{$i} // {})->{$tc->{id} // ''}, $root, \%job_file);
+            push @items, _tool_item($tc, ($result_of{$i} // {})->{$tc->{id} // ''}, $root, \%job_file, $dir);
         }
     }
     # the newest exchanges that fit in HISTORY_BYTES (the stream closes a client that is sent more than
@@ -538,7 +538,7 @@ sub _history_data {
 # A call that wrote a file (not an error) has the file in its `files`, as the live page shows it. A slow tool's call answers its
 # job's id, and the file comes with the job: the call that started the job has the job's file (job_file: id => file, see jobs::files_in).
 sub _tool_item {
-    my ($tc, $result, $root, $job_file) = @_;
+    my ($tc, $result, $root, $job_file, $dir) = @_;
     my $fn = $tc->{function} // {};
     my $c = eval { ai::native_call({id => $tc->{id}, name => $fn->{name} // '', arguments => $fn->{arguments}}) } // {};
     my $line = ai::web_text("\x{e2}\x{97}\x{8f} ".($c->{k} // $fn->{name} // '?')." ".(eval { ai::tool_summary($c) } // ''));
@@ -546,8 +546,20 @@ sub _tool_item {
     my $full = eval { ai::call_full($c) } // '';
     $item->{full} = ai::web_text($full) if length $full; # the whole call, when the page opens the line
     if (defined $result) {
-        my $max = $::ORIG_ENV{AI_TOOL_LINES} // 8;
-        $item->{result} = ai::web_text(ai::clip_lines(ai::to_bytes(tools::without_result_files($result)), $max, "  "));
+        # the output as the page shows it (ai::output_view): its line, and the output on a click. A long one is in the session's
+        # outputs/ folder under the call's id; a short one is the stored result itself, which is whole below the model's cut.
+        my $is_error = $result =~ m/\A\[ERROR\]/ ? 1 : 0;
+        my $key = length($tc->{id} // '') ? ai::output_key($tc->{id}) : undef;
+        my $saved = (defined $key and defined $dir) ? "$dir/outputs/$key.txt" : undef;
+        if (defined $saved and -f $saved) {
+            my $whole = ai::to_text(tools::_read_bytes($saved));
+            $item->{result} = ai::web_text(ai::output_summary($whole, $is_error));
+            $item->{output} = $key;
+        } else {
+            my $whole = ai::to_text($result);
+            $item->{result} = ai::web_text(ai::output_summary($whole, $is_error));
+            $item->{result_full} = ai::web_text($whole) if length $whole;
+        }
         if (defined $root and $result !~ m/\A\[ERROR\]/) {
             my $k = $c->{k} // '';
             my @files = ($k eq 'bash') ? tools::result_files($result) : do {
@@ -1847,6 +1859,23 @@ sub _query {
     return %a;
 }
 
+# a tool output the page has not got whole (ai::output_view kept it): the session's outputs/ folder, as text. download=1: a file
+sub _output {
+    my ($cn, $acct, $q) = @_;
+    my %a = _query($q);
+    my ($name, $id) = ($a{session} // '', $a{id} // '');
+    return _respond($cn, 400, 'text/plain', "a session and the id of an output are wanted\n")
+        unless ai::valid_session_name($name) and $id =~ m/\A[A-Za-z0-9_-]{1,120}\z/;
+    return _respond($cn, 404, 'text/plain', "no such session of yours\n")
+        unless -d "$ai::SESSIONS_DIR/$name" and _owns($acct, ai::session_project($name));
+    my $file = "$ai::SESSIONS_DIR/$name/outputs/$id.txt";
+    return _respond($cn, 404, 'text/plain', "no such output\n") unless -f $file;
+    my $view = $a{download} ? 'attachment' : 'inline';
+    return _respond($cn, 200, 'text/plain; charset=utf-8', tools::_read_bytes($file),
+        "Content-Disposition: $view; filename=\"output-$id.txt\"",
+        "Content-Security-Policy: sandbox");
+}
+
 sub _file {
     my ($cn, $acct, $q) = @_;
     my %a = _query($q);
@@ -2358,6 +2387,9 @@ sub _dispatch {
     }
     if($p eq '/file' and $m eq 'GET'){
         return _file($cn, $acct, $q);
+    }
+    if($p eq '/output' and $m eq 'GET'){
+        return _output($cn, $acct, $q);
     }
     # the 3D view of a model (ai/ui/viewer.js) and the three.js files it loads (ai/ui/vendor/three): .js files only
     if($m eq 'GET' and $p =~ m{\A/(?:viewer\.js|vendor/three/[A-Za-z0-9_./-]+\.js)\z} and index($p, '..') < 0){

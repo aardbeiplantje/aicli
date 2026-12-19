@@ -655,6 +655,7 @@ sub malformed_error {
 # request and the model's calls come back in tool_calls.
 our $ONE_SHOT = 0; # set by one_shot(): -p
 our $IN_AGENT = 0; # set while a sub-agent builds its request
+our $LAST_OUTPUT; # the whole output of the last execute_tool (undef when it was not kept: a job, or a sub-agent's run)
 # the calls the server made itself, from the stream: each has an id (its result
 # refers to it), the arguments are complete
 # The call a streamed delta of tool_calls belongs to. A delta with an id is that call's (a server may
@@ -761,10 +762,10 @@ sub handle_llm_response {
     # a tool line or a result: for the web page its own block (kind: tool or result),
     # and in the terminal the same text as always
     my $say_tool = sub {
-        my ($text, $kind, $full) = @_;
+        my ($text, $kind, $full, $extra) = @_;
         return &{$say}($text) unless $EVENT_SINK;
         # the web page: the line, and for a tool line the whole call (opened by a click there)
-        emit($kind => {text => web_text($text), (length($full // '') ? (full => web_text($full)) : ())});
+        emit($kind => {text => web_text($text), (length($full // '') ? (full => web_text($full)) : ()), %{$extra // {}}});
         print to_bytes(web_text($text))."\n";
         return;
     };
@@ -780,7 +781,7 @@ sub handle_llm_response {
         $say_tool->("${colors::yellow_color1}\x{e2}\x{97}\x{8f} $c->{k}${colors::reset_color} ".tool_summary($c)."\n", 'tool', call_full($c));
     };
     my $answer = sub {
-        my ($i, $c, $result, $had_error, $secs) = @_;
+        my ($i, $c, $result, $had_error, $secs, $whole) = @_;
         $errs[$i] = (defined $had_error and length $had_error) ? $had_error : undef;
         my $tool_response = tool_response($c->{tool}, $result, $had_error);
         # a call of the server is answered with a tool message, as its API wants
@@ -790,9 +791,17 @@ sub handle_llm_response {
         my $changed = scalar(@tools::CHANGES);
         # a result that is not text is shown as its size, not as its bytes (the model still gets all of it)
         my $note = $had_error ? undef : binary_note(tools::without_result_files($result // ''));
+        # the web page shows the whole output, collapsed (see output_view); the model still gets the cut copy
+        my $web_output = sub {
+            my ($full, $is_error) = @_;
+            my ($sum, $inline, $id) = output_view($full, $is_error, output_key($c->{id}));
+            $say_tool->($sum, 'result', $inline, defined $id ? {output => $id} : undef);
+        };
         if(!$brief){
             &{$printer_sub}(defined $note ? "${colors::cyan_color}  $note${colors::reset_color}\n"
                 : "${colors::green_color}$tool_response${colors::reset_color}\n");
+        } elsif($had_error and $EVENT_SINK){
+            $web_output->(tools::without_result_files($whole // $had_error), 1);
         } elsif($had_error){
             my $e = $had_error =~ s/^\[ERROR\] (?:problem running tool '\w+': )?//r;
             # an error is read whole: the web page shows more lines of it than of a result
@@ -801,6 +810,8 @@ sub handle_llm_response {
             # (a file change shows its diff instead)
             if(defined $note){
                 $say_tool->($colors::cyan_color."  $note".$colors::reset_color, 'result');
+            } elsif($EVENT_SINK){
+                $web_output->(tools::without_result_files($whole // $result), 0);
             } else {
                 $say_tool->($colors::green_color.clip_lines(tools::without_result_files($result), $::ORIG_ENV{AI_TOOL_LINES} // 8, "  ").$colors::reset_color, 'result');
             }
@@ -844,6 +855,7 @@ sub handle_llm_response {
             my $before = ($EVENT_SINK and $c->{k} eq 'bash') ? tools::workspace_pictures($WORKSPACE) : undef;
             my $t0 = Time::HiRes::time();
             my ($result, $had_error) = execute_tool($c->{k}, $c->{tool}, $c->{args});
+            my $whole = $LAST_OUTPUT;
             my $secs = Time::HiRes::time() - $t0;
             $TUI->unset('tool');
             tool_stat($c->{k}, $secs, $had_error);
@@ -852,7 +864,7 @@ sub handle_llm_response {
                 splice(@made, 20) if @made > 20;
                 $result .= join('', map {"\n[aicli file] $_"} @made);
             }
-            &{$answer}($i, $c, $result, $had_error, $secs);
+            &{$answer}($i, $c, $result, $had_error, $secs, $whole);
         }
     }
     if(@agents){
@@ -946,6 +958,7 @@ sub execute_tool_async {
 
 sub execute_tool {
     my ($k, $tool, $t_args) = @_;
+    $LAST_OUTPUT = undef;
     my $t  = $tools::TOOLS->{$k};
     my $fn = $t && tools->can(lc $t->{tag});
     return "", "[ERROR] Unknown tool '$tool'" unless $fn;
@@ -968,12 +981,56 @@ sub execute_tool {
     my $ret = eval {&{$fn}($t_args)};
     if($@){
         chomp(my $err = $@);
-        return "", truncate_output("[ERROR] problem running tool '$tool': $err");
+        $LAST_OUTPUT = "[ERROR] problem running tool '$tool': $err";
+        return "", truncate_output($LAST_OUTPUT);
     }
+    $LAST_OUTPUT = $ret // "";
     return truncate_output($ret // ""), undef;
 }
 
 # keep the context window alive: cut the middle out of huge tool outputs
+# The web page's view of a tool's output: a line with its size, and the output itself (the page opens it on a click, as it
+# opens a thinking block). Up to AI_TOOL_INLINE bytes (default 64 KB) it goes in the event; more is kept in the session's
+# outputs/ folder (AI_TOOL_OUTPUT_MAX bytes at most, the middle cut beyond that), and the page asks the /output route for it.
+# Returns (summary, inline text or undef, output id or undef). $full: the whole output (undef: none).
+our $OUTPUT_SEQ = 0;
+sub output_key {
+    my ($id) = @_;   # a native call's id (the page finds its output by it); else a new key
+    my $k = defined $id ? $id : '';
+    $k =~ s/[^A-Za-z0-9_-]/_/g;
+    return $k if length $k;
+    return sprintf("t%d_%d_%d", time, $$, ++$OUTPUT_SEQ);
+}
+
+# the line of an output, from its text (characters): "  output: 12 lines, 3.4 KB"
+sub output_summary {
+    my ($t, $is_error) = @_;
+    $t //= '';
+    my $bytes = length(to_bytes($t));
+    my $lines = ($t =~ tr/\n//) + ((length($t) and $t !~ m/\n\z/) ? 1 : 0);
+    my $size  = $bytes < 1024 ? "$bytes bytes" : sprintf("%.1f KB", $bytes / 1024);
+    return sprintf("  %s: %d line%s, %s", $is_error ? 'error' : 'output', $lines, $lines == 1 ? '' : 's', $size);
+}
+
+sub output_view {
+    my ($full, $is_error, $key) = @_;
+    my $t = to_text($full // '');
+    my $summary = output_summary($t, $is_error);
+    my $inline_max = $::ORIG_ENV{AI_TOOL_INLINE} // 65536;
+    return ($summary, $t, undef) if length(to_bytes($t)) <= $inline_max;
+    return ($summary, undef, undef) unless defined $key and defined $AI_SESSION_DIR;
+    my $max = $::ORIG_ENV{AI_TOOL_OUTPUT_MAX} // 16777216;
+    my $bytes = to_bytes($t);
+    if ($max and length($bytes) > $max) {
+        my $half = int($max / 2);
+        $bytes = substr($bytes, 0, $half)."\n[... ".(length($bytes) - 2 * $half)." bytes cut to keep the output file small ...]\n".substr($bytes, -$half);
+    }
+    my $dir = "$AI_SESSION_DIR/outputs";
+    mkdir $dir unless -d $dir;
+    spew("$dir/$key.txt", $bytes);
+    return ($summary, undef, $key);
+}
+
 sub truncate_output {
     my ($out) = @_;
     my $max = $::ORIG_ENV{AI_TOOL_MAX_OUTPUT} // 65536;
