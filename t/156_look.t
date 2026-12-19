@@ -147,4 +147,18 @@ my $ANSWER = "a cat";
     like($@, qr/gave no answer/, 'an empty answer is reported');
 }
 
+# 4. the picture reaches the model asked, whatever the chat's own flags say (AI_VISION=0 here: the chat sees no pictures)
+{
+    fresh('text-1', AI_VISION => 0, AI_VISION_MODEL => undef);
+    my $msg = {role => 'user', content => 'what is it?', images => [{path => 'uploads/cat.png', mime => 'image/png', data => 'AAAA'}]};
+    my $plain = ai::wire_message($msg);
+    ok(!ref($plain->{content}), 'a chat that sees no pictures gets the picture name, as text');
+    my $asked = do { local $ai::FORCE_PICTURES = 1; ai::wire_message($msg) };
+    is(ref($asked->{content}), 'ARRAY', 'a look request sends the picture as a part, with AI_VISION=0');
+    is($asked->{content}[1]{type}, 'image_url', '  as an image_url');
+    @ASKED = ();
+    my $out = tools::look_6d2e(['uploads/cat.png', 'x', 'Qwen3.5-4B']);
+    is($ASKED[0]{msgs}[0]{images}[0]{mime}, 'image/png', 'look attaches the picture for the model it asks');
+}
+
 done_testing();

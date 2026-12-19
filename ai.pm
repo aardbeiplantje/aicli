@@ -1800,12 +1800,15 @@ sub provider_headers {
 # A message with pictures (the image tool) goes to the API as content parts:
 # its text, then each picture as a data URL. The chat file keeps the pictures
 # as they are; this is only the form the request takes.
+# (FORCE_PICTURES, set by look: the picture goes to the model it asks, whatever the chat's own flags say)
+our $FORCE_PICTURES;
 sub wire_message {
     my ($m) = @_;
     return $m unless ref($m->{images}) eq 'ARRAY' and @{$m->{images}};
     my %w = %$m;
     delete $w{images};
-    if (!current_vision()) { # a model that sees no pictures gets their names
+    my $sees = defined $FORCE_PICTURES ? $FORCE_PICTURES : current_vision();
+    if (!$sees) { # a model that sees no pictures gets their names
         $w{content} = picture_text($m);
         return \%w;
     }
@@ -7946,13 +7949,16 @@ sub look_6d2e {
     });
     my ($resp, $err, $info) = do {
         local $ai::SESSION_MODEL = $id;
+        local $ai::FORCE_PICTURES = 1; # this model is asked for the picture, whatever the chat's AI_VISION says
         local $ai::TURN_PICTURES = 0; # the picture note is for the chat's own turns
         ai::request_completion(\@msgs, quiet => 1);
     };
     die "the vision model $label failed: $err\n" if defined $err and !length($resp // '');
     ai::record_usage(\@msgs, $resp, $info);
     my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
-    die "the vision model $label gave no answer\n" unless length $answer;
+    die sprintf("the vision model %s gave no answer (the reply: %d characters%s)\n", $label, length($resp // ''),
+        ($resp // '') =~ m/<think>/ ? ', thinking with no answer after it' : '')
+        unless length $answer;
     return "answer of $label about $in:\n$answer";
 }
 
