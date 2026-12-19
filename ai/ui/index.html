@@ -834,7 +834,6 @@
     current = null;
     refreshReverts();
   }
-  es.addEventListener("redo", function () { takeAnswerOff(); });
   // a tool's output: a line with its size, and the output itself on a click, as a thinking block opens. The whole output is in
   // the event when it is short (full); a long one is fetched from the server (/output, by its id) when it is opened. The
   // download button saves the whole output.
@@ -1652,6 +1651,7 @@
     refreshReverts();
   });
   // the session's tool calls and their time, after each call
+  es.addEventListener("redo", function () { takeAnswerOff(); });
   es.addEventListener("stats", function (e) { toolStats = JSON.parse(e.data); headerShow(); });
   // the model changed the look: a name of the list, applied for this page only
   es.addEventListener("theme", function (e) { setTheme(JSON.parse(e.data).text, false); });
