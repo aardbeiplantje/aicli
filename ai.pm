@@ -2813,6 +2813,7 @@ sub redo_turn {
         write_messages(@msgs[0 .. $i]);
         _failed(0);
         jobs::drop(map {m/\bjob (J\d+) started \(/g} map {$_->{content} // ''} @gone);
+        emit(redo => {}); # the page takes the answer off its chat
     }
     log::info("redo: the last request is made again");
     return run_turn();

@@ -823,6 +823,18 @@
     scrollEnd();
     return box;
   }
+  // the server took the last answer out (a redo): the page takes it off too. The question's pictures (its file blocks, right
+  // after it) stay; what came after them goes
+  function takeAnswerOff() {
+    var kids = Array.prototype.slice.call(log.children), u = -1, k = 0;
+    for (k = kids.length - 1; k >= 0; k--) { if (kids[k].classList.contains("user")) { u = k; break; } }
+    k = u + 1;
+    while (k < kids.length && kids[k].classList.contains("file")) { k++; }
+    for (var j = kids.length - 1; j >= k; j--) { log.removeChild(kids[j]); }
+    current = null;
+    refreshReverts();
+  }
+  es.addEventListener("redo", function () { takeAnswerOff(); });
   // a tool's output: a line with its size, and the output itself on a click, as a thinking block opens. The whole output is in
   // the event when it is short (full); a long one is fetched from the server (/output, by its id) when it is opened. The
   // download button saves the whole output.
@@ -1936,11 +1948,6 @@
   // the redo of the last exchange: the question stays on the page, the answer (and what came after the question) goes off it,
   // and the server makes the request again
   function redoFrom(answer) {
-    var kids = Array.prototype.slice.call(log.children), u = -1, k;
-    for (k = kids.length - 1; k >= 0; k--) { if (kids[k].classList.contains("user")) { u = k; break; } }
-    for (k = kids.length - 1; k > u; k--) { log.removeChild(kids[k]); }
-    current = null;
-    refreshReverts();
     fetch("/redo", { method: "POST", credentials: "same-origin" }).then(function (r) {
       if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not redone"); }); }
     }).catch(function () { add("error", "the chat does not answer"); });

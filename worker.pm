@@ -150,6 +150,13 @@ sub _message {
             return;
         }
         push @ui::queue, {restart => 1};
+    } elsif (exists $m->{redo}) {
+        # the last request is made again, its answer taken out (chat_loop does it, after the turn in progress, if any)
+        if ($ai::BUSY) {
+            ui::publish(failed => {text => "wait for the answer before a redo"});
+            return;
+        }
+        push @ui::queue, {redo => 1};
     } elsif (exists $m->{job_detail}) {
         # a job of the chat, whole, for the page's detail (at once, also while a turn runs)
         my $id = $m->{job_detail} // '';
