@@ -174,7 +174,7 @@ sub cmd {
     like($out, qr/Switched system prompt/, "/prompt: switched");
     my @msgs = ai::load_messages();
     is(TestAI::roles(@msgs), "system,user", "/prompt: conversation kept");
-    is($msgs[0]{content}, "You are a helpful agent\n", "/prompt: default has no tools section");
+    like($msgs[0]{content}, qr/\AYou are a helpful agent\n/, "/prompt: default has no tools section");
     cmd("/prompt coder");
     like((ai::load_messages())[0]{content}, qr/LIST OF TOOLS/, "/prompt: coder has the tools again");
     ($r, $out) = cmd("/prompt ../ai.pl");

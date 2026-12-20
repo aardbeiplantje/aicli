@@ -56,4 +56,11 @@ use_ok("ai");
     is(UNIVERSAL::can("prompt::default", "prompt"), undef, "the default template has no tools section");
 }
 
+# the date is not in the prompt: the model is told to ask the datetime tool for it
+{
+    my $ctx = ai::prompt_context();
+    like($ctx, qr/call the datetime tool first/, 'the prompt tells the model to call the datetime tool for the date');
+    unlike($ctx, qr/\nCurrent date: \w+ \d{4}\n/, 'the prompt has no date line of its own');
+}
+
 done_testing();

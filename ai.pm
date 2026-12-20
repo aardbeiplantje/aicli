@@ -3204,6 +3204,8 @@ sub prompt_context {
     my $r = project_instructions();
     # the web page draws markdown (ui.pm, ai/ui/index.html): the answers are written so
     $r .= "\n\nWrite your answers in Markdown: headings, lists, code blocks and links are shown as such.\n" if defined $::UI;
+    # the date is not in the prompt (the datetime tool has it): a constant line, so the start of the prompt stays the same
+    $r .= "\n\nThe current date and time are not in this prompt. When an answer depends on them (news, 'latest', prices, opening hours, anything 'today' or 'now'), call the datetime tool first; do not guess a date from your training.\n";
     if(defined $WORKSPACE and $WORKSPACE ne '/'){
         # no path here: a project's directory can be renamed, and the stored prompt is not rewritten
         $r .= "\n\nWorkspace: the directory of this session. The file tools take paths relative to it and only work inside it.\n";
