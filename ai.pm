@@ -2535,12 +2535,14 @@ sub current_vision {
     return scalar grep {$_ eq 'vision'} @{$MODEL_CAPS{$label} // []};
 }
 
-# The model that sees the pictures of a turn: the chat's own when it sees them, else a vision model the server lists for the chat's
-# provider (AI_VISION_MODEL names one, a label or an id; else Qwen3.5-4B when it is listed, else the first listed). undef when there
-# is none, or AI_VISION says no.
+# The model that sees the pictures of a turn: AI_VISION_MODEL when it names a vision model the server lists (a label or an id), else
+# the chat's own when it sees them, else a vision model the server lists for the chat's provider (Qwen3.5-4B when it is listed, else
+# the first listed). undef when there is none, or AI_VISION says no. The model that sees the pictures answers the turn (chat_completion).
 sub vision_label {
     my $flag = $::ORIG_ENV{AI_VISION} // '';
     return undef if length($flag) and !$flag;
+    my $named = vision_pick($::ORIG_ENV{AI_VISION_MODEL} // '');
+    return $named if defined $named;
     return current_label() if current_vision();
     return vision_default();
 }
