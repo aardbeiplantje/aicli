@@ -213,6 +213,8 @@
   .tag { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
   .tag button { font: inherit; font-size: 12px; padding: 1px 8px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
   .tag button.armed { color: var(--err); border-color: var(--err); }
+  .jrow button.armed { color: var(--err); border-color: var(--err); }
+  .jrow button.cancel { color: var(--blue); border-color: var(--blue); }
   .tag button.cancel { color: var(--blue); border-color: var(--blue); }
   .tag button.cancel[hidden] { display: none; }
   .tag button:disabled { color: var(--line); border-color: var(--line); cursor: default; opacity: 0.6; }
@@ -1324,6 +1326,7 @@
   var JOB_WORD = {running: "running", done: "ok", failed: "exited badly", cancelled: "stopped"};
   var currentSession = null; // the session the page shows: its open jobs are its own (another session's ids may be the same)
   var jobsOpen = {};   // the ids of the jobs whose detail is open
+  var jobsArmed = {}; // the ids of the running jobs whose cancel waits for a yes or no (and the timer that takes it back)
   var jobDetails = {}; // the detail of each open job, as the server last sent it
   var lastJobs = null; // the last list of jobs, drawn again when a row opens or a detail comes
   function jobSeconds(j) {
@@ -1387,10 +1390,20 @@
     var sec = el("span"); sec.className = "jsec"; sec.dataset.started = j.started;
     if (j.ended != null) { sec.dataset.ended = j.ended; }
     sec.textContent = jobSeconds(j) + " s"; li.appendChild(sec);
-    if (j.state === "running") {
+    if (j.state === "running" && jobsArmed[j.id]) {  // the second click asks: yes cancels, no (or the time out) keeps it
+      var yes = el("button"), no = el("button");
+      yes.type = "button"; yes.className = "armed"; yes.textContent = "yes";
+      yes.setAttribute("aria-label", "yes, cancel job " + j.id);
+      yes.addEventListener("click", function (ev) { ev.stopPropagation(); disarmJob(j.id); cancelJob(j.id); });
+      no.type = "button"; no.className = "cancel"; no.textContent = "no";
+      no.setAttribute("aria-label", "no, keep job " + j.id);
+      no.addEventListener("click", function (ev) { ev.stopPropagation(); disarmJob(j.id); });
+      li.appendChild(yes); li.appendChild(no);
+      if (j.progress) { var pr0 = el("span"); pr0.className = "jprog"; pr0.textContent = j.progress; li.appendChild(pr0); }
+    } else if (j.state === "running") {
       var b = el("button"); b.type = "button"; b.textContent = "cancel";
       b.setAttribute("aria-label", "cancel job " + j.id);
-      b.addEventListener("click", function (ev) { ev.stopPropagation(); cancelJob(j.id); });
+      b.addEventListener("click", function (ev) { ev.stopPropagation(); armJob(j.id); });
       li.appendChild(b);
       if (j.progress) { var pr = el("span"); pr.className = "jprog"; pr.textContent = j.progress; li.appendChild(pr); }
       if (typeof j.percent === "number") {  // an image job's share of its run: a bar
@@ -1436,6 +1449,18 @@
     list.forEach(function (j) {
       if (jobsOpen[j.id] && (j.state === "running" || !jobDetails[j.id])) { askDetail(j.id); }
     });
+  }
+  // a cancel asks first, like a revert: "cancel" becomes "yes" (cancels the job) and "no" (keeps it); no answer in 4 s keeps it.
+  // The rows are drawn again on each list, so the asked state is kept here (the job's timer), not on the button
+  function armJob(id) {
+    clearTimeout(jobsArmed[id]);
+    jobsArmed[id] = setTimeout(function () { disarmJob(id); }, 4000);
+    drawJobs();
+  }
+  function disarmJob(id) {
+    clearTimeout(jobsArmed[id]);
+    delete jobsArmed[id];
+    drawJobs();
   }
   function cancelJob(id) {
     fetch("/job/cancel", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
