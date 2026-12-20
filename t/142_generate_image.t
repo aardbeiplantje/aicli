@@ -251,6 +251,7 @@ ok(tools::available('generate_image'), "available: the image service is set");
     is_deeply([tools::_image_progress({stage => 'sampling', step => 2, steps => 4, percent => 50})], ['step 2 of 4', 50], "a FLUX.2 step");
     is_deeply([tools::_image_progress({stage => 'decode', step => 4, steps => 4, percent => 95})], ['decoding', 95], "the decode");
     is_deeply([tools::_image_progress({step => 3, steps => 20})], ['step 3 of 20', 15], "qwen-image-1: its steps' share");
+    is_deeply([tools::_image_progress({stage => 'loading', percent => 42.4})], ['loading the model', 42], "the model loads: its percent");
 }
 
 # a file of that name already there is kept as it is: the picture goes to the first free name, and

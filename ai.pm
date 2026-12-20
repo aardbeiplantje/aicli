@@ -7298,9 +7298,11 @@ sub _image_job {
 
 # an image job's progress as the job shows it: its text ("step 2 of 4", or "decoding" once every step has run) and its percent. The
 # server gives the percent of a FLUX.2 job (the text stage 5, the steps 5 to 95, the decode 95 to 100); qwen-image-1's is its steps' share.
-# No progress yet: "queued", and no percent.
+# No progress yet: "queued", and no percent. A model that is loading (stage loading): "loading the model" and its percent.
 sub _image_progress {
     my ($p) = @_;
+    # the model is loading (FLUX.2 dev, on the service's thread): its part of the load, no steps yet
+    return ('loading the model', int(($p->{percent} // 0) + 0.5)) if ref $p eq 'HASH' and ($p->{stage} // '') eq 'loading';
     return ('queued', undef) unless ref $p eq 'HASH' and $p->{steps};
     my $text = ($p->{stage} // '') eq 'decode' ? 'decoding' : "step $p->{step} of $p->{steps}";
     my $pct = $p->{percent} // 100 * $p->{step} / $p->{steps};
