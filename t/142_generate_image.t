@@ -512,6 +512,22 @@ my $edit_ws = workspace();
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '4096x4096', '', '', 'minimax-h3-image', '', '']);
     like($err // '', qr/at most 2048 x 2048 pixels/, "a minimax size above 2048 x 2048 is refused");
+    # turbo: flux2-dev's Turbo recipe; sent as a JSON true, with no steps; refused for other models, with steps, and with a bad value
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', '', 'maybe']);
+    like($err // '', qr/turbo: 'true' or 'false'/, "turbo takes true or false");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'true']);
+    like($err // '', qr/turbo: the Turbo recipe is for flux2-dev/, "turbo is refused for another model");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '8', '', 'flux2-dev', '', '', '', 'true']);
+    like($err // '', qr/turbo: the Turbo recipe takes 8 steps and guidance 2.5; leave steps empty/, "turbo is refused with steps");
+    {
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', '', '', '', '', 'flux2-dev', '', '', '', 'true']);
+        my $post = $minimax_post->($before);
+        ok($post, "a flux2-dev turbo request goes to the service");
+        my $b = $J->decode($post->{data});
+        ok(exists $b->{turbo} && $b->{turbo}, "turbo true is sent as true");
+        ok(!exists $b->{steps}, "and no steps are sent with it");
+    }
     # fast: the linears' choice, for minimax-h3-image only; sent as a JSON boolean, and left out when empty (the server's default)
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', 'false']);
     like($err // '', qr/fast: the linears' choice is for minimax-h3-image/, "fast is refused for another model than minimax-h3-image");
@@ -546,8 +562,9 @@ my $edit_ws = workspace();
     my $t = $tools::TOOLS->{generate_image};
     ok((grep {$_ eq 'image'} tools::arg_names($t)), "the tool takes the picture as an argument");
     is((tools::arg_names($t))[6], 'image', "as the image argument (after the model)");
-    is((tools::arg_names($t))[-1], 'fast', "and the fast argument last");
-    is((tools::arg_names($t))[-2], 'expand', "after the expand argument");
+    is((tools::arg_names($t))[-1], 'turbo', "and the turbo argument last");
+    is((tools::arg_names($t))[-2], 'fast', "after the fast argument");
+    is((tools::arg_names($t))[-3], 'expand', "after the expand argument");
     ok(exists $t->{properties}{image}, "with its description");
     like($t->{properties}{prompt}{description}, qr/copied as written, articles included/,
         "the prompt is the user's own words with expand false, articles included");
