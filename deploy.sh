@@ -165,6 +165,14 @@ else
     [ -n "$v" ] && set_key "$env_f" AI_3D_URL "$v"
 fi
 set_key "$agent_f" AI_MODEL "$(pick "$agent_f" AI_MODEL "Qwen3.5-4B-ROCMFP4")"
+# the model of the sub-agents (the agent tool, when its call names none): the environment or .agent.env; unset, the chat's model.
+# AI_AGENT_MODEL= (set and empty) clears it.
+if [ "${AI_AGENT_MODEL+x}" = x ] && [ -z "$AI_AGENT_MODEL" ]; then
+    del_key "$agent_f" AI_AGENT_MODEL
+else
+    v=$(pick "$agent_f" AI_AGENT_MODEL)
+    [ -n "$v" ] && set_key "$agent_f" AI_AGENT_MODEL "$v"
+fi
 # the vision model of the pictures (look, and the picture turns when the chat model sees none): the environment or .agent.env;
 # unset, aicli uses Qwen3.5-4B. AI_VISION_MODEL= (set and empty) clears it.
 if [ "${AI_VISION_MODEL+x}" = x ] && [ -z "$AI_VISION_MODEL" ]; then
