@@ -16,7 +16,7 @@ use JSON::XS ();
 
 TestAI::setup(AI_TOOL_CALLS => 'native', AI_PROVIDER => 'openai');
 my $prov = $ai::AI_PROVIDER;
-%ai::MODEL_CAPS = ("$prov/chat-model" => [qw(completion tools)]);
+%ai::MODEL_CAPS = ("$prov/chat-model" => [qw(completion tools)], "$prov/other-model" => [qw(completion tools)]);
 $ai::SESSION_MODEL = 'chat-model';
 
 # the launch: the names become the agent's allowed tools
@@ -37,6 +37,19 @@ $ai::SESSION_MODEL = 'chat-model';
 {
     my $a = agent::launch('look at it', 'no-such-tool');
     like($a->{error} // '', qr/no-such-tool/, 'a name that is no tool is an error');
+}
+
+# the model: one the server lists (an id, or the label), none given: the default (undef)
+{
+    my $a = agent::launch('look at it', '', 'other-model');
+    is($a->{model}, 'other-model', 'a listed model is the sub-agent\'s model (its id)');
+    my $b = agent::launch('look at it', '', "$prov/other-model");
+    is($b->{model}, 'other-model', '  a label works too');
+    my $c = agent::launch('look at it', '', 'not-listed');
+    like($c->{error} // '', qr/not-listed/, 'a model the server does not list is an error');
+    ok($c->{done}, '  and the agent is not started');
+    my $d = agent::launch('look at it', '', '');
+    ok(!defined $d->{model}, 'none given: the default model (undef)');
 }
 
 # the request of a sub-agent offers only its tools

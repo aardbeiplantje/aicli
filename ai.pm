@@ -849,7 +849,7 @@ sub handle_llm_response {
         } elsif($c->{k} eq 'agent'){
             # sub-agents are started now and work side by side, their answers
             # are collected below
-            push @agents, [$i, $c, agent::launch($c->{args}[0], $c->{args}[1])];
+            push @agents, [$i, $c, agent::launch($c->{args}[0], $c->{args}[1], $c->{args}[2])];
         } else {
             $TUI->set('tool', $c->{k});
             # on the web page a bash call can make pictures: the workspace is looked at before and after
@@ -2571,6 +2571,17 @@ sub vision_default {
     # the default (the user's decision, 2026-12-04): the small tower, Qwen3.5-4B; its 27B and 35B towers take about 5x as long
     my ($four) = grep {m{\bQwen3\.5-4B\b}} @seen;
     return $four // $seen[0];
+}
+
+# the model of the chat's provider the server lists that a name picks (its id, or its label): the id, undef when it is not one
+sub model_pick {
+    my ($name) = @_;
+    return undef unless length($name // '');
+    my $prefix = "$AI_PROVIDER/";
+    my ($hit) = grep {$_ eq $name or $_ eq "$prefix$name"} grep {index($_, $prefix) == 0} sort keys %MODEL_CAPS;
+    return undef unless defined $hit;
+    (my $id = $hit) =~ s/\A\Q$prefix\E//;
+    return $id;
 }
 
 # the listed vision model a name picks (its id, or its label), undef when it is not one
@@ -5239,10 +5250,11 @@ our %RUNNING; # id => agent
 our @QUEUE;   # agents waiting for a free slot (AI_MAX_AGENTS)
 
 sub new {
-    my ($class, $task, $allowed) = @_;
+    my ($class, $task, $allowed, $model) = @_;
     my $self = bless {
         id       => ++$SEQ,
         task     => $task,
+        model    => $model, # the model of this sub-agent's requests (its id); undef: AI_AGENT_MODEL, else the chat's
         allowed  => $allowed, # the tools it may use: a hash of names, undef for all of them but agent and image
         msgs     => [
             {role => 'system', content => ai::to_text(ai::subagent_prompt())},
@@ -5261,7 +5273,7 @@ sub new {
 
 # create an agent for a task and start it, or queue it when enough are running
 sub launch {
-    my ($task, $tools) = @_;
+    my ($task, $tools, $model) = @_;
     # the tools the agent may use: a comma separated list of tool names; none given: all of them (but agent and image)
     my @names = grep {length} map {utils::trim($_)} split /,/, ($tools // '');
     my %allowed = map {($_ => 1)} @names;
@@ -5272,9 +5284,17 @@ sub launch {
         $self->{error} = "no sub-agent can have these tools: ".join(', ', @bad);
         return $self;
     }
-    my $self = agent->new($task, (@names ? \%allowed : undef));
+    # the model: one the server lists for the chat's provider; none given: AI_AGENT_MODEL, else the chat's model
+    my $id = length($model // '') ? ai::model_pick($model) : undef;
+    if (length($model // '') and !defined $id) {
+        my $self = agent->new($task);
+        $self->{done} = 1;
+        $self->{error} = "$model is not a model the server lists for $ai::AI_PROVIDER";
+        return $self;
+    }
+    my $self = agent->new($task, (@names ? \%allowed : undef), $id);
     $self->{t0} = Time::HiRes::time();
-    ai::agent_view("agent $self->{id}", "started: ".($task // ""));
+    ai::agent_view("agent $self->{id}", "started: ".($task // "").(defined $id ? " (model $id)" : ""));
     $ai::TUI->set("agent $self->{id}", sub {$self->status()});
     my $max = ai::max_agents();
     if($max and keys(%RUNNING) >= $max){
@@ -5316,7 +5336,7 @@ sub request {
         if $budget and (ai::load_usage()->{total_tokens} // 0) >= $budget;
     $self->compact();
     my $json = do {
-        local $ai::SESSION_MODEL = $::ORIG_ENV{AI_AGENT_MODEL} || $ai::SESSION_MODEL;
+        local $ai::SESSION_MODEL = $self->{model} // ($::ORIG_ENV{AI_AGENT_MODEL} || $ai::SESSION_MODEL); # the call's model, else the setting
         local $ai::IN_AGENT = 1; # no agent tool for an agent
         local $ai::AGENT_TOOLS = $self->{allowed}; # the tools this agent was given (undef: all of them)
         ai::build_request($self->{msgs});
@@ -6336,6 +6356,7 @@ EOb
         properties  => {
             "task" => {type => "string", description => "The complete, self-contained task"},
             "tools" => {type => "string", description => "The tools the sub-agent may use, by name, comma separated (e.g. read,grep,list): it gets only those. Empty: all tools but agent"},
+            "model" => {type => "string", description => "The model the sub-agent runs on, a model of this server (its id or label). Empty: the default, AI_AGENT_MODEL, else the chat's model"},
         },
         required => ["task"],
         # not on FastFlowLM: the NPU runs one request at a time and is kept for voice

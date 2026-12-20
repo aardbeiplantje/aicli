@@ -758,7 +758,9 @@ It cannot start agents. It stops after `AI_AGENT_MAX_TURNS` tool turns (default 
 The `agent` call takes `tools`, a comma separated list of tool names: the sub-agent gets only those (`launch($task, $tools)`,
 `agent->{allowed}`, a hash; undef: all but agent and image). A name that is no tool, or agent or image, is an error and the agent is not
 started. The sub-agent's request offers only its tools (`build_request` with `$ai::AGENT_TOOLS`, `native_list(only => ...)`), and a
-call to another tool is refused in `agent::next_tool`. `t/182_agent_tools.t`.
+call to another tool is refused in `agent::next_tool`. The `agent` call also takes `model` (a model the server lists for the
+chat's provider, checked with `model_pick` against `%MODEL_CAPS`, no network): the sub-agent's requests use it (`agent->{model}`, set in
+`step`); none given: `AI_AGENT_MODEL`, else the chat's model. `t/182_agent_tools.t`.
 
 ## System prompt
 
