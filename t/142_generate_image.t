@@ -512,21 +512,34 @@ my $edit_ws = workspace();
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '4096x4096', '', '', 'minimax-h3-image', '', '']);
     like($err // '', qr/at most 2048 x 2048 pixels/, "a minimax size above 2048 x 2048 is refused");
-    # turbo: flux2-dev's Turbo recipe; sent as a JSON true, with no steps; refused for other models, with steps, and with a bad value
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', '', 'maybe']);
-    like($err // '', qr/turbo: 'true' or 'false'/, "turbo takes true or false");
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'true']);
-    like($err // '', qr/turbo: the Turbo recipe is for flux2-dev/, "turbo is refused for another model");
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '8', '', 'flux2-dev', '', '', '', 'true']);
-    like($err // '', qr/turbo: the Turbo recipe takes 8 steps and guidance 2.5; leave steps empty/, "turbo is refused with steps");
+    # lora: a LoRA of the service by its name (flux2-dev only), sent as the name; the server checks its recipe
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', '', 'bad name!']);
+    like($err // '', qr/lora: a name such as turbo-comfyui/, "a lora name is checked for its shape");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'turbo-comfyui']);
+    like($err // '', qr/lora: the LoRAs are for flux2-dev/, "a lora is refused for another model");
     {
         my $before = scalar @REQ;
-        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', '', '', '', '', 'flux2-dev', '', '', '', 'true']);
+        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', '', '', '', '', 'flux2-dev', '', '', '', 'turbo-comfyui']);
         my $post = $minimax_post->($before);
-        ok($post, "a flux2-dev turbo request goes to the service");
+        ok($post, "a flux2-dev request with a lora goes to the service");
         my $b = $J->decode($post->{data});
-        ok(exists $b->{turbo} && $b->{turbo}, "turbo true is sent as true");
-        ok(!exists $b->{steps}, "and no steps are sent with it");
+        is($b->{lora}, 'turbo-comfyui', "the lora name is sent as it is");
+        ok(!exists $b->{steps}, "and no steps are added to it");
+    }
+    # image_loras: the service's LoRAs by model, from its model list (kind image), each with its recipe
+    {
+        my $saved = $REPLY;
+        $REPLY = sub { {code => 200, error => undef, headers => {}, body => $J->encode({object => 'list', data => [
+            {id => 'flux2-dev', loras => [{name => 'turbo-comfyui', recipe => 'turbo'}, {name => 'plain-test', recipe => 'plain'}]},
+            {id => 'z-image-turbo'}]})} };
+        my $before = scalar @REQ;
+        my ($res, $err2) = exec_tool('image_loras', 'IMAGE_LORAS_5e2a', ['']);
+        is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/models?kind=image', "image_loras asks the service's image models");
+        like($res // '', qr{flux2-dev: turbo-comfyui \(turbo\), plain-test \(plain\)}, "the LoRAs of flux2-dev with their recipes");
+        unlike($res // '', qr/z-image/, "a model without LoRAs is not listed");
+        my ($r2) = exec_tool('image_loras', 'IMAGE_LORAS_5e2a', ['flux2-klein-4b']);
+        like($r2 // '', qr/no LoRAs for flux2-klein-4b/, "a model without LoRAs says so");
+        $REPLY = $saved;
     }
     # fast: the linears' choice, for minimax-h3-image only; sent as a JSON boolean, and left out when empty (the server's default)
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', 'false']);
@@ -562,7 +575,7 @@ my $edit_ws = workspace();
     my $t = $tools::TOOLS->{generate_image};
     ok((grep {$_ eq 'image'} tools::arg_names($t)), "the tool takes the picture as an argument");
     is((tools::arg_names($t))[6], 'image', "as the image argument (after the model)");
-    is((tools::arg_names($t))[-1], 'turbo', "and the turbo argument last");
+    is((tools::arg_names($t))[-1], 'lora', "and the lora argument last");
     is((tools::arg_names($t))[-2], 'fast', "after the fast argument");
     is((tools::arg_names($t))[-3], 'expand', "after the expand argument");
     ok(exists $t->{properties}{image}, "with its description");
