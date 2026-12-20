@@ -7249,6 +7249,9 @@ sub _image_job {
     my $finish = $o{finish} // sub { _finish_qi1($_[0], $name, $size, $seed, $model) };
     my $every = $::ORIG_ENV{"${env}_POLL"} // 5;
     my $limit = $::ORIG_ENV{"${env}_TIMEOUT"} // 3600;
+    # a state poll that the service does not answer in time (it is busy between its steps, or loading a model) is asked again
+    my $poll_timeout = $::ORIG_ENV{"${env}_POLL_TIMEOUT"} // 120;
+    my $poll_retries = $::ORIG_ENV{"${env}_POLL_RETRIES"} // 5;
     my %common = (proxy => $proxy, follow => 0, connect_timeout => 10);
     my @H = ("Accept: application/json", "User-Agent: aicli");
     my ($jid, $stopped, $stop_watch);
@@ -7276,6 +7279,7 @@ sub _image_job {
             $post->($done, sub {
                 ($jid) = @_;
                 $stop_watch = _watch_qi1(base => $base, id => $jid, common => \%common, every => $every, limit => $limit,
+                                         poll_timeout => $poll_timeout, poll_retries => $poll_retries,
                                          done => $done, note => $note, jobs => $jobs, accept => $accept, what => $what);
             });
         },
@@ -7309,9 +7313,11 @@ sub _watch_qi1 {
     my (%o) = @_;
     my ($base, $id, $common, $every, $limit, $done, $note) = @o{qw(base id common every limit done note)};
     my ($jobs, $accept, $what) = ($o{jobs} // '/v1/images/jobs', $o{accept} // 'image/png', $o{what} // 'image');
+    my ($poll_timeout, $poll_retries) = ($o{poll_timeout} // 120, $o{poll_retries} // 5);
     $note //= sub {};
     my $t0 = Time::HiRes::time();
     my ($poll, $wait, $stop);
+    my $polls_missed = 0;  # state polls in a row that the service did not answer in time
     my @H = ("Accept: application/json", "User-Agent: aicli");
     my $end = sub {
         undef $poll;
@@ -7326,9 +7332,14 @@ sub _watch_qi1 {
         });
     };
     $poll = sub {
-        loop::http(%$common, url => "$base$jobs/$id", method => 'get', timeout => 30, max_size => 1_000_000, keep_on_abort => 1,
+        loop::http(%$common, url => "$base$jobs/$id", method => 'get', timeout => $poll_timeout, max_size => 1_000_000, keep_on_abort => 1,
             headers => [@H], on_done => sub {
             return $end->({error => "cancelled"}) if $stop;
+            # no answer in time: the poll is asked again after the interval, up to poll_retries in a row; the job goes on
+            if (($_[0]{error} // '') =~ m/timed out|timeout was reached/i and ++$polls_missed <= $poll_retries) {
+                return $wait->();
+            }
+            $polls_missed = 0;
             my ($state, $err) = _qi1_reply($_[0], "the state of the $what job");
             return $end->({error => $err}) if $err;
             my $status = $state->{status} // '';

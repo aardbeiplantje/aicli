@@ -192,6 +192,31 @@ ok(tools::available('generate_image'), "available: the image service is set");
             "the request names the model; its size and steps go to the service as they are");
         is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/images/jobs/img_2_1/content', "then its content is fetched");
     }
+    # a state poll the service does not answer in time (busy between its steps) is asked again; the job goes on. Too many in a row fail it
+    {
+        my $saved_reply = $REPLY;
+        my ($gets, $down) = (0, 0);
+        $REPLY = sub {
+            my ($r) = @_;
+            return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_2_2', status => 'queued'})}
+                if $r->{method} eq 'post';
+            return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+            $gets++;
+            return {code => 0, error => 'Timeout was reached', headers => {}, body => ''} if $down or $gets == 1;
+            return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_2_2', status => 'completed'})};
+        };
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @REQ = ();
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', 'timeout.png', '1024x1024', '4', '7', 'flux2-klein-4b']);
+        ok(!$err, "a state poll that times out is asked again, and the job completes") or diag($err);
+        is($gets, 2, "one missed poll, then the answer");
+        ($gets, $down) = (0, 1);
+        local $::ORIG_ENV{AI_IMAGE_POLL_RETRIES} = 2;
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', 'timeout2.png', '1024x1024', '4', '7', 'flux2-klein-4b']);
+        like($err // '', qr/Timeout was reached/, "after AI_IMAGE_POLL_RETRIES misses in a row the job fails with the timeout");
+        is($gets, 3, "three polls asked: the first and two retries");
+        $REPLY = $saved_reply;
+    }
     for my $model (qw(flux2-klein-9b-nvfp4 flux2-klein-9b)) {
         local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
         @states = ({status => 'completed'});
