@@ -655,6 +655,7 @@ sub malformed_error {
 # request and the model's calls come back in tool_calls.
 our $ONE_SHOT = 0; # set by one_shot(): -p
 our $IN_AGENT = 0; # set while a sub-agent builds its request
+our $AGENT_TOOLS;  # while it does: the tools it may use (a hash of names), undef for all but agent and image
 our $LAST_OUTPUT; # the whole output of the last execute_tool (undef when it was not kept: a job, or a sub-agent's run)
 # the calls the server made itself, from the stream: each has an id (its result
 # refers to it), the arguments are complete
@@ -848,7 +849,7 @@ sub handle_llm_response {
         } elsif($c->{k} eq 'agent'){
             # sub-agents are started now and work side by side, their answers
             # are collected below
-            push @agents, [$i, $c, agent::launch($c->{args}[0])];
+            push @agents, [$i, $c, agent::launch($c->{args}[0], $c->{args}[1])];
         } else {
             $TUI->set('tool', $c->{k});
             # on the web page a bash call can make pictures: the workspace is looked at before and after
@@ -5238,10 +5239,11 @@ our %RUNNING; # id => agent
 our @QUEUE;   # agents waiting for a free slot (AI_MAX_AGENTS)
 
 sub new {
-    my ($class, $task) = @_;
+    my ($class, $task, $allowed) = @_;
     my $self = bless {
         id       => ++$SEQ,
         task     => $task,
+        allowed  => $allowed, # the tools it may use: a hash of names, undef for all of them but agent and image
         msgs     => [
             {role => 'system', content => ai::to_text(ai::subagent_prompt())},
             {role => 'user',   content => ai::to_text($task)},
@@ -5259,8 +5261,18 @@ sub new {
 
 # create an agent for a task and start it, or queue it when enough are running
 sub launch {
-    my ($task) = @_;
-    my $self = agent->new($task);
+    my ($task, $tools) = @_;
+    # the tools the agent may use: a comma separated list of tool names; none given: all of them (but agent and image)
+    my @names = grep {length} map {utils::trim($_)} split /,/, ($tools // '');
+    my %allowed = map {($_ => 1)} @names;
+    my @bad = grep {!$tools::TOOLS->{$_} or $_ eq 'agent' or $_ eq 'image'} @names;
+    if (@bad) {
+        my $self = agent->new($task);
+        $self->{done} = 1;
+        $self->{error} = "no sub-agent can have these tools: ".join(', ', @bad);
+        return $self;
+    }
+    my $self = agent->new($task, (@names ? \%allowed : undef));
     $self->{t0} = Time::HiRes::time();
     ai::agent_view("agent $self->{id}", "started: ".($task // ""));
     $ai::TUI->set("agent $self->{id}", sub {$self->status()});
@@ -5306,6 +5318,7 @@ sub request {
     my $json = do {
         local $ai::SESSION_MODEL = $::ORIG_ENV{AI_AGENT_MODEL} || $ai::SESSION_MODEL;
         local $ai::IN_AGENT = 1; # no agent tool for an agent
+        local $ai::AGENT_TOOLS = $self->{allowed}; # the tools this agent was given (undef: all of them)
         ai::build_request($self->{msgs});
     };
     return $self->finish(undef, "no request format for this model (AI_RAW)") unless defined $json;
@@ -5457,6 +5470,10 @@ sub next_tool {
             &{$got}("", ai::malformed_error($c));
             next;
         }
+        if($self->{allowed} and !$self->{allowed}{$c->{k}}){
+            &{$got}("", "[ERROR] this sub-agent has no $c->{k} tool (its tools: ".join(', ', sort keys %{$self->{allowed}}).")");
+            next;
+        }
         $self->{activity} = $c->{k};
         $self->{tools}++;
         ai::agent_view("agent $self->{id}", ai::tool_summary($c));
@@ -5566,7 +5583,8 @@ sub req {
     # the tools, natively: the server turns the model's calls into tool_calls
     # (a picture turn has no image, ocr or convert tool: the picture is already in the message; a second look, a text read or a
     # changed copy only repeats it or makes the model work on a copy)
-    $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'ocr', 'convert'] : []))
+    $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'ocr', 'convert'] : []),
+        only => ($ai::IN_AGENT && $ai::AGENT_TOOLS ? [keys %$ai::AGENT_TOOLS] : undef))
         if ai::native_calls() and !$ai::PLAIN_ANSWER;
     # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
     $req->{tool_choice} = 'none' if $ai::ANSWER_ONLY and $req->{tools};
@@ -6313,10 +6331,11 @@ EOb
         required => ["path"],
     },
     agent => {
-        description => "give a task to a sub-agent and get its final answer. It has the same tools but knows nothing of this conversation: put everything it needs in the task (goal, paths, what to report). Several agent calls in one answer work in parallel, use that for independent tasks like exploring different parts of a project",
+        description => "give a task to a sub-agent and get its final answer. It has the same tools (or only the ones named in tools) but knows nothing of this conversation: put everything it needs in the task (goal, paths, what to report). Several agent calls in one answer work in parallel, use that for independent tasks like exploring different parts of a project",
         syntax => "///AGENT_f2a8+EO_9d31\n{{task}}\nEO_9d31[LENGTH({{task}})]\nAGENT_f2a8",
         properties  => {
             "task" => {type => "string", description => "The complete, self-contained task"},
+            "tools" => {type => "string", description => "The tools the sub-agent may use, by name, comma separated (e.g. read,grep,list): it gets only those. Empty: all tools but agent"},
         },
         required => ["task"],
         # not on FastFlowLM: the NPU runs one request at a time and is kept for voice
@@ -6703,9 +6722,10 @@ sub arg_names {
 sub native_list {
     my (%o) = @_;
     my %exclude = map {($_ => 1)} @{$o{exclude} // []};
+    my %only = map {($_ => 1)} @{$o{only} // []}; # only these, when given
     my @list;
     foreach my $k (sort keys %$TOOLS){
-        next if $exclude{$k} or !available($k);
+        next if $exclude{$k} or !available($k) or (%only and !$only{$k});
         my $t = $TOOLS->{$k};
         push @list, {type => 'function', function => {
             name        => $k,

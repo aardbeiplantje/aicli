@@ -1,0 +1,63 @@
+#!/usr/bin/perl
+# The agent tool takes the tools its sub-agent may use (a comma separated list of names). None given: all of them but agent and image.
+# A name that is no tool, or agent or image, makes the call an error (the agent is not started). The sub-agent's request offers only
+# those tools.
+use strict; use warnings;
+
+use Test::More;
+use FindBin;
+use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
+no warnings 'once';
+
+$::DEBUG = 0;
+use ai;
+use TestAI;
+use JSON::XS ();
+
+TestAI::setup(AI_TOOL_CALLS => 'native', AI_PROVIDER => 'openai');
+my $prov = $ai::AI_PROVIDER;
+%ai::MODEL_CAPS = ("$prov/chat-model" => [qw(completion tools)]);
+$ai::SESSION_MODEL = 'chat-model';
+
+# the launch: the names become the agent's allowed tools
+{
+    my $a = agent::launch('look at it', 'read, grep');
+    is_deeply([sort keys %{$a->{allowed}}], ['grep', 'read'], 'the named tools are the agent\'s allowed tools');
+    ok(!$a->{error}, '  and there is no error');
+}
+{
+    my $a = agent::launch('look at it', '');
+    ok(!defined $a->{allowed}, 'none given: all tools (allowed is undef)');
+}
+{
+    my $a = agent::launch('look at it', 'read,agent');
+    like($a->{error} // '', qr/agent/, 'agent cannot be given to a sub-agent: the call is an error');
+    ok($a->{done}, '  and the agent is done, not started');
+}
+{
+    my $a = agent::launch('look at it', 'no-such-tool');
+    like($a->{error} // '', qr/no-such-tool/, 'a name that is no tool is an error');
+}
+
+# the request of a sub-agent offers only its tools
+{
+    my $json = do {
+        local $ai::IN_AGENT = 1;
+        local $ai::AGENT_TOOLS = {read => 1, grep => 1};
+        ai::build_request([{role => 'user', content => 'x'}]);
+    };
+    my $req = JSON::XS::decode_json($json);
+    is_deeply([sort map {$_->{function}{name}} @{$req->{tools} // []}], ['grep', 'read'], 'the sub-agent request offers only its tools');
+}
+{
+    my $json = do {
+        local $ai::IN_AGENT = 1;
+        local $ai::AGENT_TOOLS = undef;
+        ai::build_request([{role => 'user', content => 'x'}]);
+    };
+    my $req = JSON::XS::decode_json($json);
+    my %names = map {($_->{function}{name} => 1)} @{$req->{tools} // []};
+    ok($names{read} && !$names{agent} && !$names{image}, 'no tools given: all but agent and image');
+}
+
+done_testing();
