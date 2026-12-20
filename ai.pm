@@ -2546,7 +2546,7 @@ sub current_vision {
 sub vision_label {
     my $flag = $::ORIG_ENV{AI_VISION} // '';
     return undef if length($flag) and !$flag;
-    my $named = vision_pick($::ORIG_ENV{AI_VISION_MODEL} // '');
+    my $named = vision_pick(model_setting('vision_model', 'AI_VISION_MODEL'));
     return $named if defined $named;
     return current_label() if current_vision();
     return vision_default();
@@ -2563,7 +2563,7 @@ sub vision_models {
 sub vision_default {
     my $prefix = "$AI_PROVIDER/";
     my @seen = vision_models();
-    my $want = $::ORIG_ENV{AI_VISION_MODEL} // '';
+    my $want = model_setting('vision_model', 'AI_VISION_MODEL');
     if (length $want) {
         my ($named) = grep {$_ eq $want or $_ eq "$prefix$want"} @seen;
         return $named if defined $named;
@@ -2571,6 +2571,13 @@ sub vision_default {
     # the default (the user's decision, 2026-12-04): the small tower, Qwen3.5-4B; its 27B and 35B towers take about 5x as long
     my ($four) = grep {m{\bQwen3\.5-4B\b}} @seen;
     return $four // $seen[0];
+}
+
+# a model default: the account's setting (the page's settings), else the environment's (AI_VISION_MODEL, AI_AGENT_MODEL), else ''
+sub model_setting {
+    my ($key, $env) = @_;
+    my $v = eval {account_settings()->{$key}} // '';
+    return length($v) ? $v : ($::ORIG_ENV{$env} // '');
 }
 
 # the model of the chat's provider the server lists that a name picks (its id, or its label): the id, undef when it is not one
@@ -2899,7 +2906,7 @@ sub system_prompt {
 # speech_language: '' for the default (asr_language: en, or AI_ASR_LANGUAGE), else a code such as nl, or auto.
 # thinking: the reasoning of the account's sessions that have none of their own (thinking_setting): '' for the
 # default (AI_THINKING), else off, on, low, medium, high or a token budget. Unlike the rest it is read at each request
-our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '',
+our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '', vision_model => '', agent_model => '', asr_model => '',
     speech_language => '', thinking => '');
 
 # the zone database of this machine (the zone files; a name is one of them)
@@ -2995,8 +3002,16 @@ sub locale_clean {
     $thinking = lc($thinking =~ s/\A\s+|\s+\z//gr);
     return (undef, "thinking: off, on, low, medium, high, a token budget, or empty for the default")
         unless $thinking =~ m/\A(?:|off|on|low|medium|high|\d{1,7})\z/;
+    # the models of the pictures and of the sub-agents: a name of the server's list ('' for the default); the list is checked
+    # where it is used (vision_pick, model_pick), so a name it lacks falls back to the default there
+    my %model;
+    for my $k (qw(vision_model agent_model asr_model)) {
+        my $v = $in->{$k} // '';
+        return (undef, "$k: a model name, or empty for the default") if ref $v or $v =~ m/[\x00-\x1f]/ or length($v) > 200;
+        $model{$k} = $v =~ s/\A\s+|\s+\z//gr;
+    }
     return {temperature => $unit, measures => $measures, timezone => $zone, city => $city, lat => $lat, lon => $lon,
-        speech_language => $speech, thinking => $thinking};
+        speech_language => $speech, thinking => $thinking, %model};
 }
 
 # keeps the settings of an account (the page's save): the settings kept, or undef and what is wrong
@@ -4915,7 +4930,8 @@ our $ASR_MODEL = 'whisper-v3:turbo';
 sub asr_model {
     my ($chosen) = @_;
     return $chosen if length($chosen // '');
-    return length($::ORIG_ENV{AI_ASR_MODEL} // '') ? $::ORIG_ENV{AI_ASR_MODEL} : $ASR_MODEL;
+    my $asr = model_setting('asr_model', 'AI_ASR_MODEL');
+    return length($asr) ? $asr : $ASR_MODEL;
 }
 
 # the language of the speech: a code such as en, nl or de, or auto (no language is sent and the recognizer detects
@@ -5336,7 +5352,7 @@ sub request {
         if $budget and (ai::load_usage()->{total_tokens} // 0) >= $budget;
     $self->compact();
     my $json = do {
-        local $ai::SESSION_MODEL = $self->{model} // ($::ORIG_ENV{AI_AGENT_MODEL} || $ai::SESSION_MODEL); # the call's model, else the setting
+        local $ai::SESSION_MODEL = $self->{model} // (ai::model_setting('agent_model', 'AI_AGENT_MODEL') || $ai::SESSION_MODEL); # the call's model, else the setting
         local $ai::IN_AGENT = 1; # no agent tool for an agent
         local $ai::AGENT_TOOLS = $self->{allowed}; # the tools this agent was given (undef: all of them)
         ai::build_request($self->{msgs});

@@ -73,4 +73,15 @@ $ai::SESSION_MODEL = 'chat-model';
     ok($names{read} && !$names{agent} && !$names{image}, 'no tools given: all but agent and image');
 }
 
+# the model defaults: the account's setting, else the environment's (deploy.sh writes it), else nothing
+{
+    no warnings 'redefine';
+    local $::ORIG_ENV{AI_VISION_MODEL} = 'env-vision';
+    local *ai::account_settings = sub { {vision_model => 'account-vision', agent_model => ''} };
+    is(ai::model_setting('vision_model', 'AI_VISION_MODEL'), 'account-vision', 'the account setting beats the environment');
+    is(ai::model_setting('agent_model', 'AI_AGENT_MODEL'), '', 'no account setting and no environment: empty');
+    local *ai::account_settings = sub { {vision_model => ''} };
+    is(ai::model_setting('vision_model', 'AI_VISION_MODEL'), 'env-vision', 'an empty account setting: the environment');
+}
+
 done_testing();

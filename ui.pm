@@ -394,7 +394,10 @@ sub _locale_data {
     my $owner = _locale_of($acct);
     return undef unless defined $owner;
     return {%{ai::locale_settings($owner)}, speech_language_default => ai::asr_language(),
-        thinking_default => ai::thinking_norm($::ORIG_ENV{AI_THINKING}) // ''};
+        thinking_default => ai::thinking_norm($::ORIG_ENV{AI_THINKING}) // '',
+        vision_model_default => ai::model_setting('vision_model', 'AI_VISION_MODEL'),
+        agent_model_default => ai::model_setting('agent_model', 'AI_AGENT_MODEL'),
+        asr_model_default => ai::model_setting('asr_model', 'AI_ASR_MODEL')};
 }
 
 sub _master_state {

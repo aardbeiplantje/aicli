@@ -37,7 +37,7 @@ my $JSON = JSON::XS->new->utf8->canonical;
 # --- what is kept: defaults, the rules ------------------------------------------------
 {
     my ($s) = ai::locale_clean({});
-    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
+    is_deeply($s, {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => '', vision_model => '', agent_model => '', asr_model => ''},
         'the defaults: Celsius, metric, no time zone, no place, the speech language by default');
     my ($f) = ai::locale_clean({temperature => 'Fahrenheit', measures => 'IMPERIAL'});
     is($f->{temperature}, 'fahrenheit', 'the unit is kept in lower case');
@@ -129,17 +129,17 @@ my $JSON = JSON::XS->new->utf8->canonical;
 
 # --- what is stored, per account ----------------------------------------------------
 {
-    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
+    is_deeply(ai::locale_settings('nobody'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => '', vision_model => '', agent_model => '', asr_model => ''},
         'an account with no settings has the defaults');
     my ($s) = ai::locale_set('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl', thinking => 'low'});
     ok($s, 'a valid setting is kept');
     ok(-f "$ai::BASE_DIR/locale/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json", 'in the state dir, one file per account');
     is_deeply(ai::locale_settings('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
-        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl', thinking => 'low'},
+        {temperature => 'fahrenheit', measures => 'imperial', timezone => 'Europe/Amsterdam', city => 'Utrecht', lat => '52.0907', lon => '5.1214', speech_language => 'nl', thinking => 'low', vision_model => '', agent_model => '', asr_model => ''},
         'and read back as they were kept');
     is_deeply(ai::locale_settings('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'),
-        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
+        {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => '', vision_model => '', agent_model => '', asr_model => ''},
         'the other account is not changed');
 
     # a save that does not name the thinking (a page of before it was in the settings) keeps it; one that does changes it
@@ -160,7 +160,7 @@ my $JSON = JSON::XS->new->utf8->canonical;
     ok(!-e "$ai::BASE_DIR/escape.json" && !-e "$ai::BASE_DIR/../escape.json", 'and no file is written outside the locale dir');
 
     ai::spew("$ai::BASE_DIR/locale/junk.json", "{not json");
-    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => ''},
+    is_deeply(ai::locale_settings('junk'), {temperature => 'celsius', measures => 'metric', timezone => '', city => '', lat => '', lon => '', speech_language => '', thinking => '', vision_model => '', agent_model => '', asr_model => ''},
         'a file that is not JSON gives the defaults');
 }
 

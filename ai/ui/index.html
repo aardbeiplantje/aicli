@@ -349,8 +349,12 @@
         </select></label>
         <input id="timezone" list="zones" maxlength="40" placeholder="time zone, e.g. Europe/Amsterdam" aria-label="time zone" autocomplete="off">
         <datalist id="zones"></datalist>
+        <datalist id="asrmodels"></datalist>
         <input id="speechlang" list="speechlangs" maxlength="8" autocomplete="off" aria-label="speech language" title="the language of the mic's speech: a code such as en or nl, or auto (the recognizer detects it; it heard English as Icelandic when it did)">
         <datalist id="speechlangs"><option value="en"></option><option value="nl"></option><option value="de"></option><option value="fr"></option><option value="es"></option><option value="it"></option><option value="auto" label="auto: the recognizer detects the language"></option></datalist>
+        <label>vision model <select id="setvision" aria-label="the vision model of the pictures" title="the model that looks at the pictures of a turn when the chat's model is not the one to read them (default: AI_VISION_MODEL, else the chat's model when it sees pictures, else Qwen3.5-4B)"></select></label>
+        <label>sub-agent model <select id="setagent" aria-label="the model of the sub-agents" title="the model the sub-agents run on when the agent call names none (default: AI_AGENT_MODEL, else the chat's model)"></select></label>
+        <label>speech recognition model <input id="setasr" aria-label="the speech recognition model" list="asrmodels" placeholder="default" title="the model of the mic and of /voice (empty: AI_ASR_MODEL, else the recognizer's own)"></label>
         <label>thinking <select id="setthinking" aria-label="thinking of the sessions on default" title="how much the model thinks in the sessions whose thinking (the menu) is on default: at their next request, also in the sessions there are now">
           <option value="">default</option>
           <option value="off">off</option>
@@ -985,6 +989,8 @@
 
   // the model list: "provider/model" in one list; a choice is sent to the chat
   function setModel(current, list) {
+    modelNames = (list || []).slice();
+    if (lastLocale) { fillModelSettings(lastLocale); }
     model.textContent = "";
     var names = list.slice();
     if (current && names.indexOf(current) < 0) { names.unshift(current); }
@@ -1474,14 +1480,42 @@
   var setLoaded = null;
   var setShown = null;
   var setOn = false;
-  var setFields = ["tempunit", "measures", "timezone", "speechlang", "setthinking", "city", "setlocate", "lat", "lon"];
+  var setFields = ["tempunit", "measures", "timezone", "speechlang", "setthinking", "city", "setlocate", "lat", "lon", "setvision", "setagent", "setasr"];
   // each field and the setting it shows
   var setMap = [["tempunit", "temperature"], ["measures", "measures"], ["timezone", "timezone"],
-    ["speechlang", "speech_language"], ["setthinking", "thinking"], ["city", "city"], ["lat", "lat"], ["lon", "lon"]];
+    ["speechlang", "speech_language"], ["setthinking", "thinking"], ["city", "city"], ["lat", "lat"], ["lon", "lon"],
+    ["setvision", "vision_model"], ["setagent", "agent_model"], ["setasr", "asr_model"]];
+  // the model selects: the default (what the server says it is), then the server's models; a value the list lacks is kept as an option
+  var modelNames = [], lastLocale = null;
+  function fillModelSelect(sel, cur, dflt, names) {
+    sel.textContent = "";
+    var first = document.createElement("option");
+    first.value = "";
+    first.textContent = "default" + (dflt ? " (" + dflt + ")" : "");
+    sel.appendChild(first);
+    var all = (names || []).slice();
+    if (cur && all.indexOf(cur) < 0) { all.unshift(cur); }
+    all.forEach(function (n) {
+      var o = document.createElement("option");
+      o.value = n;
+      o.textContent = n;
+      sel.appendChild(o);
+    });
+    sel.value = cur || "";
+  }
+  function fillModelSettings(loc) {
+    loc = loc || lastLocale || {};
+    fillModelSelect(document.getElementById("setvision"), loc.vision_model || "", loc.vision_model_default || "first vision model", modelNames);
+    fillModelSelect(document.getElementById("setagent"), loc.agent_model || "", loc.agent_model_default || "the chat's model", modelNames);
+    var asr = document.getElementById("setasr");
+    asr.placeholder = "default (" + (loc.asr_model_default || "the recognizer's own") + ")";
+  }
   function setValue(loc, k) { return loc && loc[k] !== undefined && loc[k] !== null ? String(loc[k]) : ""; }
   // what default is for the thinking: the settings' default is AI_THINKING's (else the server's own), the menu's is
   // the account's setting, else that one
   function showThinkingDefaults(loc) {
+    lastLocale = loc;
+    fillModelSettings(loc);
     var env = loc && loc.thinking_default ? thinkingLabel(String(loc.thinking_default)) : "the server's";
     document.getElementById("setthinking").options[0].textContent = "default (" + env + ")";
     thinking.options[0].textContent = loc ? "default (" + (loc.thinking ? thinkingLabel(String(loc.thinking)) : env) + ")" : "default";
@@ -1512,7 +1546,9 @@
     setMap.forEach(function (f) {
       var el = document.getElementById(f[0]);
       if (shown && el.value !== setValue(shown, f[1]) && !(saved && f[1] in saved)) { return; }
-      if (f[0] === "setthinking") { selectThinking(el, setValue(loc, f[1])); } else { el.value = setValue(loc, f[1]); }
+      if (f[0] === "setthinking") { selectThinking(el, setValue(loc, f[1])); }
+      else if (f[0] === "setvision" || f[0] === "setagent") { fillModelSettings(loc); el.value = setValue(loc, f[1]); }
+      else { el.value = setValue(loc, f[1]); }
     });
   }
   // a change of the settings, kept now: the note says it is saved, or why not (the field keeps what was typed)
