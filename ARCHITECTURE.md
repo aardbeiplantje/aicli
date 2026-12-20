@@ -104,8 +104,10 @@ Tools are one table (`tools`): a name, its arguments, a sentinel tag for the par
 Jobs: a slow tool (image generation, 3D, audio) answers its job's id at once, and the result comes into the chat when the
 job ends (`package jobs`). A revert drops the jobs of the exchange it takes out.
 
-Vision: a model that lists the capability `vision` (or `AI_VISION=1`) gets pictures as image parts. `look` asks a vision
-model one question about a workspace picture; its request carries no tools.
+Vision: a model that lists the capability `vision` (or `AI_VISION=1`) gets pictures as image parts. When another model reads
+the pictures of a turn (`AI_VISION_MODEL`, or the chat model sees none), that model is asked about each picture as a request of its
+own (`tools::ask_vision`: no history, no tools), and its answers go into the chat as a tool result (`picture_check`); the chat's
+model answers with them, and the pictures stay out of its requests. `look` asks the same one-shot request for a question of its own.
 
 Providers: one main provider (`AI_PROVIDER`, or the local server), plus any other with its own key. A model is named
 `provider/id` in the UI; `resolve_model()` reads a choice. Each provider has its own request builder (`provider::<name>`).

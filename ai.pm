@@ -1752,6 +1752,7 @@ sub request_stamp {
 # shown as it is, and it is not cropped, resized or converted unless the user asks for that. The note is added to a copy of the
 # messages, so the stored conversation and its system prompt do not change.
 our $TURN_PICTURES = 0;
+our $PICTURE_BY; # the model that looked at the turn's pictures (picture_check), named in the usage line
 sub picture_note_msgs {
     my ($msgs) = @_;
     return $msgs unless $TURN_PICTURES;
@@ -1861,10 +1862,11 @@ sub provider_headers {
 our $FORCE_PICTURES;
 sub wire_message {
     my ($m) = @_;
+    # the pictures of this message were looked at by another model (picture_check): the chat's model gets the text only
     return $m unless ref($m->{images}) eq 'ARRAY' and @{$m->{images}};
     my %w = %$m;
     delete $w{images};
-    my $sees = defined $FORCE_PICTURES ? $FORCE_PICTURES : current_vision();
+    my $sees = defined $m->{seen_by} ? 0 : defined $FORCE_PICTURES ? $FORCE_PICTURES : current_vision(); # seen_by: looked at by another model
     if (!$sees) { # a model that sees no pictures gets their names
         $w{content} = picture_text($m);
         return \%w;
@@ -2505,23 +2507,25 @@ sub chat_completion {
     return 0 if over_budget();
     jobs::deliver();
     my $pic = picture_turn($input);
-    local $TURN_PICTURES = @{$pic->{pictures}} ? 1 : 0;
-    append_messages({role => 'user', content => to_text($input), (@{$pic->{pictures}} ? (images => $pic->{pictures}) : ())});
     my $chat = current_label();
+    my $other = defined $pic->{by} && $pic->{by} ne $chat; # another model reads the pictures: it is asked first, the chat's answers
+    local $TURN_PICTURES = (@{$pic->{pictures}} and !$other) ? 1 : 0;
+    local $PICTURE_BY = $other ? $pic->{by} : undef;
+    append_messages({role => 'user', content => to_text($input), (@{$pic->{pictures}} ? (images => $pic->{pictures}) : ()),
+        ($other ? (seen_by => $pic->{by}) : ())});
     # the pictures are shown to the user in the chat, whether or not a model looks at them
     emit(file => {path => $_->{path}, v => tools::file_version($WORKSPACE, $_->{path})}) for @{$pic->{found}};
     if (@{$pic->{found}}) {
         my $name = length $chat ? $chat : 'the chat model';
         if (!defined $pic->{by}) {
             emit(notice => {text => "$name can not look at pictures, and the server lists no vision model: the picture is shown to you, the model gets its name only"});
-        } elsif ($pic->{by} ne $chat) {
-            emit(notice => {text => "$pic->{by} looks at the picture for this answer; the chat stays on $name"});
+        } elsif ($other) {
+            emit(notice => {text => "$pic->{by} looks at the picture first; $name answers with its text"});
         }
     }
-    return run_turn() unless defined $pic->{by} and $pic->{by} ne $chat;
-    # this answer is the vision model's, and the chat keeps its own model for the next message
-    (my $id = $pic->{by}) =~ s{\A\Q$AI_PROVIDER\E/}{};
-    local $SESSION_MODEL = $id;
+    if ($other) {
+        append_messages({role => 'user', content => picture_check($pic->{by}, picture_question($input), @{$pic->{pictures}})});
+    }
     return run_turn();
 }
 
@@ -2580,6 +2584,32 @@ sub vision_pick {
 # The pictures of a message and the model that sees them for this turn: {found, by, pictures}. found: the pictures the message names
 # that are in the workspace ({path}); by is undef when no model sees them; pictures (with their bytes) are kept on the message only
 # when a model sees them.
+# The picture check of a turn whose reader is another model than the chat's: each picture goes to that model with the question, as a
+# request of its own (tools::ask_vision), and the answers go into the chat as a tool result (the "[picture RESULT_d170" form: not the
+# user's input). The chat's model answers with them, and the pictures do not go to it (wire_message). Stored pictures are {path, mime, data}.
+sub picture_check {
+    my ($by, $question, @pictures) = @_;
+    my $prefix = "$AI_PROVIDER/";
+    (my $name = $by) =~ s/\A\Q$prefix\E//;
+    my @out;
+    for my $p (@pictures) {
+        my $answer = eval {tools::ask_vision($by, $p->{mime}, MIME::Base64::decode_base64($p->{data}), $question, $p->{path})};
+        if (defined $answer) {
+            push @out, "$p->{path}, looked at by $name:\n$answer";
+        } else {
+            (my $why = $@ // '') =~ s/\s+\z//;
+            push @out, "$p->{path}: $name could not look at it ($why)";
+        }
+    }
+    return "[picture RESULT_d170\n" . join("\n\n", @out) . "\n";
+}
+
+# the question a picture check asks: the user's words, without the upload line
+sub picture_question {
+    my ($input) = @_;
+    return ($input // '') =~ s/\AUploaded: [^\n]*\n*//r;
+}
+
 sub picture_turn {
     my ($input) = @_;
     my @found = uploaded_pictures($input);
@@ -2737,7 +2767,8 @@ sub run_turn {
             # the footer has it all, the line is for when there is none
             my $usage = usage_line(@u, $info);
             # the model that answered comes first: the page shows it next to the answer's buttons, for testing which model replied
-            $usage = "model ".current_label()." | $usage" if length current_label();
+            my $who = length current_label() ? "model ".current_label() : '';
+            $usage = join(' | ', grep {length} ($PICTURE_BY ? "pictures $PICTURE_BY" : (), $who, $usage));
             record_meta($answer, $resp, $info, $usage) if $kept;
             emit(usage => {text => $usage}); # the web page, as well as the terminal
             print "${colors::cyan_color}$usage${colors::reset_color}\n"
@@ -2812,6 +2843,7 @@ sub redo_turn {
     my ($i) = grep {is_user_input($msgs[$_])} reverse 0 .. $#msgs;
     return 0 unless defined $i;
     my @gone = @msgs[$i + 1 .. $#msgs];
+    my $q = $msgs[$i];
     if(@gone){
         archive_messages(@gone);
         write_messages(@msgs[0 .. $i]);
@@ -2819,6 +2851,10 @@ sub redo_turn {
         jobs::drop(map {m/\bjob (J\d+) started \(/g} map {$_->{content} // ''} @gone);
         emit(redo => {}); # the page takes the answer off its chat
     }
+    if (defined $q->{seen_by}) { # another model looked at the pictures: it looks again, as the first time
+        append_messages({role => 'user', content => picture_check($q->{seen_by}, picture_question($q->{content}), @{$q->{images} // []})});
+    }
+    local $PICTURE_BY = defined $q->{seen_by} ? $q->{seen_by} : undef;
     log::info("redo: the last request is made again");
     return run_turn();
 }
@@ -8022,12 +8058,21 @@ sub look_6d2e {
         $label = ai::vision_label() // ai::vision_default()
             or die "no vision model is listed for $ai::AI_PROVIDER (the server's models list has none with the capability vision)\n";
     }
-    (my $id = $label) =~ s/\A\Q$prefix\E//;
     my ($mime, $bytes) = picture_for_api($path);
+    my $answer = ask_vision($label, $mime, $bytes, $question, $path);
+    return "answer of $label about $in:\n$answer";
+}
+
+# One question about one picture to a vision model, as a request of its own: no history, no tools. The answer's text (dies when the
+# model fails or gives none). look asks this, and so does the picture check of a turn whose reader is another model (ai::picture_check).
+sub ask_vision {
+    my ($label, $mime, $bytes, $question, $path) = @_;
+    my $prefix = "$ai::AI_PROVIDER/";
+    (my $id = $label) =~ s/\A\Q$prefix\E//;
     my @msgs = ({
         role    => 'user',
-        content => ai::to_text(length $question ? $question : 'Describe this picture.'),
-        images  => [{path => ai::to_text($path), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')}],
+        content => ai::to_text(length($question // '') ? $question : 'Describe this picture.'),
+        images  => [{path => ai::to_text($path // ''), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')}],
     });
     my ($resp, $err, $info) = do {
         local $ai::SESSION_MODEL = $id;
@@ -8042,7 +8087,7 @@ sub look_6d2e {
     die sprintf("the vision model %s gave no answer (the reply: %d characters%s)\n", $label, length($resp // ''),
         ($resp // '') =~ m/<think>/ ? ', thinking with no answer after it' : '')
         unless length $answer;
-    return "answer of $label about $in:\n$answer";
+    return $answer;
 }
 
 # the format of a picture by its first bytes (undef: not one of the formats)
