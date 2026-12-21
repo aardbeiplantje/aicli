@@ -488,13 +488,13 @@ my $edit_ws = workspace();
     spew("$edit_ws/notes.txt", "not a picture\n");
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', 'notes.txt']);
     like($err // '', qr/notes\.txt is not a picture/, "a text file is refused as a picture");
-    # forgiving: expand for another model than minimax-h3-image is dropped (a small model fills every field), not refused
+    # every model expands on request: expand true for z-image-turbo is sent
     {
         my $before = scalar @REQ;
-        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', 'expand-dropped.png', '', '', '', 'z-image-turbo', '', 'true']);
-        ok(!$err, "expand for another model than minimax-h3-image is dropped, the picture made") or diag($err);
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', 'expand-zimage.png', '', '', '', 'z-image-turbo', '', 'true']);
+        ok(!$err, "expand true for z-image-turbo: the picture made") or diag($err);
         my ($post) = grep { $_->{method} eq 'post' } @REQ[$before .. $#REQ];
-        ok($post && !exists $J->decode($post->{data})->{expand}, "and expand is not sent");
+        ok($post && $J->decode($post->{data})->{expand}, "and expand true is sent");
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', 'maybe']);
     like($err // '', qr/expand: 'true' or 'false'/, "expand takes true or false");
