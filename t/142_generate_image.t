@@ -298,7 +298,6 @@ ok(tools::available('generate_image'), "available: the image service is set");
         [['a', 'x.png', '', '', '', 'qwen image'], qr/model: the name of an image model/, "a model name with a space"],
         [['a', 'x.png', '', '', '', '../x'], qr/model: the name of an image model/, "a model name that is a path"],
         [['a', 'x.png', '', '', 'x1'],     qr/seed: a whole number/,              "a seed that is not a number"],
-        [['a', '../x.png'],                qr/outside of the workspace/,           "an output outside the workspace"],
     );
     for my $case (@refuse) {
         my ($args, $re, $what) = @$case;
@@ -489,8 +488,14 @@ my $edit_ws = workspace();
     spew("$edit_ws/notes.txt", "not a picture\n");
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', 'notes.txt']);
     like($err // '', qr/notes\.txt is not a picture/, "a text file is refused as a picture");
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', 'true']);
-    like($err // '', qr/expand: the prompt expansion is for minimax-h3-image/, "expand is refused for another model than minimax-h3-image");
+    # forgiving: expand for another model than minimax-h3-image is dropped (a small model fills every field), not refused
+    {
+        my $before = scalar @REQ;
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', 'expand-dropped.png', '', '', '', 'z-image-turbo', '', 'true']);
+        ok(!$err, "expand for another model than minimax-h3-image is dropped, the picture made") or diag($err);
+        my ($post) = grep { $_->{method} eq 'post' } @REQ[$before .. $#REQ];
+        ok($post && !exists $J->decode($post->{data})->{expand}, "and expand is not sent");
+    }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', 'maybe']);
     like($err // '', qr/expand: 'true' or 'false'/, "expand takes true or false");
     # minimax-h3-image: the user's prompt strictly (expand false, no size: the server sizes it), and a 2048 x 2048 picture. It is a job
@@ -538,19 +543,40 @@ my $edit_ws = workspace();
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '4096x4096', '', '', 'minimax-h3-image', '', '']);
     like($err // '', qr/at most 2048 x 2048 pixels/, "a minimax size above 2048 x 2048 is refused");
-    # lora: a LoRA of the service by its name (flux2-dev only), sent as the name; the server checks its recipe
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', '', 'bad name!']);
-    like($err // '', qr/lora: a name such as turbo-comfyui/, "a lora name is checked for its shape");
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'turbo-comfyui']);
-    like($err // '', qr/lora: the LoRAs are for flux2-dev/, "a lora is refused for another model");
+    # lora: a LoRA of the service (flux2-dev only), looked up in its model list and sent by its name; read forgivingly
     {
-        my $before = scalar @REQ;
-        my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', '', '', '', '', 'flux2-dev', '', '', '', 'turbo-comfyui']);
-        my $post = $minimax_post->($before);
-        ok($post, "a flux2-dev request with a lora goes to the service");
-        my $b = $J->decode($post->{data});
-        is($b->{lora}, 'turbo-comfyui', "the lora name is sent as it is");
-        ok(!exists $b->{steps}, "and no steps are added to it");
+        my $saved = $REPLY;
+        $REPLY = sub {
+            my ($r) = @_;
+            return $saved->($r) unless $r->{url} =~ m/kind=image/;
+            return {code => 200, error => undef, headers => {}, body => $J->encode({object => 'list', data => [
+                {id => 'flux2-dev', loras => [{name => 'turbo-comfyui', recipe => 'turbo'}, {name => 'plain-test', recipe => 'plain'}]}]})};
+        };
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'flux2-dev', '', '', '', 'bad name!']);
+        like($err // '', qr/lora: 'bad name!' is not one of flux2-dev's LoRAs: turbo-comfyui \(turbo\), plain-test \(plain\)/,
+             "a lora that fits none is refused with the list of them");
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'turbo-comfyui']);
+        like($err // '', qr/lora: the LoRAs are for flux2-dev/, "a lora is refused for another model");
+        my $n = 0;
+        for my $case (
+            [['a fox', 'fox1.png', '', '', '', 'flux2-dev', '', '', '', 'turbo-comfyui'], 'the exact name'],
+            [['a fox', 'fox2.png', '', '40', '', 'flux2-dev', '/', 'false', 'false', 'flux2-dev'], "the model's name, steps 40, image /"],
+            [['a fox', '/fox3.png', '1024', '', '', 'flux2-dev', '', '', '', 'flux2-dev: turbo-comfyui'], 'model: name, an output at /'],
+            [['a fox', 'fox4.png', '', '', '', '', 'none', '', '', 'turbo'], 'turbo with no model'],
+        ) {
+            my ($args, $what) = @$case;
+            my $before = scalar @REQ;
+            my ($r, $e) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', $args);
+            ok(!$e, "lora as $what: made") or diag($e);
+            like($r // '', qr{(?<![/\w])fox\d\.png}, "  written by its name in the workspace") if $what =~ m/output at/;
+            my $post = $minimax_post->($before);
+            my $b = $post ? $J->decode($post->{data}) : {};
+            is($b->{model}, 'flux2-dev', "  for flux2-dev");
+            is($b->{lora}, 'turbo-comfyui', "  with the turbo LoRA");
+            ok(!exists $b->{steps} && !exists $b->{image} && !exists $b->{expand} && !exists $b->{fast}, "  and nothing else that does not apply");
+            is($b->{size}, '1024x1024', "  at 1024x1024");
+        }
+        $REPLY = $saved;
     }
     # image_loras: the service's LoRAs by model, from its model list (kind image), each with its recipe
     {
@@ -568,8 +594,8 @@ my $edit_ws = workspace();
         $REPLY = $saved;
     }
     # fast: the linears' choice, for minimax-h3-image only; sent as a JSON boolean, and left out when empty (the server's default)
-    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', '', '', 'false']);
-    like($err // '', qr/fast: the linears' choice is for minimax-h3-image/, "fast is refused for another model than minimax-h3-image");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', 'fast-dropped.png', '', '', '', 'flux2-klein-4b', '', '', 'false']);
+    ok(!$err, "fast for another model than minimax-h3-image is dropped, not refused") or diag($err);
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', '', 'maybe']);
     like($err // '', qr/fast: 'true' or 'false'/, "fast takes true or false");
     {

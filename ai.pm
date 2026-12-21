@@ -6410,7 +6410,7 @@ EOb
     },
     generate_image => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
-        description => "generate an image from a text prompt with a local image model: flux2-klein-4b (the default: FLUX.2 klein 4B, four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), z-image-turbo (fast, about 30 seconds for 1024 x 1024), or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), flux2-klein-9b-nvfp4 or flux2-klein-9b (FLUX.2 klein 9B, the NVFP4 (4-bit) or the BF16 weights: four steps, no guidance, 1024 x 1024 by default), or flux2-dev (FLUX.2 dev, the large model: 50 steps by default, 1024 x 1024 by default), or minimax-h3-image (MiniMax-H3-Image: about two and a half minutes for 1024 x 1024) or qwen-image-1 (Qwen-Image 1: 1024 x 1024 by default and 20 steps by default, with true classifier-free guidance; about 17 minutes for 1024 x 1024 at its 20 steps). With a picture of the workspace (image) it edits that picture by the prompt instead (flux2-klein-4b, the default, flux2-klein-9b-nvfp4, or qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape; the BF16 FLUX.2 9B (flux2-klein-9b) and dev models do not edit yet). The PNG is written to the output name in the workspace. Speed: z-image-turbo is the fastest (about 30 seconds at 1024 x 1024), then flux2-klein-4b (about 40 seconds); qwen-image-2.1 and minimax-h3-image take about 2.5 minutes each at 1024 x 1024, and qwen-image-1 is the slowest (about 17 minutes at its 20 steps); the FLUX.2 9B models and flux2-dev have no time here. The models differ in their limits (the size and steps arguments give each one's); the image argument (an edit) takes only flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1, and expand and fast are minimax-h3-image's only. For minimax-h3-image the server expands a short prompt first when its expander is on (expand: a chat model writes a detailed caption and picks the aspect ratio, which the result names). Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added, and the prompt is the user's own words for the picture, copied as written with its articles (a red cube on a table, not red cube on table). For minimax-h3-image, leave fast empty unless the user asks for the fast linears: true runs them (about twice as fast in the sampler; the picture differs a little from the exact path). Empty and false are the exact path, the server's default. The same model, prompt, size, steps and seed give the same image",
+        description => "generate an image from a text prompt with a local image model. Only the prompt is needed: leave every other field empty unless the user asked for it (empty is the model's own default). Example: 'an image with FLUX.2 dev and the turbo LoRA' is prompt, model flux2-dev, lora turbo, and nothing else. The models: flux2-klein-4b (the default: FLUX.2 klein 4B, four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), z-image-turbo (fast, about 30 seconds for 1024 x 1024), or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), flux2-klein-9b-nvfp4 or flux2-klein-9b (FLUX.2 klein 9B, the NVFP4 (4-bit) or the BF16 weights: four steps, no guidance, 1024 x 1024 by default), or flux2-dev (FLUX.2 dev, the large model: 50 steps by default, 1024 x 1024 by default), or minimax-h3-image (MiniMax-H3-Image: about two and a half minutes for 1024 x 1024) or qwen-image-1 (Qwen-Image 1: 1024 x 1024 by default and 20 steps by default, with true classifier-free guidance; about 17 minutes for 1024 x 1024 at its 20 steps). With a picture of the workspace (image) it edits that picture by the prompt instead (flux2-klein-4b, the default, flux2-klein-9b-nvfp4, or qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape; the BF16 FLUX.2 9B (flux2-klein-9b) and dev models do not edit yet). The PNG is written to the output name in the workspace. Speed: z-image-turbo is the fastest (about 30 seconds at 1024 x 1024), then flux2-klein-4b (about 40 seconds); qwen-image-2.1 and minimax-h3-image take about 2.5 minutes each at 1024 x 1024, and qwen-image-1 is the slowest (about 17 minutes at its 20 steps); the FLUX.2 9B models and flux2-dev have no time here. The models differ in their limits (the size and steps arguments give each one's); the image argument (an edit) takes only flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1, and expand and fast are minimax-h3-image's only. For minimax-h3-image the server expands a short prompt first when its expander is on (expand: a chat model writes a detailed caption and picks the aspect ratio, which the result names). Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added, and the prompt is the user's own words for the picture, copied as written with its articles (a red cube on a table, not red cube on table). For minimax-h3-image, leave fast empty unless the user asks for the fast linears: true runs them (about twice as fast in the sampler; the picture differs a little from the exact path). Empty and false are the exact path, the server's default. The same model, prompt, size, steps and seed give the same image",
         syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9+EO_6b3f+EO_9d41\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\n{{fast}}\nEO_6b3f[LENGTH({{fast}})]\n{{lora}}\nEO_9d41[LENGTH({{lora}})]\nGENERATE_IMAGE_3a7c",
         properties  => {
             "prompt" => {type => "string", description => "What the image shows. With expand false: the user's own words for it, copied as written, articles included"},
@@ -6419,9 +6419,9 @@ EOb
             "steps"  => {type => "string", description => "Sampler steps, 1 to 50 for z-image-turbo, flux2-dev, flux2-klein-4b, flux2-klein-9b-nvfp4 and flux2-klein-9b, 1 to 100 for qwen-image-2.1 and qwen-image-1; empty for the model's own (9 for z-image-turbo, 50 for flux2-dev, 4 for the FLUX.2 klein models, 40 for qwen-image-2.1, 20 for qwen-image-1)"},
             "seed"   => {type => "string", description => "A whole number; empty for 42"},
             "model"  => {type => "string", description => "The image model: flux2-klein-4b, z-image-turbo, qwen-image-2.1, qwen-image-1, flux2-klein-9b-nvfp4, flux2-klein-9b, flux2-dev or minimax-h3-image (or another the image service lists); empty for flux2-klein-4b. An edit (image) takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1"},
-            "image"  => {type => "string", description => "A picture of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
+            "image"  => {type => "string", description => "Leave empty for a new picture (the usual case). Only to edit a picture: a picture file of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
             "expand" => {type => "string", description => "minimax-h3-image only. 'false' when the user asks for their own prompt to be used strictly, exactly or as written: it is sent unchanged, nothing added. 'true' writes a detailed caption from a short prompt first (it adds visible details; its aspect ratio sizes the picture when no size is given). Empty: the server's default, which expands when the server runs an expander"},
-            "lora" => {type => "string", description => "flux2-dev only: the name of a LoRA the image service has, as image_loras lists it (for example turbo-comfyui). A LoRA with the turbo recipe takes no steps (8 steps, guidance 2.5 are its own; leave steps empty). Empty for the model as it is"},
+            "lora" => {type => "string", description => "flux2-dev only: the LoRA, by its name as image_loras lists it (for example turbo-comfyui), or just turbo for the turbo LoRA. A LoRA with the turbo recipe takes no steps (8 steps, guidance 2.5 are its own; leave steps empty). Empty for the model as it is"},
             "fast" => {type => "string", description => "minimax-h3-image only. Leave empty unless the user asks for the fast linears: 'true' runs them (hipBLASLt, about twice as fast in the sampler; the picture differs a little from the exact path). Empty and 'false' are the exact path, the server's default"},
         },
         required => ["prompt"],
@@ -7090,6 +7090,49 @@ sub _write_whole {
     return;
 }
 
+# The image service's LoRAs by model: {model => [{name, recipe}, ...]}, only the models that have some (GET /v1/models?kind=image)
+sub _image_lora_list {
+    my ($base) = @_;
+    local $tools::ASYNC = 0;  # (asked at once, also from generate_image's job: a short GET of the service's model list)
+    my $proxy = $::ORIG_ENV{AI_IMAGE_PROXY} // '';
+    $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
+    my $body = _http(sub { _http_check($_[0]); return $_[0]{body} // '' },
+        url => "$base/v1/models?kind=image", proxy => $proxy, follow => 0, timeout => 30,
+        headers => ["Accept: application/json", "User-Agent: aicli"]);
+    my $list = eval { JSON::XS::decode_json($body) };
+    die "the image service gave no model list\n" unless ref($list) eq 'HASH' and ref($list->{data}) eq 'ARRAY';
+    my %loras;
+    for my $m (grep {ref($_) eq 'HASH'} @{$list->{data}}) {
+        next unless ref($m->{loras}) eq 'ARRAY' and @{$m->{loras}};
+        $loras{$m->{id} // ''} = [grep {ref($_) eq 'HASH' and defined $_->{name}} @{$m->{loras}}];
+    }
+    return \%loras;
+}
+
+# generate_image's lora, read forgivingly (a small model writes the model's name, 'turbo', 'yes' or 'flux2-dev: turbo-comfyui' for
+# it): an exact name of the model's LoRAs is taken as it is; else the part after a colon, a name that contains the word given or
+# the word a name contains, and for 'turbo', 'yes', 'true' or the model's name, its one LoRA or its one turbo LoRA. Returns the
+# LoRA (name, recipe); dies naming the LoRAs there are when none fits.
+sub _image_lora_pick {
+    my ($base, $model, $want) = @_;
+    my @have = @{ _image_lora_list($base)->{$model} // [] };
+    die "lora: $model has no LoRAs on this image service: leave lora empty\n" unless @have;
+    my $w = lc $want;
+    $w =~ s/\A.*:\s*//;
+    $w =~ s/\A\s+|\s+\z//g;
+    my ($exact) = grep {lc($_->{name}) eq $w} @have;
+    return $exact if $exact;
+    my @turbo = grep {($_->{recipe} // '') eq 'turbo'} @have;
+    if ($w =~ m/\A(?:yes|true|on|1|lora|default|\Q$model\E)\z/i) {
+        return $have[0] if @have == 1;
+        return $turbo[0] if @turbo == 1;
+    }
+    my @like = grep {my $n = lc $_->{name}; length $w and (index($n, $w) >= 0 or index($w, $n) >= 0 or grep {length($_) > 2 and index($n, $_) >= 0} split /[^a-z0-9]+/, $w)} @have;
+    return $like[0] if @like == 1;
+    return $turbo[0] if @turbo == 1 and $w =~ m/turbo|fast/;
+    die "lora: '$want' is not one of $model\'s LoRAs: ".join(', ', map {"$_->{name} ($_->{recipe})"} @have)."\n";
+}
+
 # image_loras: the LoRAs of the image service's models (GET /v1/models?kind=image lists them with their recipes), one line a model
 sub image_loras_5e2a {
     my ($t_args) = @_;
@@ -7099,18 +7142,11 @@ sub image_loras_5e2a {
     my $base = $::ORIG_ENV{AI_IMAGE_URL} // '';
     die "no image service is set up (AI_IMAGE_URL)\n" unless length $base;
     $base =~ s{/+\z}{};
-    my $proxy = $::ORIG_ENV{AI_IMAGE_PROXY} // '';
-    $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
-    my $body = _http(sub { _http_check($_[0]); return $_[0]{body} // '' },
-        url => "$base/v1/models?kind=image", proxy => $proxy, follow => 0, timeout => 30,
-        headers => ["Accept: application/json", "User-Agent: aicli"]);
-    my $list = eval { JSON::XS::decode_json($body) };
-    die "the image service gave no model list\n" unless ref($list) eq 'HASH' and ref($list->{data}) eq 'ARRAY';
+    my $loras = _image_lora_list($base);
     my @lines;
-    for my $m (grep {ref($_) eq 'HASH'} @{$list->{data}}) {
-        next if length $model and ($m->{id} // '') ne $model;
-        next unless ref($m->{loras}) eq 'ARRAY' and @{$m->{loras}};
-        push @lines, "$m->{id}: ".join(', ', map {"$_->{name} ($_->{recipe})"} @{$m->{loras}});
+    for my $id (sort keys %$loras) {
+        next if length $model and $id ne $model;
+        push @lines, "$id: ".join(', ', map {"$_->{name} ($_->{recipe})"} @{$loras->{$id}});
     }
     return length $model && !@lines ? "no LoRAs for $model on this image service\n"
         : !@lines ? "no LoRAs on this image service\n" : join("\n", @lines)."\n";
@@ -7134,6 +7170,8 @@ sub attach_generated {
 sub generate_image_3a7c {
     my ($t_args) = @_;
     my ($prompt, $out, $size, $steps, $seed, $model, $image, $expand, $fast, $lora) = map {utils::trim($t_args->[$_] // '')} 0 .. 9;
+    # (a small model writes 'none', 'null' or '-' for a field it means to leave empty)
+    for my $v (\$out, \$size, \$steps, \$seed, \$model, \$image, \$expand, \$fast, \$lora) { $$v = '' if $$v =~ m/\A(?:none|null|nil|n\/a|-|default|auto)\z/i }
     die "no prompt\n" unless length $prompt;
     my $base = $::ORIG_ENV{AI_IMAGE_URL} // '';
     die "no image service is set up (AI_IMAGE_URL)\n" unless length $base;
@@ -7144,16 +7182,26 @@ sub generate_image_3a7c {
     die "seed: a whole number\n" if length $seed and $seed !~ m/\A\d+\z/;
     die "model: the name of an image model, such as z-image-turbo or qwen-image-2.1\n"
         if length $model and $model !~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/;
-    my $eff_model = length $model ? $model : 'flux2-klein-4b';
+    # forgiving, for a small model that fills every field: what does not apply is dropped, not refused. A LoRA with no model is
+    # flux2-dev's (the one with LoRAs); 'none', 'null', '-', 'no' or 'false' is an empty field
+    $lora = '' if $lora =~ m/\A(?:no|false|0)\z/i;
+    $image = '' if $image =~ m/\A(?:no|false|0)\z/i;
+    my $eff_model = length $model ? $model : length $lora ? 'flux2-dev' : 'flux2-klein-4b';
+    $expand = '' if $eff_model ne 'minimax-h3-image';
+    $fast   = '' if $eff_model ne 'minimax-h3-image';
     die "expand: 'true' or 'false', or empty for the server's default\n" if length $expand and $expand !~ m/\A(?:true|false)\z/i;
-    die "expand: the prompt expansion is for minimax-h3-image (the model is '$eff_model')\n"
-        if length $expand and $eff_model ne 'minimax-h3-image';
     die "fast: 'true' or 'false', or empty for the server's default\n" if length $fast and $fast !~ m/\A(?:true|false)\z/i;
-    die "fast: the linears' choice is for minimax-h3-image (the model is '$eff_model')\n"
-        if length $fast and $eff_model ne 'minimax-h3-image';
-    die "lora: a name such as turbo-comfyui (image_loras lists them)\n"
-        if length $lora and $lora !~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/;
-    die "lora: the LoRAs are for flux2-dev (the model is '$eff_model')\n" if length $lora and $eff_model ne 'flux2-dev';
+    # an image that names a folder (such as '/') or the output itself: a new picture (a file that is not there is still refused)
+    $image = '' if length $image and ($image eq $out or $image =~ m{/\z} or eval { -d _path($image) });
+    $size = "${size}x$size" if $size =~ m/\A\d+\z/;  # (one number: a square)
+    $out =~ s{\A.*/}{} if length $out and !eval { _path($out); 1 };  # (an output outside the workspace, such as /cat.png: its name in it)
+    my $recipe = '';
+    if (length $lora) {
+        die "lora: the LoRAs are for flux2-dev (the model is '$eff_model')\n" if $eff_model ne 'flux2-dev';
+        my $pick = _image_lora_pick($base, $eff_model, $lora);
+        ($lora, $recipe) = ($pick->{name}, $pick->{recipe} // '');
+        $steps = '' if $recipe eq 'turbo';  # (the turbo recipe's steps are its own)
+    }
     if (length $size and $eff_model eq 'minimax-h3-image') {  # the pipeline's sizes: refused here, before anything is asked
         my ($sw, $sh) = $size =~ m/\A(\d+)x(\d+)\z/ or die "size: WIDTHxHEIGHT, not '$size'\n";
         die "size: minimax-h3-image takes multiples of 32 from 256 to 2048 each side, at most 2048 x 2048 pixels, not $size\n"
