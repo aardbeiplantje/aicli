@@ -131,15 +131,15 @@ ok(!tools::available('generate_3d_status'), "no status tool: the job tool shows 
     @tools::CHANGES = ();
 }
 
-# the defaults: the picture's name with .glb, the seed 0, the rest the service's; keep and auto name the background
+# the defaults: the picture's name with .glb, a random seed, the rest the service's; keep and auto name the background
 {
     reset_service(); @REQ = ();
     $SVC{done} = {status => 'completed', seconds => 800, options => {resolution => 1024}};
     my ($res, $err, $notes) = call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png']);
     ok(!$err, "a picture alone is enough") or diag($err);
-    like($notes, qr/wrote vase\.glb: .*\(resolution 1024, seed 0, 800 seconds in the service\)/,
-        "no output: the picture's name with .glb");
-    is_deeply($J->decode($REQ[0]{data}), {model => 'trellis-2', image => MIME::Base64::encode_base64($PNG, ''), seed => 0},
+    my ($n) = ($notes // '') =~ m/wrote vase\.glb: .*\(resolution 1024, seed (\d+), 800 seconds in the service\)/;
+    ok(defined $n, "no output: the picture's name with .glb, a random seed named") or diag($notes);
+    is_deeply($J->decode($REQ[0]{data}), {model => 'trellis-2', image => MIME::Base64::encode_base64($PNG, ''), seed => $n // -1},
         "the start leaves out what is not given");
     reset_service(); @REQ = ();
     call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'kept.glb', '', '', 'keep']);

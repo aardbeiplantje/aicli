@@ -6398,6 +6398,16 @@ EOb
         # only with a SearXNG instance to ask
         available => sub {length($::ORIG_ENV{AI_SEARXNG_URL} // '') ? 1 : 0},
     },
+    random_number => {
+        description => "pick random whole numbers, from a true random source (not made up): for example a random seed, a dice roll or a random choice by number. The generators (generate_image, generate_audio, generate_3d, speech) already take seed 'random' and name the seed they used, so this tool is for other random numbers",
+        syntax => "///RANDOM_NUMBER_8f3e+EO_2c61+EO_b94d+EO_70a5\n{{min}}\nEO_2c61[LENGTH({{min}})]\n{{max}}\nEO_b94d[LENGTH({{max}})]\n{{count}}\nEO_70a5[LENGTH({{count}})]\nRANDOM_NUMBER_8f3e",
+        properties  => {
+            "min"   => {type => "string", description => "The smallest number it may be (a whole number, may be negative); empty for 0"},
+            "max"   => {type => "string", description => "The largest number it may be (a whole number); empty for 2147483647"},
+            "count" => {type => "string", description => "How many numbers, from 1 to 100; empty for 1"},
+        },
+        required => [],
+    },
     image_loras => {
         description => "list the LoRAs the image service has for its models, with each one's recipe: turbo (its own 8 steps and guidance) or plain (the model's default steps and guidance). Give a model to narrow it to that one (flux2-dev is the one with LoRAs here). A name from it goes to generate_image's lora argument.",
         syntax => "///IMAGE_LORAS_5e2a+EO_8b71\n{{model}}\nEO_8b71[LENGTH({{model}})]\nIMAGE_LORAS_5e2a",
@@ -6417,7 +6427,7 @@ EOb
             "output" => {type => "string", description => "The PNG file to write in the workspace; empty for image_<seed>.png. A file of that name already there is kept: the picture goes to the first free name (name-2.png, ...), and the result names it"},
             "size"   => {type => "string", description => "WIDTHxHEIGHT: for z-image-turbo, flux2-dev, flux2-klein-4b, flux2-klein-9b-nvfp4 and flux2-klein-9b multiples of 16 from 64 to 1024, for qwen-image-2.1 multiples of 32 from 256 to 2048, for qwen-image-1 multiples of 16 from 256 to 2048, for minimax-h3-image multiples of 32 from 256 to 2048 each side, at most 2048 x 2048 pixels; empty for 1024x1024 (minimax-h3-image: empty lets its expansion pick the aspect ratio, about one megapixel)"},
             "steps"  => {type => "string", description => "Sampler steps, 1 to 50 for z-image-turbo, flux2-dev, flux2-klein-4b, flux2-klein-9b-nvfp4 and flux2-klein-9b, 1 to 100 for qwen-image-2.1 and qwen-image-1; empty for the model's own (9 for z-image-turbo, 50 for flux2-dev, 4 for the FLUX.2 klein models, 40 for qwen-image-2.1, 20 for qwen-image-1)"},
-            "seed"   => {type => "string", description => "A whole number; empty for 42"},
+            "seed"   => {type => "string", description => "A whole number to make the same result again; empty or 'random' for a random one (the result names the seed it used: give that number to repeat it). When the user asks for a random seed, leave it empty or write random, never a number of your own"},
             "model"  => {type => "string", description => "The image model: flux2-klein-4b, z-image-turbo, qwen-image-2.1, qwen-image-1, flux2-klein-9b-nvfp4, flux2-klein-9b, flux2-dev or minimax-h3-image (or another the image service lists); empty for flux2-klein-4b. An edit (image) takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1"},
             "image"  => {type => "string", description => "Leave empty for a new picture (the usual case). Only to edit a picture: a picture file of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
             "expand" => {type => "string", description => "Any model, not for an edit. 'true' when the user asks for prompt expansion or a more detailed prompt: the server writes a detailed caption from a short prompt first (it adds visible details; for minimax-h3-image its aspect ratio sizes the picture when no size is given). 'false' when the user asks for their own prompt to be used strictly, exactly or as written: it is sent unchanged, nothing added. Empty: the server's default (expanded for minimax-h3-image, as written for the others)"},
@@ -6438,7 +6448,7 @@ EOb
             "voice"    => {type => "string", description => "The name of the voice (a voice directory of the server)"},
             "output"   => {type => "string", description => "The WAV file to write in the workspace; empty for speech_<voice>.wav. A file of that name already there is kept: the sound goes to the first free name (name-2.wav, ...), and the result names it"},
             "language" => {type => "string", description => "A language name such as english; empty for english"},
-            "seed"     => {type => "string", description => "A whole number; empty for 0"},
+            "seed"     => {type => "string", description => "A whole number to make the same result again; empty or 'random' for a random one (the result names the seed it used: give that number to repeat it). When the user asks for a random seed, leave it empty or write random, never a number of your own"},
         },
         required => ["text", "voice"],
         # only with the speech service to ask (AI_SPEECH_URL: its base address)
@@ -6453,7 +6463,7 @@ EOb
             "output"  => {type => "string", description => "The WAV file to write in the workspace; empty for audio_<seed>.wav. A file of that name already there is kept: the sound goes to the first free name (name-2.wav, ...), and the result names it"},
             "seconds" => {type => "string", description => "The length of the clip, 1 to 10 seconds; empty for 5"},
             "steps"   => {type => "string", description => "Sampler steps, 1 to 200; empty for 100"},
-            "seed"    => {type => "string", description => "A whole number; empty for 0"},
+            "seed"    => {type => "string", description => "A whole number to make the same result again; empty or 'random' for a random one (the result names the seed it used: give that number to repeat it). When the user asks for a random seed, leave it empty or write random, never a number of your own"},
         },
         required => ["prompt"],
         # only with the audio service to ask (AI_AUDIO_URL: its base address)
@@ -6468,7 +6478,7 @@ EOb
             "input"        => {type => "string", description => "The picture of the object in the workspace (PNG, JPEG, GIF or WebP): one object, best on a plain background or with the background transparent"},
             "output"       => {type => "string", description => "The file to write in the workspace, .glb (or .stl for the format stl); empty for the picture's name with that extension. A file of that name already there is kept: the model goes to the first free name (name-2.glb, ...), and the result names it"},
             "resolution"   => {type => "string", description => "512 (faster) or 1024 (finer); empty for 1024"},
-            "seed"         => {type => "string", description => "A whole number; empty for 0"},
+            "seed"         => {type => "string", description => "A whole number to make the same result again; empty or 'random' for a random one (the result names the seed it used: give that number to repeat it). When the user asks for a random seed, leave it empty or write random, never a number of your own"},
             "background"   => {type => "string", description => "auto (the picture's transparency when it has some, else the background is removed), remove (always remove it) or keep (the whole picture is the object); empty for auto"},
             "faces"        => {type => "string", description => "The faces of the mesh, 1000 to 10000000; empty for 700000"},
             "texture_size" => {type => "string", description => "The width and height of the texture: 512, 1024, 2048 or 4096; empty for 4096"},
@@ -6948,7 +6958,7 @@ sub search_d4a7 {
        headers => ["Accept: application/json", "User-Agent: aicli"]);
 }
 
-# the name of the picture generate_image writes: the output, or image_<seed>.png (the seed's default is 42)
+# the name of the picture generate_image writes: the output, or image_<seed>.png (the seed as tool_seed gave it)
 sub image_output {
     my ($out, $seed) = @_;
     return length($out // '') ? $out : 'image_'.(length($seed // '') ? $seed + 0 : 42).'.png';
@@ -6960,7 +6970,7 @@ sub speech_output {
     return length($out // '') ? $out : 'speech_'.($voice // '').'.wav';
 }
 
-# the name of the WAV generate_audio writes: the output, or audio_<seed>.wav (the seed's default is 0)
+# the name of the WAV generate_audio writes: the output, or audio_<seed>.wav (the seed as tool_seed gave it)
 sub audio_output {
     my ($out, $seed) = @_;
     return length($out // '') ? $out : 'audio_'.(length($seed // '') ? $seed + 0 : 0).'.wav';
@@ -7133,6 +7143,58 @@ sub _image_lora_pick {
     die "lora: '$want' is not one of $model\'s LoRAs: ".join(', ', map {"$_->{name} ($_->{recipe})"} @have)."\n";
 }
 
+# random_seed(): a random seed from 0 to 2**31 - 1 (fits every service's seed), from /dev/urandom; Perl's rand when that cannot be read
+# (said on stderr)
+sub random_seed {
+    my $n = _random_u32();
+    return $n & 0x7fffffff;
+}
+sub _random_u32 {
+    my $fh;
+    if (open($fh, '<:raw', '/dev/urandom')) {
+        my $got = read($fh, my $buf, 4);
+        close($fh) or warn "close /dev/urandom: $!\n";
+        return unpack('N', $buf) if defined $got && $got == 4;
+        warn "read /dev/urandom: ".(defined $got ? "$got of 4 bytes" : $!)."; Perl's rand is used\n";
+    } else {
+        warn "open /dev/urandom: $!; Perl's rand is used\n";
+    }
+    return int(rand(2**32));
+}
+# tool_seed($seed): a generator's seed argument: empty, 'random' (or 'any', 'rand', '?'): a random one; else a whole number
+sub tool_seed {
+    my ($seed) = @_;
+    $seed = utils::trim($seed // '');
+    $seed = '' if $seed =~ m/\A(?:none|null|nil|n\/a|-|default|auto|random|rand|any|\?)\z/i;
+    return random_seed() unless length $seed;
+    die "seed: a whole number, or random\n" unless $seed =~ m/\A\d+\z/;
+    return $seed + 0;
+}
+
+# random_number: whole numbers from min to max (both included), from /dev/urandom, without bias (rejection sampling)
+sub random_number_8f3e {
+    my ($t_args) = @_;
+    my ($min, $max, $count) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
+    $min   = 0          unless length $min;
+    $max   = 2147483647 unless length $max;
+    $count = 1          unless length $count;
+    for ([min => $min], [max => $max]) {
+        die "$_->[0]: a whole number\n" unless $_->[1] =~ m/\A-?\d{1,15}\z/;
+    }
+    die "count: a whole number from 1 to 100\n" unless $count =~ m/\A\d+\z/ and $count >= 1 and $count <= 100;
+    ($min, $max) = ($max, $min) if $min > $max;
+    my $span = $max - $min + 1;
+    die "max - min: at most 4294967295 apart\n" if $span > 4294967296;
+    my @n;
+    while (@n < $count) {
+        my $u = _random_u32();
+        my $limit = 4294967296 - (4294967296 % $span);   # (the values past the last whole span would favour the low numbers)
+        next if $u >= $limit;
+        push @n, $min + $u % $span;
+    }
+    return join(' ', @n)."\n";
+}
+
 # image_loras: the LoRAs of the image service's models (GET /v1/models?kind=image lists them with their recipes), one line a model
 sub image_loras_5e2a {
     my ($t_args) = @_;
@@ -7179,7 +7241,7 @@ sub generate_image_3a7c {
     # (the steps' and the size's limits are the model's: the service checks them; 100 is the largest any of them takes)
     die "steps: a whole number from 1 to 100\n"
         if length $steps and ($steps !~ m/\A\d+\z/ or $steps < 1 or $steps > 100);
-    die "seed: a whole number\n" if length $seed and $seed !~ m/\A\d+\z/;
+    $seed = tool_seed($seed);   # (empty or random: a random one, which the result names)
     die "model: the name of an image model, such as z-image-turbo or qwen-image-2.1\n"
         if length $model and $model !~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/;
     # forgiving, for a small model that fills every field: what does not apply is dropped, not refused. A LoRA with no model is
@@ -7223,7 +7285,7 @@ sub generate_image_3a7c {
     $body{image} = MIME::Base64::encode_base64($picture, '') if defined $picture;
     $body{size}  = $size if length $size;    # the server checks the size
     $body{steps} = $steps + 0 if length $steps;
-    $body{seed}  = (length $seed ? $seed : 42) + 0;
+    $body{seed}  = $seed;
     # minimax-h3-image without a size: the server sizes the picture by the expansion's aspect ratio (about 1 megapixel)
     $body{size} //= '1024x1024' unless $eff_model eq 'minimax-h3-image';
     # expand: the server's prompt expansion, for every model ('true' expands, 'false' keeps the prompt as written, empty: the
@@ -7473,10 +7535,10 @@ sub speech_7e2b {
     $base =~ s{/+\z}{};
     my $name = speech_output($out, $voice);
     die "the output must be a .wav file\n" unless $name =~ m/\.wav\z/i;
-    die "seed: a whole number\n" if length $seed and $seed !~ m/\A\d+\z/;
+    $seed = tool_seed($seed);   # (empty or random: a random one, which the result names)
     my %body = (input => $text, voice => $voice, response_format => 'wav');
     $body{language} = $lang if length $lang;
-    $body{seed} = $seed + 0 if length $seed;
+    $body{seed} = $seed;
     _path($name); # refused here, before anything is asked, when it is outside the workspace
     my $data = JSON::XS->new->utf8->canonical->encode(\%body);
     my $proxy = $::ORIG_ENV{AI_SPEECH_PROXY} // '';   # the service is near: no proxy, unless AI_SPEECH_PROXY says so
@@ -7490,7 +7552,7 @@ sub speech_7e2b {
         my $path = _path($to);
         die "can not write $to: it is a link or a directory\n" if -l $path or -d $path;
         _write_whole($path, $wav, 'speech', $to);
-        return ai::to_bytes("wrote $to: ".length($wav)." bytes of WAV (voice $voice)\n");
+        return ai::to_bytes("wrote $to: ".length($wav)." bytes of WAV (voice $voice, seed $seed)\n");
     }, url => "$base/v1/audio/speech", method => 'post', data => $data, proxy => $proxy,
        timeout => $::ORIG_ENV{AI_SPEECH_TIMEOUT} // 3600, max_size => 268_435_456, follow => 0,
        headers => ["Content-Type: application/json", "Accept: audio/wav", "User-Agent: aicli"]);
@@ -7509,11 +7571,11 @@ sub generate_audio_5e1c {
         if length $seconds and ($seconds !~ m/\A\d+(?:\.\d+)?\z/ or $seconds < 1 or $seconds > 10);
     die "steps: a whole number from 1 to 200\n"
         if length $steps and ($steps !~ m/\A\d+\z/ or $steps < 1 or $steps > 200);
-    die "seed: a whole number\n" if length $seed and $seed !~ m/\A\d+\z/;
+    $seed = tool_seed($seed);   # (empty or random: a random one, which the result names)
     my %body = (model => 'audioldm2', prompt => $prompt);
-    $body{seconds} = $seconds + 0 if length $seconds;   # the server's defaults: 5 seconds, 100 steps, seed 0
+    $body{seconds} = $seconds + 0 if length $seconds;   # the server's defaults: 5 seconds, 100 steps
     $body{steps}   = $steps + 0 if length $steps;
-    $body{seed}    = length $seed ? $seed + 0 : 0;
+    $body{seed}    = $seed;
     my $name = audio_output($out, $seed);
     die "the output must be a .wav file\n" unless $name =~ m/\.wav\z/i;
     _path($name); # refused here, before anything is asked, when it is outside the workspace
@@ -7587,7 +7649,7 @@ sub generate_3d_4c9a {
     die "no 3D service is set up (AI_3D_URL)\n" unless length $base;
     $base =~ s{/+\z}{};
     die "resolution: 512 or 1024\n" if length $res and $res !~ m/\A(?:512|1024)\z/;
-    die "seed: a whole number\n" if length $seed and $seed !~ m/\A\d+\z/;
+    $seed = tool_seed($seed);   # (empty or random: a random one, which the result names)
     $bg = lc $bg;
     die "background: auto, remove or keep\n" if length $bg and $bg !~ m/\A(?:auto|remove|keep)\z/;
     die "faces: a whole number from 1000 to 10000000\n"
@@ -7616,7 +7678,7 @@ sub generate_3d_4c9a {
     my $name = model3d_output($out, $input, $ext);
     die "the output must be a .$ext file\n" unless $name =~ m/\.\Q$ext\E\z/i;
     _path($name); # refused here, before anything is asked, when it is outside the workspace
-    my %body = (model => 'trellis-2', image => MIME::Base64::encode_base64($picture, ''), seed => (length $seed ? $seed : 0) + 0);
+    my %body = (model => 'trellis-2', image => MIME::Base64::encode_base64($picture, ''), seed => $seed);
     $body{resolution} = $res + 0 if length $res;
     $body{remove_background} = {auto => 'auto', remove => 'true', keep => 'false'}->{$bg} if length $bg;
     $body{faces} = $faces + 0 if length $faces;

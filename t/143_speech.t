@@ -51,7 +51,7 @@ ok(tools::available('speech'), "available: the speech service is set");
 {
     my ($res, $err) = exec_tool('speech', 'SPEECH_7e2b', ['Good morning.', 'ana', 'morning.wav', 'en', '5']);
     ok(!$err, "a WAV is made") or diag($err);
-    like($res, qr/wrote morning\.wav: \d+ bytes of WAV \(voice ana\)/, "the result names the file and the voice");
+    like($res, qr/wrote morning\.wav: \d+ bytes of WAV \(voice ana, seed 5\)/, "the result names the file, the voice and the seed");
     is(slurp("$ws/morning.wav"), $WAV, "the file is the WAV the service sent");
     is($REQ[-1]{url}, 'http://speech.test:8000/rocm/v1/audio/speech', "the URL: the base (its slash taken off) and the speech path");
     is_deeply($J->decode($REQ[-1]{data}),

@@ -271,15 +271,24 @@ ok(tools::available('generate_image'), "available: the image service is set");
     @tools::CHANGES = ();
 }
 
-# the default names: image_<seed>.png, and seed 42 when none is given
+# the default names: image_<seed>.png, and a random seed when none is given (or 'random'), named in the result
 {
     my ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a dog', '', '', '', '3', 'z-image-turbo']);
     like($res, qr/wrote image_3\.png: 1024x1024, seed 3/, "no output name: image_<seed>.png, and 1024 x 1024");
     ok(-f "$ws/image_3.png", "the file is there");
     is($REQ[-1]{data} =~ /"seed":3/ ? 1 : 0, 1, "the seed of the request is the one given");
 
-    ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', '', 'z-image-turbo']);
-    like($res, qr/wrote image_42\.png: 1024x1024, seed 42/, "no seed: 42");
+    my %seen;
+    for my $given ('', 'random', 'Random') {
+        ($res) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', '', '', '', $given, 'z-image-turbo']);
+        my ($n) = ($res // '') =~ m/wrote image_(\d+)\.png: 1024x1024, seed (\d+)/;
+        ok(defined $n, "seed '$given': a random one, named in the result and the file name") or diag($res);
+        my ($sent) = $REQ[-1]{data} =~ m/"seed":(\d+)/;
+        is($sent, $n, "  and the one sent");
+        ok($n <= 2147483647, "  from 0 to 2**31 - 1");
+        $seen{$n}++;
+    }
+    ok(keys(%seen) >= 2, "random seeds differ");
     @tools::CHANGES = ();
 }
 
@@ -523,7 +532,7 @@ my $edit_ws = workspace();
         my $before = scalar @REQ;
         my ($res, $err2) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a strict prompt', '', '', '', '', 'minimax-h3-image', '', 'false']);
         ok(!$err2, "a minimax picture with expand false is made") or diag($err2);
-        like($res // '', qr/: 1408x768, seed 42, \d+ bytes \(minimax-h3-image\)/, "with no size asked the size is the server's, from the job");
+        like($res // '', qr/: 1408x768, seed \d+, \d+ bytes \(minimax-h3-image\)/, "with no size asked the size is the server's, from the job");
         my $post = $minimax_post->($before);
         ok($post, "a minimax request with expand false goes to the service as a job");
         is($post->{url}, 'http://img.test:8000/rocm/v1/images/jobs', "the job is started on the jobs path");

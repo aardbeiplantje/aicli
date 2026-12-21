@@ -101,16 +101,17 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
     @tools::CHANGES = ();
 }
 
-# the defaults: the length, the steps and the seed are the server's (5 s, 100 steps, seed 0); the name is audio_<seed>.wav
+# the defaults: the length and the steps are the server's (5 s, 100 steps), the seed a random one; the name is audio_<seed>.wav
 {
     @REQ = ();
     my ($res, $err) = exec_tool('generate_audio', 'GENERATE_AUDIO_5e1c', ['rain on a roof']);
     ok(!$err, "a prompt alone is enough") or diag($err);
-    like($res, qr/wrote audio_0\.wav: \d+ bytes of WAV \(seconds 5, seed 0\)/, "no output name: audio_<seed>.wav, the defaults named");
+    my ($n) = ($res // '') =~ m/wrote audio_(\d+)\.wav: \d+ bytes of WAV \(seconds 5, seed \1\)/;
+    ok(defined $n, "no output name: audio_<seed>.wav, a random seed, the defaults named") or diag($res);
     my ($post) = grep { $_->{method} eq 'post' } @REQ;
-    is_deeply($J->decode($post->{data}), {model => 'audioldm2', prompt => 'rain on a roof', seed => 0},
-        "the request leaves out what is not given");
-    ok(-f "$ws/audio_0.wav", "the file is there");
+    is_deeply($J->decode($post->{data}), {model => 'audioldm2', prompt => 'rain on a roof', seed => $n // -1},
+        "the request leaves out what is not given, and sends the random seed");
+    ok(defined $n && -f "$ws/audio_$n.wav", "the file is there");
     @tools::CHANGES = ();
 }
 
@@ -189,6 +190,7 @@ ok(tools::available('generate_audio'), "available: the audio service is set");
 # the file a call made is offered: the name the result gives (a name taken gets another)
 is(tools::offered_file('generate_audio', ['hi', 'waves.wav', '', '', ''], $ws, "wrote waves-2.wav: 44 bytes of WAV (seconds 5, seed 0)\n"),
     'waves-2.wav', "the file the result names is offered");
+{ open(my $fh, '>', "$ws/audio_0.wav") or die "audio_0.wav: $!"; close($fh) or die "audio_0.wav: $!" }  # (a file of the default name)
 is(tools::offered_file('generate_audio', ['hi', '', '', '', ''], $ws, "wrote audio_0.wav: 44 bytes of WAV (seconds 5, seed 0)\n"),
     'audio_0.wav', "the default name too");
 ok(!defined tools::offered_file('generate_audio', ['hi', 'nothere.wav'], $ws, "wrote nothere.wav: 44 bytes of WAV (seconds 5, seed 0)\n"),
