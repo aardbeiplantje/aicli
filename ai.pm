@@ -6421,7 +6421,7 @@ EOb
     generate_image => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "generate an image from a text prompt with a local image model. Only the prompt is needed: leave every other field empty unless the user asked for it (empty is the model's own default). Example: 'an image with FLUX.2 dev and the turbo LoRA' is prompt, model flux2-dev, lora turbo, and nothing else. The models: flux2-klein-4b (the default: FLUX.2 klein 4B, four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), z-image-turbo (fast, about 30 seconds for 1024 x 1024), or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), flux2-klein-9b-nvfp4 or flux2-klein-9b (FLUX.2 klein 9B, the NVFP4 (4-bit) or the BF16 weights: four steps, no guidance, 1024 x 1024 by default), or flux2-dev (FLUX.2 dev, the large model: 50 steps by default, 1024 x 1024 by default), or minimax-h3-image (MiniMax-H3-Image: about two and a half minutes for 1024 x 1024) or qwen-image-1 (Qwen-Image 1: 1024 x 1024 by default and 20 steps by default, with true classifier-free guidance; about 17 minutes for 1024 x 1024 at its 20 steps). With a picture of the workspace (image) it edits that picture by the prompt instead (flux2-klein-4b, the default, flux2-klein-9b-nvfp4, or qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape; the BF16 FLUX.2 9B (flux2-klein-9b) and dev models do not edit yet). The PNG is written to the output name in the workspace. Speed: z-image-turbo is the fastest (about 30 seconds at 1024 x 1024), then flux2-klein-4b (about 40 seconds); qwen-image-2.1 and minimax-h3-image take about 2.5 minutes each at 1024 x 1024, and qwen-image-1 is the slowest (about 17 minutes at its 20 steps); the FLUX.2 9B models and flux2-dev have no time here. The models differ in their limits (the size and steps arguments give each one's); the image argument (an edit) takes only flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1, and fast is minimax-h3-image's only. Any model can expand a short prompt first (expand true: the server's chat model writes a detailed caption, which the result names; it adds a few seconds); minimax-h3-image does it by default and also picks the aspect ratio. Set expand to true when the user asks for an expanded, detailed or improved prompt. Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added, and the prompt is the user's own words for the picture, copied as written with its articles (a red cube on a table, not red cube on table). For minimax-h3-image, leave fast empty unless the user asks for the fast linears: true runs them (about twice as fast in the sampler; the picture differs a little from the exact path). Empty and false are the exact path, the server's default. The same model, prompt, size, steps and seed give the same image",
-        syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9+EO_6b3f+EO_9d41\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\n{{fast}}\nEO_6b3f[LENGTH({{fast}})]\n{{lora}}\nEO_9d41[LENGTH({{lora}})]\nGENERATE_IMAGE_3a7c",
+        syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9+EO_6b3f+EO_9d41+EO_4c7a\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\n{{fast}}\nEO_6b3f[LENGTH({{fast}})]\n{{lora}}\nEO_9d41[LENGTH({{lora}})]\n{{expand_seed}}\nEO_4c7a[LENGTH({{expand_seed}})]\nGENERATE_IMAGE_3a7c",
         properties  => {
             "prompt" => {type => "string", description => "What the image shows. With expand false: the user's own words for it, copied as written, articles included"},
             "output" => {type => "string", description => "The PNG file to write in the workspace; empty for image_<seed>.png. A file of that name already there is kept: the picture goes to the first free name (name-2.png, ...), and the result names it"},
@@ -6432,6 +6432,7 @@ EOb
             "image"  => {type => "string", description => "Leave empty for a new picture (the usual case). Only to edit a picture: a picture file of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
             "expand" => {type => "string", description => "Any model, not for an edit. 'true' when the user asks for prompt expansion or a more detailed prompt: the server writes a detailed caption from a short prompt first (it adds visible details; for minimax-h3-image its aspect ratio sizes the picture when no size is given). 'false' when the user asks for their own prompt to be used strictly, exactly or as written: it is sent unchanged, nothing added. Empty: the server's default (expanded for minimax-h3-image, as written for the others)"},
             "lora" => {type => "string", description => "flux2-dev only: the LoRA, by its name as image_loras lists it (for example turbo-comfyui), or just turbo for the turbo LoRA. A LoRA with the turbo recipe takes no steps (8 steps, guidance 2.5 are its own; leave steps empty). Empty for the model as it is"},
+            "expand_seed" => {type => "string", description => "Only with the prompt expansion. Leave empty unless the user asks for another expanded caption or names an expansion seed: the seed of the caption the expansion writes (empty: the server's default, so the same prompt gets the same caption; 'random' for another caption, whose seed the result names; or the number the result named, to get that caption again). It is not the picture's seed (seed)"},
             "fast" => {type => "string", description => "minimax-h3-image only. Leave empty unless the user asks for the fast linears: 'true' runs them (hipBLASLt, about twice as fast in the sampler; the picture differs a little from the exact path). Empty and 'false' are the exact path, the server's default"},
         },
         required => ["prompt"],
@@ -7231,9 +7232,9 @@ sub attach_generated {
 
 sub generate_image_3a7c {
     my ($t_args) = @_;
-    my ($prompt, $out, $size, $steps, $seed, $model, $image, $expand, $fast, $lora) = map {utils::trim($t_args->[$_] // '')} 0 .. 9;
+    my ($prompt, $out, $size, $steps, $seed, $model, $image, $expand, $fast, $lora, $expand_seed) = map {utils::trim($t_args->[$_] // '')} 0 .. 10;
     # (a small model writes 'none', 'null' or '-' for a field it means to leave empty)
-    for my $v (\$out, \$size, \$steps, \$seed, \$model, \$image, \$expand, \$fast, \$lora) { $$v = '' if $$v =~ m/\A(?:none|null|nil|n\/a|-|default|auto)\z/i }
+    for my $v (\$out, \$size, \$steps, \$seed, \$model, \$image, \$expand, \$fast, \$lora, \$expand_seed) { $$v = '' if $$v =~ m/\A(?:none|null|nil|n\/a|-|default|auto)\z/i }
     die "no prompt\n" unless length $prompt;
     my $base = $::ORIG_ENV{AI_IMAGE_URL} // '';
     die "no image service is set up (AI_IMAGE_URL)\n" unless length $base;
@@ -7252,6 +7253,14 @@ sub generate_image_3a7c {
     $fast   = '' if $eff_model ne 'minimax-h3-image';
     $expand = '' if length $image;   # (an edit's prompt is the change to make: the server does not expand it)
     die "expand: 'true' or 'false', or empty for the server's default\n" if length $expand and $expand !~ m/\A(?:true|false)\z/i;
+    # the expansion's seed (its caption's): only with an expansion. Given without expand, it asks for one; with expand false, or an
+    # edit, it has nothing to seed and goes. Empty: the server's default (the same prompt, the same caption)
+    $expand_seed = '' if length $image or $expand =~ m/\Afalse\z/i;
+    if (length $expand_seed) {
+        $expand_seed = lc $expand_seed if $expand_seed =~ m/\Arandom\z/i;
+        die "expand_seed: a whole number, or random (or empty for the server's default)\n" unless $expand_seed =~ m/\A(?:\d{1,18}|random)\z/;
+        $expand = 'true' unless length $expand;
+    }
     die "fast: 'true' or 'false', or empty for the server's default\n" if length $fast and $fast !~ m/\A(?:true|false)\z/i;
     # an image that names a folder (such as '/') or the output itself: a new picture (a file that is not there is still refused)
     $image = '' if length $image and ($image eq $out or $image =~ m{/\z} or eval { -d _path($image) });
@@ -7291,6 +7300,7 @@ sub generate_image_3a7c {
     # expand: the server's prompt expansion, for every model ('true' expands, 'false' keeps the prompt as written, empty: the
     # server's default, which expands for minimax-h3-image only); not for an edit
     $body{expand} = lc($expand) eq 'true' ? \1 : \0 if length $expand;
+    $body{expand_seed} = $expand_seed =~ m/\A\d+\z/ ? 0 + $expand_seed : $expand_seed if length $expand_seed;
     $body{fast} = lc($fast) eq 'true' ? \1 : \0 if length $fast;   # the server's linears: its default when absent
     $body{lora} = $lora if length $lora;   # the server's LoRA of that name (its recipe; the server checks the steps)
     my $name = image_output($out, $seed);
@@ -7451,6 +7461,9 @@ sub _image_progress {
     my ($p) = @_;
     # the model is loading (FLUX.2 dev, on the service's thread): its part of the load, no steps yet
     return ('loading the model', int(($p->{percent} // 0) + 0.5)) if ref $p eq 'HASH' and ($p->{stage} // '') eq 'loading';
+    # the prompt being expanded (the server's chat model writes the caption first), and FLUX.2 dev's start (its LoRA, its text stage)
+    return ('expanding the prompt', undef) if ref $p eq 'HASH' and ($p->{stage} // '') eq 'expanding';
+    return ('preparing (the LoRA, the text stage)', int(($p->{percent} // 0) + 0.5)) if ref $p eq 'HASH' and ($p->{stage} // '') eq 'preparing';
     return ('queued', undef) unless ref $p eq 'HASH' and $p->{steps};
     my $text = ($p->{stage} // '') eq 'decode' ? 'decoding' : "step $p->{step} of $p->{steps}";
     my $pct = $p->{percent} // 100 * $p->{step} / $p->{steps};
@@ -7528,7 +7541,12 @@ sub _finish_qi1 {
     _write_whole($path, $png, 'generate_image', $to);
     attach_generated($to, $png);
     my $shown = $size // $r->{job}{options}{size} // '?';  # (a MiniMax picture with no size asked: the server's, from the job's state)
-    return ai::to_bytes("wrote $to: $shown, seed $seed, ".length($png)." bytes (".($model // 'qwen-image-1').")\n");
+    # the expansion, when it ran: its seed (a random one too: the number to give for the same caption) and the caption it wrote
+    my $es = ref($r->{job}{options}) eq 'HASH' ? $r->{job}{options}{expand_seed} : undef;
+    my $caption = $r->{job}{revised_prompt};
+    return ai::to_bytes("wrote $to: $shown, seed $seed, ".length($png)." bytes (".($model // 'qwen-image-1').")"
+        .(defined $es ? ", expand seed $es" : '')."\n"
+        .(defined $caption && length $caption ? "expanded prompt: $caption\n" : ''));
 }
 
 # the WAV of an audio job, written to the workspace under the name the call gave (a taken name goes to the next free one): what the

@@ -546,6 +546,20 @@ my $edit_ws = workspace();
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'minimax-h3-image', '', 'maybe']);
     like($err // '', qr/expand: 'true' or 'false'/, "expand takes true or false");
+    # the expansion's seed: a number or random is sent (and asks for the expansion), with expand false it goes, a bad one is refused
+    for my $case (['7', '', 7, 1, 'a number, without expand: it asks for the expansion'], ['Random', 'true', 'random', 1, 'random'],
+                  ['7', 'false', undef, 0, 'with expand false it goes']) {
+        my ($es, $ex, $want, $expand, $what) = @$case;
+        my $before = scalar @REQ;
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', "es-$before.png", '', '', '', 'z-image-turbo', '', $ex, '', '', $es]);
+        ok(!$err, "expand_seed $what: the picture made") or diag($err);
+        my ($post) = grep { $_->{method} eq 'post' } @REQ[$before .. $#REQ];
+        my $b = $post ? $J->decode($post->{data}) : {};
+        is($b->{expand_seed}, $want, "expand_seed $what: sent as " . ($want // 'nothing'));
+        is($b->{expand} ? 1 : 0, $expand, "expand_seed $what: expand " . ($expand ? 'true' : 'not true'));
+    }
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', 'true', '', '', '-1']);
+    like($err // '', qr/expand_seed: a whole number, or random/, "a bad expand_seed is refused");
     # minimax-h3-image: the user's prompt strictly (expand false, no size: the server sizes it), and a 2048 x 2048 picture. It is a job
     # of the service: its POST answers the id, its state is completed at once (its options name the size: the one asked, else 1408 x 768
     # as the aspect ratio's), its content is the PNG
@@ -675,9 +689,12 @@ my $edit_ws = workspace();
     my $t = $tools::TOOLS->{generate_image};
     ok((grep {$_ eq 'image'} tools::arg_names($t)), "the tool takes the picture as an argument");
     is((tools::arg_names($t))[6], 'image', "as the image argument (after the model)");
-    is((tools::arg_names($t))[-1], 'lora', "and the lora argument last");
-    is((tools::arg_names($t))[-2], 'fast', "after the fast argument");
-    is((tools::arg_names($t))[-3], 'expand', "after the expand argument");
+    is((tools::arg_names($t))[-1], 'expand_seed', "and the expand_seed argument last");
+    is((tools::arg_names($t))[-2], 'lora', "after the lora argument");
+    is((tools::arg_names($t))[-3], 'fast', "after the fast argument");
+    is((tools::arg_names($t))[-4], 'expand', "after the expand argument");
+    like($t->{properties}{expand_seed}{description}, qr/Leave empty unless the user asks for another expanded caption/,
+        "expand_seed is left empty unless the user asks for another caption");
     ok(exists $t->{properties}{image}, "with its description");
     like($t->{properties}{prompt}{description}, qr/copied as written, articles included/,
         "the prompt is the user's own words with expand false, articles included");
