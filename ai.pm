@@ -1861,6 +1861,13 @@ sub provider_headers {
 our $FORCE_PICTURES;
 sub wire_message {
     my ($m) = @_;
+    # a translation (the translate tool): TranslateGemma's one item, the text with its language codes
+    if (ref($m->{translate}) eq 'HASH') {
+        my %w = %$m;
+        my $l = delete $w{translate};
+        $w{content} = [{type => 'text', source_lang_code => $l->{source}, target_lang_code => $l->{target}, text => $m->{content} // ''}];
+        return \%w;
+    }
     # the pictures of this message were looked at by another model (picture_check): the chat's model gets the text only
     return $m unless ref($m->{images}) eq 'ARRAY' and @{$m->{images}};
     my %w = %$m;
@@ -2566,6 +2573,19 @@ sub medical_models {
     models_fresh();
     my $prefix = "$AI_PROVIDER/";
     return grep {index($_, $prefix) == 0 and grep {$_ eq 'medical'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+}
+
+# the translation models the server lists for the chat's provider (the capability translation: TranslateGemma), as labels
+sub translation_models {
+    models_fresh();
+    my $prefix = "$AI_PROVIDER/";
+    return grep {index($_, $prefix) == 0 and grep {$_ eq 'translation'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+}
+
+# whether the chat's model is itself a translation model (then translate is not offered: it would ask itself)
+sub current_translation {
+    my $label = current_label() or return 0;
+    return scalar grep {$_ eq 'translation'} @{$MODEL_CAPS{$label} // []};
 }
 
 # whether the chat's model is itself a medical model (then ask_medical is not offered: it would ask itself)
@@ -6635,6 +6655,20 @@ EOb
         # and a chat model that is not one itself (it answers the question on its own)
         available => sub {(!$ai::IN_AGENT and ai::medical_models() and !ai::current_medical()) ? 1 : 0},
     },
+    translate => {
+        description => "translate a text with a translation model (one the server lists with the capability translation, such as TranslateGemma) and get the translation only, with no explanation. Use it for translating a text, a message or a document's part into another language. The languages are codes (nl, de, pt-BR, zh-TW) or English names (Dutch, German); the source is empty when it is not known. The text goes alone, with no history. The model is empty for the first translation model listed",
+        syntax => "///TRANSLATE_4e2b+EO_8a1c+EO_d37f+EO_15e9+EO_b6a0\n{{text}}\nEO_8a1c[LENGTH({{text}})]\n{{target}}\nEO_d37f[LENGTH({{target}})]\n{{source}}\nEO_15e9[LENGTH({{source}})]\n{{model}}\nEO_b6a0[LENGTH({{model}})]\nTRANSLATE_4e2b",
+        properties  => {
+            "text"   => {type => "string", description => "The text to translate"},
+            "target" => {type => "string", description => "The language to translate into: a code (nl, de-DE) or an English name (Dutch)"},
+            "source" => {type => "string", description => "The text's language, a code or an English name; empty when not known"},
+            "model"  => {type => "string", description => "The translation model's id, as models lists it; empty for the first one"},
+        },
+        required => ["text", "target"],
+        # a sub-agent has no translate (its request would hold the event loop); needs a translation model in the server's list,
+        # and a chat model that is not one itself
+        available => sub {(!$ai::IN_AGENT and ai::translation_models() and !ai::current_translation()) ? 1 : 0},
+    },
     convert => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
         timeout => 600, # seconds for ImageMagick's child (AI_CONVERT_TIMEOUT), not AI_TOOL_TIMEOUT: it runs in the background
@@ -8496,6 +8530,87 @@ sub ask_medical_7c15 {
     my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
     die "the medical model $label gave no answer\n" unless length $answer;
     return "answer of $label".(length $in ? " (with the picture $in)" : '').":\n$answer";
+}
+
+# TranslateGemma's languages (its chat template's codes and names): a language given by its English name is sent as its code
+our %LANG_NAME = map {split / /, $_, 2} split /\|/, join '', map {s/\A\s+//r =~ s/\s+\z//r} split /\n/, <<'EOL';
+    aa Afar|ab Abkhazian|af Afrikaans|ak Akan|am Amharic|an Aragonese|ar Arabic|as Assamese|az Azerbaijani|
+    ba Bashkir|be Belarusian|bg Bulgarian|bm Bambara|bn Bengali|bo Tibetan|br Breton|bs Bosnian|ca Catalan|
+    ce Chechen|co Corsican|cs Czech|cv Chuvash|cy Welsh|da Danish|de German|dv Divehi|dz Dzongkha|ee Ewe|el Greek|
+    en English|eo Esperanto|es Spanish|et Estonian|eu Basque|fa Persian|ff Fulah|fi Finnish|fo Faroese|fr French|
+    fy Western Frisian|ga Irish|gd Scottish Gaelic|gl Galician|gn Guarani|gu Gujarati|gv Manx|ha Hausa|he Hebrew|
+    hi Hindi|hr Croatian|ht Haitian|hu Hungarian|hy Armenian|ia Interlingua|id Indonesian|ie Interlingue|ig Igbo|
+    ii Sichuan Yi|ik Inupiaq|io Ido|is Icelandic|it Italian|iu Inuktitut|ja Japanese|jv Javanese|ka Georgian|
+    ki Kikuyu|kk Kazakh|kl Kalaallisut|km Central Khmer|kn Kannada|ko Korean|ks Kashmiri|ku Kurdish|kw Cornish|
+    ky Kyrgyz|la Latin|lb Luxembourgish|lg Ganda|ln Lingala|lo Lao|lt Lithuanian|lu Luba-Katanga|lv Latvian|
+    mg Malagasy|mi Maori|mk Macedonian|ml Malayalam|mn Mongolian|mr Marathi|ms Malay|mt Maltese|my Burmese|
+    nb Norwegian Bokmål|nd North Ndebele|ne Nepali|nl Dutch|nn Norwegian Nynorsk|no Norwegian|nr South Ndebele|
+    nv Navajo|ny Chichewa|oc Occitan|om Oromo|or Oriya|os Ossetian|pa Punjabi|pl Polish|ps Pashto|pt Portuguese|
+    qu Quechua|rm Romansh|rn Rundi|ro Romanian|ru Russian|rw Kinyarwanda|sa Sanskrit|sc Sardinian|sd Sindhi|
+    se Northern Sami|sg Sango|si Sinhala|sk Slovak|sl Slovenian|sn Shona|so Somali|sq Albanian|sr Serbian|ss Swati|
+    st Southern Sotho|su Sundanese|sv Swedish|sw Swahili|ta Tamil|te Telugu|tg Tajik|th Thai|ti Tigrinya|
+    tk Turkmen|tl Tagalog|tn Tswana|to Tonga|tr Turkish|ts Tsonga|tt Tatar|ug Uyghur|uk Ukrainian|ur Urdu|uz Uzbek|
+    ve Venda|vi Vietnamese|vo Volapük|wa Walloon|wo Wolof|xh Xhosa|yi Yiddish|yo Yoruba|za Zhuang|zh Chinese|
+    zu Zulu
+EOL
+our %LANG_CODE = map {(lc($LANG_NAME{$_}) => $_)} keys %LANG_NAME;
+
+# a language as TranslateGemma takes it: a code as it is (nl, de-DE, pt_BR as pt-BR), an English name as its code (Dutch: nl);
+# dies when it is neither
+sub lang_code {
+    my ($l, $what) = @_;
+    $l = utils::trim($l // '');
+    return $l =~ s/_/-/gr if $l =~ m/\A[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*\z/;
+    return $LANG_CODE{lc $l} if exists $LANG_CODE{lc $l};
+    return $LANG_CODE{lc $1} if $l =~ m/\A(\S+)\s*\(/ and exists $LANG_CODE{lc $1}; # German (Germany)
+    die "$what language '$l' is not known: give a code (nl, de, pt-BR) or an English name (Dutch, German)\n";
+}
+
+# translate a text: it goes to a model the server lists with the capability translation, as a request of its own (no history,
+# no tools) in TranslateGemma's form (the text with its source and target codes); with no source, as the instruction its
+# template writes, in a plain turn. The translation comes back as the tool's text
+sub translate_4e2b {
+    my ($t_args) = @_;
+    die "a sub-agent cannot ask a translation model\n" if $tools::ASYNC;
+    my $text   = $t_args->[0] // '';
+    my $target = utils::trim($t_args->[1] // '');
+    my $source = utils::trim($t_args->[2] // '');
+    my $name   = utils::trim($t_args->[3] // '');
+    $_ = '' for grep {m{\A(?:none|null|/|auto|unknown|default)\z}i} $source, $name;
+    die "no text is given\n" unless length utils::trim($text);
+    die "no target language is given\n" unless length $target;
+    my $tc = lang_code($target, 'the target');
+    my $sc = length $source ? lang_code($source, 'the source') : undef;
+    my $prefix = "$ai::AI_PROVIDER/";
+    my @models = ai::translation_models();
+    die "no translation model is listed for $ai::AI_PROVIDER (the server's models list has none with the capability translation)\n"
+        unless @models;
+    my $label = $models[0];
+    if(length $name){
+        my ($hit) = grep {$_ eq $name or $_ eq "$prefix$name"} @models;
+        ($hit) = grep {index(lc($_), lc($name)) >= 0} @models unless $hit; # a loose name: translategemma
+        die "$name is not a translation model the server lists for $ai::AI_PROVIDER (the translation models: "
+            .join(', ', map {s/\A\Q$prefix\E//r} @models).")\n" unless $hit;
+        $label = $hit;
+    }
+    (my $id = $label) =~ s/\A\Q$prefix\E//;
+    my $tname = $LANG_NAME{$tc =~ s/-.*//r} // $tc;
+    my @msgs = defined $sc
+        ? ({role => 'user', content => ai::to_text($text), translate => {source => $sc, target => $tc}})
+        : ({role => 'user', content => ai::to_text("Produce only the $tname ($tc) translation, without any additional explanations or "
+            ."commentary. Please translate the following text into $tname:\n\n\n".utils::trim($text))});
+    my ($resp, $err, $info) = do {
+        local $ai::SESSION_MODEL = $id;
+        local $ai::THINKING_OVERRIDE = 'off';
+        local $ai::PLAIN_ANSWER = 1;   # no tools in this request
+        local $ai::TURN_PICTURES = 0;
+        ai::request_completion(\@msgs, quiet => 1);
+    };
+    die "the translation model $label failed: $err\n" if defined $err and !length($resp // '');
+    ai::record_usage(\@msgs, $resp, $info);
+    my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
+    die "the translation model $label gave no answer\n" unless length $answer;
+    return "translation by $label (".($sc // '?')." to $tc):\n$answer";
 }
 
 # One question about one picture to a vision model, as a request of its own: no history, no tools. The answer's text (dies when the
