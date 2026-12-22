@@ -2545,9 +2545,11 @@ sub current_vision {
 # The model that sees the pictures of a turn: AI_VISION_MODEL when it names a vision model the server lists (a label or an id), else
 # the chat's own when it sees them, else a vision model the server lists for the chat's provider (Qwen3.5-4B when it is listed, else
 # the first listed). undef when there is none, or AI_VISION says no. The model that sees the pictures answers the turn (chat_completion).
+# A medical chat model that sees pictures reads them itself, before AI_VISION_MODEL: an X-ray or a skin photo is what it is for.
 sub vision_label {
     my $flag = $::ORIG_ENV{AI_VISION} // '';
     return undef if length($flag) and !$flag;
+    return current_label() if current_vision() and current_medical();
     my $named = vision_pick(model_setting('vision_model', 'AI_VISION_MODEL'));
     return $named if defined $named;
     return current_label() if current_vision();
@@ -6598,7 +6600,7 @@ EOb
         available => sub {ai::vision_allowed() ? 1 : 0},
     },
     look => {
-        description => "ask a vision model about a picture of the workspace (PNG, JPEG, GIF or WebP) and get its answer: the picture is sent to that model only, you get its text. The question is what to ask (empty: describe the picture). The model is empty for the default (the chat's own model when it sees pictures, else AI_VISION_MODEL, else Qwen3.5-4B); give another vision model's id as the server's models list shows it (for example gemma-4-26B-A4B-it) to ask that one instead",
+        description => "ask a vision model about a picture of the workspace (PNG, JPEG, GIF or WebP) and get its answer: the picture is sent to that model only, you get its text. For a medical picture (an X-ray, a scan, a skin photo, a lab report) use ask_medical with the picture instead, when it is offered. The question is what to ask (empty: describe the picture). The model is empty for the default (the chat's own model when it sees pictures, else AI_VISION_MODEL, else Qwen3.5-4B); give another vision model's id as the server's models list shows it (for example gemma-4-26B-A4B-it) to ask that one instead",
         syntax => "///LOOK_6d2e+EO_a83f+EO_0c51+EO_e7b9\n{{path}}\nEO_a83f[LENGTH({{path}})]\n{{question}}\nEO_0c51[LENGTH({{question}})]\n{{model}}\nEO_e7b9[LENGTH({{model}})]\nLOOK_6d2e",
         properties  => {
             "path"     => {type => "string", description => "The picture file in the workspace"},
