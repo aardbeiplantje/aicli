@@ -43,7 +43,8 @@ my $ANSWER = "<think>hmm</think>Likely iron-deficiency anemia; confirm with ferr
     no warnings 'redefine';
     *ai::request_completion = sub {
         my ($msgs) = @_;
-        push @ASKED, {model => $ai::SESSION_MODEL, msgs => $msgs, plain => $ai::PLAIN_ANSWER, pictures => $ai::FORCE_PICTURES};
+        push @ASKED, {model => $ai::SESSION_MODEL, msgs => $msgs, plain => $ai::PLAIN_ANSWER, pictures => $ai::FORCE_PICTURES,
+                      thinking => ai::thinking_setting()};
         return ($ANSWER, undef, {});
     };
     *ai::record_usage = sub { 1 };
@@ -71,6 +72,23 @@ my $call = sub { my @a = @_; my $r = eval { tools::ask_medical_7c15(\@a) }; retu
     is($ASKED[0]{plain}, 1, 'with no tools');
     is(scalar @{ $ASKED[0]{msgs} }, 1, 'the question alone, no history');
     ok(!$ASKED[0]{msgs}[0]{images}, 'no picture');
+    is($ASKED[0]{thinking}, 'off', 'with thinking off, whatever the session has');
+    is(ai::thinking_setting(), undef, "the session's thinking after it is its own again");
+    @ASKED = ();
+    local $::ORIG_ENV{AI_MEDICAL_THINKING} = 'low';
+    $call->('q', '', '');
+    is($ASKED[0]{thinking}, 'low', 'AI_MEDICAL_THINKING sets it');
+}
+
+# 2b. the chat model is itself medical: no ask_medical
+{
+    fresh();
+    $ai::SESSION_MODEL = 'medgemma-2-26B-A4B-it-Q4_0_ROCMFP4';
+    $ai::AI_PROVIDER = 'openai';
+    ok(ai::current_medical(), 'the chat model is medical');
+    ok(!tools::available('ask_medical'), 'and is not offered ask_medical');
+    $ai::SESSION_MODEL = 'Qwen3.5-4B';
+    ok(tools::available('ask_medical'), 'a chat model that is not medical is');
 }
 
 # 3. a loose model name, none/default as empty, a wrong name

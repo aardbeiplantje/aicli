@@ -2149,7 +2149,9 @@ sub prune_tool_results {
 # server does. The session's choice (the file "thinking", set by /thinking, the
 # page's menu or the model's thinking tool) wins over the account's (the page's
 # settings, for the sessions of its projects), and that over AI_THINKING.
+our $THINKING_OVERRIDE; # a request of a tool's own (ask_medical): its thinking, whatever the session's is
 sub thinking_setting {
+    return $THINKING_OVERRIDE if defined $THINKING_OVERRIDE;
     my $v = defined $AI_SESSION_DIR ? thinking_norm(slurp("$AI_SESSION_DIR/thinking")) : undef;
     return $v // thinking_account() // thinking_norm($::ORIG_ENV{AI_THINKING});
 }
@@ -2564,6 +2566,12 @@ sub medical_models {
     models_fresh();
     my $prefix = "$AI_PROVIDER/";
     return grep {index($_, $prefix) == 0 and grep {$_ eq 'medical'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+}
+
+# whether the chat's model is itself a medical model (then ask_medical is not offered: it would ask itself)
+sub current_medical {
+    my $label = current_label() or return 0;
+    return scalar grep {$_ eq 'medical'} @{$MODEL_CAPS{$label} // []};
 }
 
 # the vision model that is used when none is chosen for a picture: AI_VISION_MODEL when it is listed (a label or an id), else
@@ -6610,8 +6618,9 @@ EOb
             "model"    => {type => "string", description => "The medical model's id, as models lists it; empty for the first one"},
         },
         required => ["question"],
-        # a sub-agent has no ask_medical (its request would hold the event loop); needs a medical model in the server's list
-        available => sub {(!$ai::IN_AGENT and ai::medical_models()) ? 1 : 0},
+        # a sub-agent has no ask_medical (its request would hold the event loop); needs a medical model in the server's list,
+        # and a chat model that is not one itself (it answers the question on its own)
+        available => sub {(!$ai::IN_AGENT and ai::medical_models() and !ai::current_medical()) ? 1 : 0},
     },
     convert => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
@@ -8424,6 +8433,8 @@ sub ask_medical_7c15 {
     my @msgs = ({role => 'user', content => ai::to_text($question), (@images ? (images => \@images) : ())});
     my ($resp, $err, $info) = do {
         local $ai::SESSION_MODEL = $id;
+        # its thinking: AI_MEDICAL_THINKING (off by default: a consultation of seconds, not of a minute), not the session's
+        local $ai::THINKING_OVERRIDE = ai::thinking_norm($::ORIG_ENV{AI_MEDICAL_THINKING} // 'off') // 'off';
         local $ai::FORCE_PICTURES = @images ? 1 : $ai::FORCE_PICTURES;
         local $ai::PLAIN_ANSWER = 1;   # no tools in this request: a tool call would come back as no answer
         local $ai::TURN_PICTURES = 0;
