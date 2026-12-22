@@ -7364,22 +7364,61 @@ sub _image_job {
     my %common = (proxy => $proxy, follow => 0, connect_timeout => 10);
     my @H = ("Accept: application/json", "User-Agent: aicli");
     my ($jid, $stopped, $stop_watch);
+    my $post_timeout = $::ORIG_ENV{"${env}_POST_TIMEOUT"} // 60;
+    # the request's model and seed: a start whose answer did not come in time is looked for by them in the service's job list
+    my $req = eval {JSON::XS->new->utf8->decode($data)} // {};
+    # the job's id: followed, unless the chat was stopped meanwhile (the job the service just started is cancelled then)
+    my $got_id = sub {
+        my ($id, $done, $started) = @_;
+        return $started->($id) unless utils::aborted() or $stopped;
+        loop::http(%common, url => "$base$jobs/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
+            headers => [@H], on_done => sub {
+            my $note = ($_[0]{code} // 0) == 200 ? "the image job $id is cancelled in the service"
+                : "the image job $id is not cancelled (HTTP ".($_[0]{code} // 0).")";
+            $done->({error => "interrupted ($note)"});
+        });
+    };
+    # the start's answer did not come in time (the service was busy: a model's load, a text stage): the service may have the job
+    # anyway, so its job list is asked for one of this model and seed made since the start (asked again while it does not answer
+    # either, up to poll_retries times); found, it is followed as if the start had answered its id
+    my $find;
+    $find = sub {
+        my ($t_post, $done, $started, $tries) = @_;
+        return $done->({error => "interrupted"}) if utils::aborted() or $stopped;
+        loop::http(%common, url => "$base$jobs", method => 'get', timeout => $poll_timeout, max_size => 4_000_000, keep_on_abort => 1,
+            headers => [@H], on_done => sub {
+            if (($_[0]{error} // '') =~ m/timed out|timeout was reached/i and $tries < $poll_retries) {
+                return loop::timer($every, sub { $find->($t_post, $done, $started, $tries + 1) });
+            }
+            my ($list, $err) = _qi1_reply($_[0], "the $what service's job list");
+            return $done->({error => "the $what service did not answer the job's start in $post_timeout s"
+                                     ." (${env}_POST_TIMEOUT), and its job list could not be read: $err"}) if $err;
+            my ($job) = grep {
+                ref($_) eq 'HASH' and ($_->{model} // '') eq ($req->{model} // '')
+                and (!defined $req->{seed} or (ref($_->{options}) eq 'HASH' and ($_->{options}{seed} // '') eq $req->{seed}))
+                and ($_->{created} // 0) >= $t_post - 120  # (the two clocks may differ a little)
+            } @{ref($list->{data}) eq 'ARRAY' ? $list->{data} : []};
+            return $done->({error => "the $what service did not answer the job's start in $post_timeout s (${env}_POST_TIMEOUT),"
+                                     ." and it lists no such job: it was not started"}) unless $job;
+            my $id = $job->{id} // '';
+            return $done->({error => "the $what service gave no job id"}) unless $id =~ m/\A[\w.-]+\z/;
+            log::info("the $what job's start was not answered in $post_timeout s; the service has it as $id: followed");
+            $got_id->($id, $done, $started);
+        });
+    };
     # the start: its POST answers the id (or the error); a stop before that cancels the job the service just started
     my $post = sub {
         my ($done, $started) = @_;
-        loop::http(%common, url => "$base$jobs", method => 'post', data => $data, timeout => 60, keep_on_abort => 1,
+        my $t_post = time;
+        loop::http(%common, url => "$base$jobs", method => 'post', data => $data, timeout => $post_timeout, keep_on_abort => 1,
             max_size => 1_000_000, headers => ["Content-Type: application/json", @H], on_done => sub {
+            return $find->($t_post, $done, $started, 0)
+                if ($_[0]{error} // '') =~ m/timed out|timeout was reached/i and !($_[0]{code} // 0);
             my ($job, $err) = _qi1_reply($_[0], $o{refused} // 'the image service refused the picture', $o{busy});
             return $done->({error => $err}) if $err;
             my $id = $job->{id} // '';
             return $done->({error => "the $what service gave no job id"}) unless $id =~ m/\A[\w.-]+\z/;
-            return $started->($id) unless utils::aborted() or $stopped;
-            loop::http(%common, url => "$base$jobs/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
-                headers => [@H], on_done => sub {
-                my $note = ($_[0]{code} // 0) == 200 ? "the image job $id is cancelled in the service"
-                    : "the image job $id is not cancelled (HTTP ".($_[0]{code} // 0).")";
-                $done->({error => "interrupted ($note)"});
-            });
+            $got_id->($id, $done, $started);
         });
     };
     my $job_obj = bless({

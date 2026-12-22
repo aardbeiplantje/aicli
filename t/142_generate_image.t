@@ -162,6 +162,45 @@ ok(tools::available('generate_image'), "available: the image service is set");
     $REPLY = $saved;
 }
 
+# a job's start that the service does not answer in time (busy: a model's load, a text stage): the service may have the job anyway,
+# so its job list is asked for one of the request's model and seed made since then; found, it is followed to its picture. Not
+# listed: the start failed, and the error says so. The list not answered either: asked again
+{
+    my $saved = $REPLY;
+    my ($listed, $list_timeouts) = (1, 0);
+    $REPLY = sub {
+        my ($r) = @_;
+        return {code => 0, error => 'Timeout was reached', headers => {}, body => ''} if $r->{method} eq 'post';
+        if ($r->{url} =~ m{/v1/images/jobs\z}) {
+            return {code => 0, error => 'Timeout was reached', headers => {}, body => ''} if $list_timeouts-- > 0;
+            my @data = ({id => 'img_old', model => 'flux2-dev', created => time - 3600, status => 'completed', options => {seed => 11}},
+                        {id => 'img_other', model => 'flux2-dev', created => time, status => 'in_progress', options => {seed => 12}});
+            push @data, {id => 'img_late', model => 'flux2-dev', created => time, status => 'in_progress', options => {seed => 11}} if $listed;
+            return {code => 200, error => undef, headers => {}, body => $J->encode({object => 'list', data => \@data})};
+        }
+        return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+        return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_late', status => 'completed'})};
+    };
+    local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+    for my $t ([0, 'the list answered'], [2, 'the list not answered twice, then answered']) {
+        ($listed, $list_timeouts) = (1, $t->[0]);
+        @REQ = ();
+        my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', 'late.png', '', '', '11', 'flux2-dev']);
+        ok(!$err, "a start not answered in time, its job listed ($t->[1]): followed") or diag($err);
+        like($res // '', qr/\Awrote late\.png/, "the picture is written ($t->[1])");
+        is(slurp("$ws/late.png"), $PNG, "the file is the listed job's PNG ($t->[1])");
+        is($REQ[-1]{url}, 'http://img.test:8000/rocm/v1/images/jobs/img_late/content',
+           "the job followed is the one of this model and seed made since the start, not an older or another one ($t->[1])");
+        unlink "$ws/late.png";
+    }
+    ($listed, $list_timeouts) = (0, 0);
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a cat', 'none.png', '', '', '11', 'flux2-dev']);
+    like(($err // '').($res // ''), qr/did not answer the job's start in 60 s .*lists no such job: it was not started/,
+         "a start not answered and not listed: the error says it was not started");
+    ok(!-e "$ws/none.png", "no file then");
+    $REPLY = $saved;
+}
+
 # FLUX.2 (klein 4B, klein 9B NVFP4 and BF16): a job of the image service, as qwen-image-1's: POST /v1/images/jobs with the PNG asked for,
 # its state asked until it is completed, then its content. Its size and steps go to the service as they are (the service checks them);
 # the progress the service reports (the stage and the percent) is the job's
