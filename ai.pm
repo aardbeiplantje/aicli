@@ -934,6 +934,7 @@ sub execute_tool_async {
     return &{$cb}("", "[ERROR] a sub-agent cannot start agents") if $k eq 'agent';
     my $ret = eval {
         local $tools::ASYNC = 1; # forking tools hand back a job instead of waiting
+        local $tools::RUNNING = $k; # whose child it is: a job tool's has its own time limit (tools::tool_timeout)
         &{$fn}($t_args);
     };
     if($@){
@@ -966,7 +967,7 @@ sub execute_tool {
     return "", "[ERROR] tool '$tool' is not available here" unless tools::available($k);
     # a slow tool runs as a job (package jobs): its call answers the job's id at once, the result comes later
     if ($t->{job} and !$tools::ASYNC) {
-        my $job = eval {local $tools::ASYNC = 1; &{$fn}($t_args)};
+        my $job = eval {local $tools::ASYNC = 1; local $tools::RUNNING = $k; &{$fn}($t_args)};
         if($@){
             chomp(my $err = $@);
             return "", truncate_output("[ERROR] problem running tool '$tool': $err");
@@ -6626,6 +6627,7 @@ EOb
     },
     convert => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
+        timeout => 600, # seconds for ImageMagick's child (AI_CONVERT_TIMEOUT), not AI_TOOL_TIMEOUT: it runs in the background
         description => "convert a picture with ImageMagick and write it to the output name: a smaller size (the proportions are kept, a picture is never made bigger), a crop, a turn, another format (by the name: png, jpg, gif, webp, bmp, tif), the quality of jpg and webp, and the colours: gray (black and white) or sepia. The metadata (GPS, camera) is removed and the picture turned upright. Input and output are in the workspace",
         syntax => "///CONVERT_5d1a+EO_c7e2+EO_0b93+EO_4a6f+EO_e18c+EO_7d20+EO_b5f9+EO_3c61+EO_b1f7\n{{input}}\nEO_c7e2[LENGTH({{input}})]\n{{output}}\nEO_0b93[LENGTH({{output}})]\n{{width}}\nEO_4a6f[LENGTH({{width}})]\n{{height}}\nEO_e18c[LENGTH({{height}})]\n{{crop}}\nEO_7d20[LENGTH({{crop}})]\n{{rotate}}\nEO_b5f9[LENGTH({{rotate}})]\n{{quality}}\nEO_3c61[LENGTH({{quality}})]\n{{colour}}\nEO_b1f7[LENGTH({{colour}})]\nCONVERT_5d1a",
         properties  => {
@@ -6889,14 +6891,29 @@ sub available {
 }
 
 our $ASYNC; # true: _run hands back a job for the event loop instead of waiting
+our $RUNNING; # the tool whose handler runs (execute_tool's job, execute_tool_async): the time limit of its children
+
+# The seconds a forked child of the tool may run (0: no limit). A job tool (job => 1) runs in the background, so
+# its children have the tool's own limit: AI_<TOOL>_TIMEOUT, else the row's timeout, else AI_TOOL_TIMEOUT. Any
+# other tool (bash, perl, grep) has AI_TOOL_TIMEOUT (120 s by default).
+sub tool_timeout {
+    my ($name) = @_;
+    my $default = $::ORIG_ENV{AI_TOOL_TIMEOUT} // 120;
+    my $t = defined $name ? $TOOLS->{$name} : undef;
+    return $default unless $t and $t->{job};
+    my $env = $::ORIG_ENV{'AI_'.uc($name).'_TIMEOUT'};
+    return 0 + $env if defined $env and $env =~ m/\A\d+(?:\.\d+)?\z/;
+    return $t->{timeout} // $default;
+}
 
 # Run a worker in a fork, give back its output. Dies with the reason and the
 # output so far when it did not end well. Options: cleanup (a sub, called when
-# the child is gone), exit_ok (exit codes besides 0 that are fine).
+# the child is gone), exit_ok (exit codes besides 0 that are fine), timeout
+# (seconds, 0 for no limit; else tool_timeout() of the tool that runs).
 # With $ASYNC nothing is started: the job comes back, see execute_tool_async.
 sub _run {
     my ($worker_sub, %o) = @_;
-    my $timeout = $::ORIG_ENV{AI_TOOL_TIMEOUT} // 120;
+    my $timeout = $o{timeout} // tool_timeout($RUNNING);
     my $finish = sub {
         my ($out, $exit, $sig, $why) = @_;
         $o{cleanup}->() if $o{cleanup};

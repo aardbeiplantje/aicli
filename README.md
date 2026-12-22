@@ -354,7 +354,9 @@ line numbers are those after the previous command (edit bottom-up).
 A forked tool process has its own session/process group, stdin from
 `/dev/null`, stdout+stderr captured through a pipe, and a minimal environment:
 no `AI_*` variable, so no API key. It is stopped at `AI_TOOL_TIMEOUT` or on
-ctrl-C, with its whole process group.
+ctrl-C, with its whole process group. The program of a job tool (one that runs
+in the background, such as `convert`) has the tool's own limit instead:
+`AI_<TOOL>_TIMEOUT`, else the tool's default (600 s for `convert`).
 
 The parser is forgiving, because models are sloppy: sentinels may be the ones
 of the header or the ones of the tool definition, the `[length]` suffix and the
@@ -802,7 +804,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_PROJECT_FILE_MAX` | max bytes taken from such a file | 32768 |
 | `AI_THINKING_VIEW` | how the thinking is shown: `spin` (a spinner in the status line, and how long it took), `text` (streamed in its color), `off`; `/thinking-view` changes it for the run | spin |
 | `AI_SHOW_THINKING` | 0 hides the thinking (the same as `AI_THINKING_VIEW=off`) | 1 |
-| `AI_TOOL_TIMEOUT` | seconds for a bash/perl/grep tool, 0 = no limit | 120 |
+| `AI_TOOL_TIMEOUT` | seconds for a bash/perl/grep tool (and a job tool without a limit of its own), 0 = no limit | 120 |
+| `AI_<TOOL>_TIMEOUT` | seconds for the program of a job tool, by its name in capitals (`AI_CONVERT_TIMEOUT`), 0 = no limit; only tools that run as jobs | the tool's own (`convert`: 600), else `AI_TOOL_TIMEOUT` |
 | `AI_TOOL_MAX_OUTPUT` | max bytes of a tool result, the middle is cut out | 65536 |
 | `AI_TOOL_ENV` | extra environment variables to pass to tools | |
 | `AI_PERL_SAFE` | perl tool in a `Safe` compartment: `1`, or extra opcodes like `:filesys_read` | off |

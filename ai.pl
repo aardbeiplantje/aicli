@@ -617,7 +617,8 @@ The file tools are plain perl in the chat process, they start no process.
 Forked tool processes run in their own session with stdin from /dev/null,
 stdout and stderr captured, and a minimal environment: none of the B<AI_*>
 variables (so not the API key) are passed on. They are stopped at
-B<AI_TOOL_TIMEOUT> and on ctrl-C. There is no confirmation before a tool runs:
+B<AI_TOOL_TIMEOUT> and on ctrl-C; the program of a job tool (B<convert>) at
+its own limit (B<AI_E<lt>TOOLE<gt>_TIMEOUT>). There is no confirmation before a tool runs:
 use the docker wrapper (B<aicli.sh>) as the sandbox.
 
 =head1 DISPLAY AND UNDO
@@ -1376,6 +1377,13 @@ error named. Default: 4, 0 for never.
 =item B<AI_TOOL_TIMEOUT>
 
 Seconds a bash/perl/grep tool may run. Default: 120, 0 for no limit.
+
+=item B<AI_E<lt>TOOLE<gt>_TIMEOUT>
+
+Seconds the program of a job tool may run, by the tool's name in capitals:
+B<AI_CONVERT_TIMEOUT>. A job runs in the background, so it is not held to
+B<AI_TOOL_TIMEOUT>. Default: the tool's own (600 for convert), else
+B<AI_TOOL_TIMEOUT>; 0 for no limit. Only for the tools that run as jobs.
 
 =item B<AI_TOOL_MAX_OUTPUT>
 
