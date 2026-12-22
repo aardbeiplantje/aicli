@@ -2717,6 +2717,46 @@ sub upload_pictures {
     return @pictures;
 }
 
+# A translation model as the chat's model (TranslateGemma picked in the menu): it calls no tools and follows no system prompt, so
+# its requests have neither (req), and an uploaded document goes in as its text: the user's words, then each document's text
+# (read_document's reader), cut past AI_DOCUMENT_INLINE characters (12000: the model's context holds the text and its
+# translation). Pictures stay pictures. The history on disk is not changed: this is the request's form only.
+sub translation_turns {
+    my @out;
+    for my $m (@_) {
+        next if ($m->{role} // '') eq 'system';
+        if(($m->{role} // '') eq 'user' and !ref($m->{content}) and !$m->{translate} and ($m->{content} // '') =~ m/\AUploaded: /){
+            my (@texts, @notes);
+            for my $rel (uploaded_names($m->{content})) {
+                my $path = eval {tools::_path($rel)} // next;
+                next unless -f $path;
+                next if tools::_image_type(tools::_read_bytes($path, 16));
+                my $text = eval {tools::_document_text($path)};
+                if(!defined $text){
+                    (my $why = $@) =~ s/\s+\z//;
+                    push @notes, "[$rel: not read: $why]";
+                    next;
+                }
+                push @texts, to_text($text) =~ s/\s+\z//r;
+            }
+            if(@texts or @notes){
+                my $doc = join "\n\n", @texts;
+                my $max = $::ORIG_ENV{AI_DOCUMENT_INLINE} // 12000;
+                if($max and length $doc > $max){
+                    push @notes, sprintf("[the document has %d characters: only the first %d are here; a chat model with tools translates "
+                        ."all of it with the translate tool's file]", length $doc, $max);
+                    $doc = substr($doc, 0, $max);
+                }
+                my %w = %$m;
+                $w{content} = join "\n\n", grep {length} utils::trim(picture_question(to_text($m->{content}))), $doc, @notes;
+                $m = \%w;
+            }
+        }
+        push @out, $m;
+    }
+    return @out;
+}
+
 # the text of a message whose pictures the model does not see: its text, and each picture's name in place of it
 sub picture_text {
     my ($m) = @_;
@@ -5679,7 +5719,7 @@ sub req {
         top_k        => $::ORIG_ENV{AI_TOP_K}       // 20,
         min_p        => $::ORIG_ENV{AI_MIN_P}       // 0.0,
         stream       => $Types::Serialiser::true,
-        messages     => [map {ai::wire_message($_)} @jstr],
+        messages     => [map {ai::wire_message($_)} ai::current_translation() ? ai::translation_turns(@jstr) : @jstr],
     };
     # token usage in the last chunk of the stream
     $req->{stream_options} = {include_usage => $Types::Serialiser::true}
@@ -5689,7 +5729,7 @@ sub req {
     # changed copy only repeats it or makes the model work on a copy)
     $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'ocr', 'convert'] : []),
         only => ($ai::IN_AGENT && $ai::AGENT_TOOLS ? [keys %$ai::AGENT_TOOLS] : undef))
-        if ai::native_calls() and !$ai::PLAIN_ANSWER;
+        if ai::native_calls() and !$ai::PLAIN_ANSWER and !ai::current_translation(); # (a translation model calls none)
     # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
     $req->{tool_choice} = 'none' if $ai::ANSWER_ONLY and $req->{tools};
     # the reasoning of the model, when it is set (/thinking, the page's menu, the model's thinking tool, AI_THINKING): a level is

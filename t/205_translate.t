@@ -144,4 +144,31 @@ my $call = sub { my @a = @_; my $r = eval { tools::translate_4e2b(\@a) }; return
     ok(-s 'note.nl.txt', 'the file is there');
 }
 
+# 7. the translation model as the chat's model: its request has no tools and no system prompt, and an uploaded document goes in
+#    as its text after the user's words (pictures are not read as text); a long one cut, with a note
+{
+    fresh();
+    $ai::SESSION_MODEL = 'translategemma-27b-it-Q4_0_ROCMFP4';
+    mkdir('uploads') or die $!;
+    open(my $fh, '>', 'uploads/memo.txt') or die $!; print {$fh} "The gate closes at noon.\n"; close($fh) or die $!;
+    open($fh, '>:raw', 'uploads/p.png') or die $!; print {$fh} "\x89PNG\r\n\x1a\n".("\0" x 32); close($fh) or die $!;
+    my @msgs = ({role => 'system', content => 'You are a coding agent with tools.'},
+                {role => 'user', content => "Uploaded: uploads/memo.txt, uploads/p.png\n\ntranslate to french"});
+    my $req = $::JSON->decode(ai::build_request(\@msgs));
+    ok(!exists $req->{tools}, 'no tools in the request');
+    is(scalar @{$req->{messages}}, 1, 'no system prompt');
+    is($req->{messages}[0]{content}, "translate to french\n\nThe gate closes at noon.", "the user's words, then the document's text");
+    is($msgs[1]{content}, "Uploaded: uploads/memo.txt, uploads/p.png\n\ntranslate to french", 'the history itself unchanged');
+    {
+        local $::ORIG_ENV{AI_DOCUMENT_INLINE} = 8;
+        $req = $::JSON->decode(ai::build_request(\@msgs));
+        like($req->{messages}[0]{content}, qr/\Atranslate to french\n\nThe gate\n\n\[the document has 24 characters: only the first 8/,
+             'a long document cut, with a note');
+    }
+    $ai::SESSION_MODEL = 'Qwen3.5-4B';
+    $req = $::JSON->decode(ai::build_request(\@msgs));
+    ok($req->{tools} && @{$req->{tools}}, 'another chat model keeps its tools');
+    is($req->{messages}[0]{role}, 'system', 'and its system prompt');
+}
+
 done_testing();
