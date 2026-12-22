@@ -6750,6 +6750,84 @@ EOb
         # only where the ImageMagick program is installed
         available => sub {tools::_magick() ? 1 : 0},
     },
+    slice_inspect => {
+        job => 1, # stl2goo runs in the background (package jobs)
+        timeout => 900, # seconds for stl2goo's child (AI_SLICE_INSPECT_TIMEOUT)
+        description => "first step of making a resin print (.goo for an Elegoo Saturn 4) from .stl files of the workspace: stl2goo makes a job folder slices/NAME with the orientations it can print each part in, scored (lower is better), with numbers it measured (supports needed, trapped resin, suction cups, base contact, hours) and a picture per orientation. Look at the pictures (the image tool) and the numbers, then call slice_plan with your choice. Prefer an orientation that is printable_now (no supports); slice_plan adds supports (only where the part would fail) to one that needs them, and can lift a part on a raft. A part's holes are never closed",
+        syntax => "///SLICE_INSPECT_7a3e+EO_41c9+EO_8d2b+EO_c5f0+EO_19e7+EO_b2a4+EO_6e3d\n{{stl}}\nEO_41c9[LENGTH({{stl}})]\n{{scene}}\nEO_8d2b[LENGTH({{scene}})]\n{{name}}\nEO_c5f0[LENGTH({{name}})]\n{{printer}}\nEO_19e7[LENGTH({{printer}})]\n{{resin}}\nEO_b2a4[LENGTH({{resin}})]\n{{layer}}\nEO_6e3d[LENGTH({{layer}})]\nSLICE_INSPECT_7a3e",
+        properties  => {
+            "stl"     => {type => "string", description => "The .stl file of the part; several parts on one plate: one file per line"},
+            "scene"   => {type => "string", description => "Instead of stl: a scene .json file (parts, copies, rotations); empty for none"},
+            "name"    => {type => "string", description => "The job's name (letters, digits, . _ -); empty for the first file's name"},
+            "printer" => {type => "string", description => "The printer profile; empty for elegoo-saturn-4 (or elegoo-saturn-4-ultra)"},
+            "resin"   => {type => "string", description => "The resin profile; empty for default"},
+            "layer"   => {type => "string", description => "The layer height in mm; empty for the resin's (0.05)"},
+        },
+        required => ["stl"],
+        available => sub {tools::_stl2goo() ? 1 : 0},
+    },
+    slice_plan => {
+        job => 1,
+        timeout => 900, # AI_SLICE_PLAN_TIMEOUT
+        description => "second step of a resin print: the choices for a job of slice_inspect. stl2goo hollows a part when it saves resin (hollow auto; always offered in the report), adds drain holes to every closed cavity, adds the supports an orientation needs (supports auto), places the parts, checks the plan and writes slices/NAME/report.html, which tells the user the one thing to check and why. A clean plan has a plan_hash for slice_export; a plan with problems names them: choose again. Show the user the report and export only when they agree",
+        syntax => "///SLICE_PLAN_2c8f+EO_a71d+EO_5b3e+EO_e90c+EO_37f4+EO_c4a2+EO_8f61+EO_0d5b\n{{job}}\nEO_a71d[LENGTH({{job}})]\n{{orient}}\nEO_5b3e[LENGTH({{orient}})]\n{{cosmetic}}\nEO_e90c[LENGTH({{cosmetic}})]\n{{supports}}\nEO_37f4[LENGTH({{supports}})]\n{{hollow}}\nEO_c4a2[LENGTH({{hollow}})]\n{{notes}}\nEO_8f61[LENGTH({{notes}})]\n{{choices}}\nEO_0d5b[LENGTH({{choices}})]\nSLICE_PLAN_2c8f",
+        properties  => {
+            "job"      => {type => "string", description => "The job: its name (a folder in slices/) or its folder"},
+            "orient"   => {type => "string", description => "The orientation id of each part (c0, c3, ...), comma separated in the order of the parts, or auto; empty for auto"},
+            "cosmetic" => {type => "string", description => "Sides of the part that must stay smooth (no plate contact, no supports): +x -x +y -y +z -z, comma separated, for every part; empty for none"},
+            "supports" => {type => "string", description => "auto, none, or presupported (the file has its own supports); empty for auto"},
+            "hollow"   => {type => "string", description => "auto (hollow when it saves at least 10 ml and a quarter of the resin), yes or no; empty for auto. A hollow part gets 2 mm walls and drain holes"},
+            "notes"    => {type => "string", description => "Why you chose this, in a few sentences, for the report (shown as your rationale)"},
+            "choices"  => {type => "string", description => "Instead of the fields above, all choices as a JSON object: {\"parts\":[{\"orient\":\"c1\",\"cosmetic\":[\"+z\"]}],\"supports\":\"auto\",\"hollow\":\"auto\",\"notes\":\"...\"}; empty for none"},
+        },
+        required => ["job"],
+        available => sub {tools::_stl2goo() ? 1 : 0},
+    },
+    slice_export => {
+        job => 1,
+        timeout => 3600, # AI_SLICE_EXPORT_TIMEOUT: slicing a full plate takes minutes
+        description => "last step of a resin print: slice the job's checked plan into slices/NAME/NAME.goo for the printer. Needs the plan_hash slice_plan gave for a clean plan; give it only after the user agreed to the report. The result has the layers, the print time and the resin used",
+        syntax => "///SLICE_EXPORT_e5b1+EO_9c47+EO_2a8e\n{{job}}\nEO_9c47[LENGTH({{job}})]\n{{plan_hash}}\nEO_2a8e[LENGTH({{plan_hash}})]\nSLICE_EXPORT_e5b1",
+        properties  => {
+            "job"       => {type => "string", description => "The job: its name (a folder in slices/) or its folder"},
+            "plan_hash" => {type => "string", description => "The plan_hash of the clean plan, as slice_plan gave it"},
+        },
+        required => ["job", "plan_hash"],
+        available => sub {tools::_stl2goo() ? 1 : 0},
+    },
+    slice_calibrate => {
+        job => 1,
+        timeout => 900, # AI_SLICE_CALIBRATE_TIMEOUT
+        description => "the calibration plate of a resin (once per resin and layer height): without job, stl2goo makes slices/calib-RESIN-LAYER with the plate's .goo and a report with a labelled drawing (arms 1-10 mm, pins 0.3-1.5 mm, holes 0.5-2.5 mm). The user prints it and sends one photo from above. Look at it (the image tool), then call again with job and what survived: the longest arm that is whole (and every shorter one), the thinnest pin that stands (and every thicker one), the smallest open hole (and every bigger one), each a size from the report or none, and how the plate printed: ok, under (soft or missing features), over (closed holes, bloated edges) or adhesion (the base came off the build plate). Tell the user what you read and let them confirm before you give it. stl2goo writes the constants into the resin profile (or, for a plate that printed wrong, changes the exposure for a new plate)",
+        syntax => "///SLICE_CALIBRATE_6b2e+EO_d41a+EO_3c97+EO_a58e+EO_17f0+EO_e2c3+EO_5d84+EO_9a1b+EO_c6e7+EO_40fd\n{{printer}}\nEO_d41a[LENGTH({{printer}})]\n{{resin}}\nEO_3c97[LENGTH({{resin}})]\n{{layer}}\nEO_a58e[LENGTH({{layer}})]\n{{job}}\nEO_17f0[LENGTH({{job}})]\n{{cantilever_mm}}\nEO_e2c3[LENGTH({{cantilever_mm}})]\n{{pin_d_mm}}\nEO_5d84[LENGTH({{pin_d_mm}})]\n{{hole_d_mm}}\nEO_9a1b[LENGTH({{hole_d_mm}})]\n{{plate}}\nEO_c6e7[LENGTH({{plate}})]\n{{notes}}\nEO_40fd[LENGTH({{notes}})]\nSLICE_CALIBRATE_6b2e",
+        properties  => {
+            "printer"       => {type => "string", description => "To make a plate: the printer profile; empty for elegoo-saturn-4"},
+            "resin"         => {type => "string", description => "To make a plate: the resin profile; empty for default"},
+            "layer"         => {type => "string", description => "To make a plate: the layer height in mm; empty for the resin's first"},
+            "job"           => {type => "string", description => "After the photo: the plate's job (calib-RESIN-LAYER, as the first call gave it); empty to make a plate"},
+            "cantilever_mm" => {type => "string", description => "After the photo: the longest arm (row A) that came out whole with every shorter one: 1, 2, 3, 4, 5, 6, 8, 10 or none"},
+            "pin_d_mm"      => {type => "string", description => "After the photo: the thinnest pin (row B) standing with every thicker one: 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2, 1.5 or none"},
+            "hole_d_mm"     => {type => "string", description => "After the photo: the smallest open hole (row C) with every bigger one open: 0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5 or none"},
+            "plate"         => {type => "string", description => "After the photo: ok, under, over or adhesion"},
+            "notes"         => {type => "string", description => "After the photo: what you saw, in a few sentences, for the report"},
+        },
+        required => [],
+        available => sub {tools::_stl2goo() ? 1 : 0},
+    },
+    slice_profile => {
+        timeout => 60, # AI_SLICE_PROFILE_TIMEOUT
+        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect",
+        syntax => "///SLICE_PROFILE_4d9a+EO_b13c+EO_7e52+EO_c08f+EO_2f6d+EO_91a4\n{{action}}\nEO_b13c[LENGTH({{action}})]\n{{id}}\nEO_7e52[LENGTH({{id}})]\n{{from}}\nEO_c08f[LENGTH({{from}})]\n{{data}}\nEO_2f6d[LENGTH({{data}})]\n{{replace}}\nEO_91a4[LENGTH({{replace}})]\nSLICE_PROFILE_4d9a",
+        properties  => {
+            "action"  => {type => "string", description => "list, printer (show a printer profile), resin (show a resin profile) or new (a new resin profile); empty for list"},
+            "id"      => {type => "string", description => "The profile id to show, or the new resin's id (lower case: a-z 0-9 . _ -, such as elegoo-abs-like-grey)"},
+            "from"    => {type => "string", description => "For new: the resin it starts from; empty for default"},
+            "data"    => {type => "string", description => "For new: the resin's fields as a JSON object, such as {\"name\":\"...\",\"resin\":\"...\",\"tds\":\"URL\",\"density_g_ml\":1.1,\"price_per_l\":30,\"families\":{\"elegoo-saturn-4\":{\"layers\":{\"0.05\":{\"exposure_s\":2.5}},\"bottom\":{\"layers\":5,\"exposure_s\":35}}}}. Only values the datasheet gives; the rest comes from the base"},
+            "replace" => {type => "string", description => "For new: yes to overwrite a profile with that id; empty for no"},
+        },
+        required => [],
+        available => sub {tools::_stl2goo() ? 1 : 0},
+    },
     qr_decode => {
         description => "read the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP or TIFF): the text each code holds, one per line. A picture with no QR code is an error. A small or blurred one can be read after a convert to a bigger size, or to gray",
         syntax => "///QR_DECODE_3b1e+EO_5a0c\n{{input}}\nEO_5a0c[LENGTH({{input}})]\nQR_DECODE_3b1e",
@@ -9149,6 +9227,197 @@ sub convert_5d1a {
         return $publish->();
     };
     return $run;
+}
+
+# The slice tools: stl2goo (github.com/aardbeiplantje/stl-slicer) makes a resin print from .stl files in three steps,
+# each a job: slice_inspect (a job folder slices/NAME with the orientations, scored, and their pictures), slice_plan
+# (the model's choices, checked: a report and a plan_hash) and slice_export (the .goo, only for a clean plan's hash).
+# The program is AI_STL2GOO, else stl2goo on the PATH; it prints one JSON object, exits 2 for a refusal (a reason and
+# the valid options, for the model to choose again). The engine never calls a model. AI_STL2GOO_PROFILES is its
+# profile folder (STL2GOO_PROFILES in the child only).
+sub _stl2goo {
+    my $p = $::ORIG_ENV{AI_STL2GOO};
+    return (-f $p and -x _) ? $p : undef if defined $p and length $p;
+    return _program('stl2goo');
+}
+
+# a path of the workspace, checked by _path, made absolute for stl2goo (which runs in the workspace too)
+sub _slice_path {
+    my ($p) = @_;
+    utils::load_cpan("File::Spec");
+    return File::Spec->rel2abs(_path($p), $ai::WORKSPACE);
+}
+
+# the job folder of slice_plan and slice_export: a name in slices/, or a folder of the workspace
+sub _slice_job {
+    my ($job) = @_;
+    die "no job is given: the name slice_inspect gave\n" unless length $job;
+    my $dir = _slice_path($job =~ m{/} ? $job : "slices/$job");
+    die "no job folder $dir (no job.json): make it with slice_inspect\n" unless -f "$dir/job.json";
+    return $dir;
+}
+
+# run stl2goo with its arguments in the workspace; the result is its JSON (compact, without the files list) and an
+# "[aicli file]" line for each file it names, so the page offers them. A refusal is the error, with its options.
+sub _stl2goo_run {
+    my (@args) = @_;
+    my $program = _stl2goo() or die "stl2goo is not installed (AI_STL2GOO or the PATH)\n";
+    my $ws = $ai::WORKSPACE;
+    # the profiles: AI_STL2GOO_PROFILES, else slices/profiles of the workspace (new resins go there), then stl2goo's own
+    my $profiles = $::ORIG_ENV{AI_STL2GOO_PROFILES};
+    $profiles = _slice_path("slices/profiles") unless length($profiles // '');
+    my $run = _run(sub {
+        chdir($ws) if length($ws // '');
+        $ENV{STL2GOO_PROFILES} = $profiles;
+        exec {$program} $program, @args
+            or die "cannot exec $program: $!\n";
+    }, exit_ok => [2]);
+    my $read = sub {
+        my ($out) = @_;
+        my ($json) = $out =~ m/(\{.*\})/s;
+        my $r = defined $json ? eval {$::JSON->decode($json)} : undef;
+        die "stl2goo gave no JSON: $out\n" unless ref $r eq 'HASH';
+        if(my $e = $r->{error}){
+            my $opts = $e->{options};
+            $opts = join(', ', map {ref $_ ? $::JSON->encode($_) : $_} @$opts) if ref $opts eq 'ARRAY';
+            die "stl2goo refused: $e->{reason}".(defined $opts ? "; options: ".(ref $opts ? $::JSON->encode($opts) : $opts) : '')."\n";
+        }
+        my @files = @{delete $r->{files} // []};
+        my $text = $::JSON->encode($r);
+        $text .= "\n[aicli file] $_" for @files;
+        return $text;
+    };
+    return $read->($run) unless ref($run) eq 'tools::job';
+    my $inner = $run->{finish};
+    $run->{finish} = sub { return $read->($inner->(@_)) };
+    return $run;
+}
+
+# slice_inspect: the job folder with the orientations of each part
+sub slice_inspect_7a3e {
+    my ($t_args) = @_;
+    my ($stl, $scene, $name, $printer, $resin, $layer) = map {utils::trim($t_args->[$_] // '')} 0 .. 5;
+    my @args = ('inspect');
+    if(length $scene){
+        die "give stl or scene, not both\n" if length $stl;
+        my $f = _slice_path($scene);
+        die "not a file: $f\n" unless -f $f;
+        push @args, '--scene', $f;
+    } else {
+        my @stl = grep {length} map {utils::trim($_)} split m/\n/, $stl;
+        die "no .stl file is given\n" unless @stl;
+        die "at most 20 files on one plate\n" if @stl > 20;
+        for my $s (@stl){
+            my $f = _slice_path($s);
+            die "not a file: $f\n" unless -f $f;
+            push @args, '--stl', $f;
+        }
+    }
+    die "the name must be 1-64 letters, digits, '.', '_' or '-': $name\n"
+        if length $name and $name !~ m/\A[A-Za-z0-9._-]{1,64}\z/ || $name =~ m/\A\./;
+    die "the printer must be a profile id such as elegoo-saturn-4: $printer\n" if length $printer and $printer !~ m/\A[a-z0-9._-]{1,64}\z/;
+    die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
+    die "the layer must be from 0.01 to 0.2 mm: $layer\n" if length $layer and ($layer !~ m/\A\d*\.?\d+\z/ or $layer < 0.01 or $layer > 0.2);
+    my $slices = _slice_path("slices");
+    die "slices is not a folder: $slices\n" if -e $slices and !-d $slices;
+    mkdir($slices) or die "cannot make $slices: $!\n" unless -d $slices;
+    push @args, '--dir', $slices;
+    push @args, '--name', $name if length $name;
+    push @args, '--printer', $printer if length $printer;
+    push @args, '--resin', $resin if length $resin;
+    push @args, '--layer', $layer if length $layer;
+    return _stl2goo_run(@args);
+}
+
+# slice_plan: the choices, checked by stl2goo; a clean plan has a plan_hash
+sub slice_plan_2c8f {
+    my ($t_args) = @_;
+    my ($job, $orient, $cosmetic, $supports, $hollow, $notes, $choices) = map {utils::trim($t_args->[$_] // '')} 0 .. 6;
+    my $dir = _slice_job($job);
+    my $ch = {};
+    if(length $choices){
+        $ch = eval {$::JSON->decode($choices)};
+        die "choices is not a JSON object: $choices\n" unless ref $ch eq 'HASH';
+    }
+    my @cos = grep {length} map {utils::trim($_)} split m/,/, $cosmetic;
+    for (@cos){ die "a cosmetic side is +x, -x, +y, -y, +z or -z: $_\n" unless m/\A[+-][xyz]\z/ }
+    my @orient = grep {length} map {utils::trim($_)} split m/,/, $orient;
+    for (@orient){ die "an orientation is auto or an id of slice_inspect (c0, c3, ...): $_\n" unless m/\A(?:auto|c\d{1,3})\z/ }
+    if(@orient or @cos){
+        my $n = scalar @{(eval {$::JSON->decode(_read_bytes("$dir/job.json"))} // {})->{parts} // []} || 1;
+        die "orient names ".scalar(@orient)." parts, the job has $n: one id per part, or one for all\n" if @orient > 1 and @orient != $n;
+        $ch->{parts} //= [];
+        for my $i (0 .. $n - 1){
+            $ch->{parts}[$i]{orient} //= $orient[@orient > 1 ? $i : 0] if @orient;
+            $ch->{parts}[$i]{cosmetic} //= [@cos] if @cos;
+        }
+    }
+    for ([supports => $supports, qr/\A(?:auto|none|presupported)\z/], [hollow => $hollow, qr/\A(?:auto|yes|no)\z/]){
+        my ($k, $v, $rx) = @$_;
+        next unless length $v;
+        die "$k is ".($k eq 'supports' ? 'auto, none or presupported' : 'auto, yes or no').": $v\n" unless $v =~ $rx;
+        $ch->{$k} = $v;
+    }
+    $ch->{notes} = $notes if length $notes;
+    return _stl2goo_run('plan', '--job', $dir, '--choices', $::JSON->encode($ch));
+}
+
+# slice_profile: list, show, or a new resin from a datasheet (checked by stl2goo)
+sub slice_profile_4d9a {
+    my ($t_args) = @_;
+    my ($action, $id, $from, $data, $replace) = map {utils::trim($t_args->[$_] // '')} 0 .. 4;
+    $action = lc($action || 'list');
+    die "action is list, printer, resin or new: $action\n" unless $action =~ m/\A(?:list|printer|resin|new)\z/;
+    die "the id is a profile id (a-z 0-9 . _ -): $id\n" if length $id and $id !~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
+    die "the base is a resin profile id (a-z 0-9 . _ -): $from\n" if length $from and $from !~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
+    return _stl2goo_run('profiles') if $action eq 'list';
+    die "give the id of the $action profile (slice_profile list names them)\n" unless length $id;
+    return _stl2goo_run('profiles', "--$action", $id) unless $action eq 'new';
+    die "give data: the resin's fields from its datasheet, as a JSON object\n" unless length $data;
+    my $d = eval {$::JSON->decode($data)};
+    die "data is not a JSON object: $data\n" unless ref $d eq 'HASH';
+    die "replace is yes or empty: $replace\n" if length $replace and $replace !~ m/\A(?:yes|no)\z/i;
+    return _stl2goo_run('profiles', '--new', $id, (length $from ? ('--from', $from) : ()), '--data', $::JSON->encode($d),
+                        (lc($replace) eq 'yes' ? '--replace' : ()));
+}
+
+# slice_calibrate: make the plate, or (with job) give what survived on the photo
+sub slice_calibrate_6b2e {
+    my ($t_args) = @_;
+    my ($printer, $resin, $layer, $job, $cant, $pin, $hole, $plate, $notes) = map {utils::trim($t_args->[$_] // '')} 0 .. 8;
+    if(length $job){
+        die "give printer, resin and layer to make a plate, or job with what survived, not both\n" if length $printer or length $resin or length $layer;
+        my $dir = _slice_path($job =~ m{/} ? $job : "slices/$job");
+        die "no calibration plate $dir (no calib.json): make it with slice_calibrate first\n" unless -f "$dir/calib.json";
+        die "plate is ok, under, over or adhesion: $plate\n" unless $plate =~ m/\A(?:ok|under|over|adhesion)\z/;
+        my %s = (plate => $plate);
+        for ([cantilever_mm => $cant], [pin_d_mm => $pin], [hole_d_mm => $hole]){
+            my ($k, $v) = @$_;
+            next unless length $v;
+            die "$k is a size from the report (a number) or none: $v\n" unless $v =~ m/\A(?:none|\d+(?:\.\d+)?)\z/;
+            $s{$k} = $v eq 'none' ? 'none' : 0 + $v;
+        }
+        $s{notes} = $notes if length $notes;
+        return _stl2goo_run('calibrate', '--job', $dir, '--survived', $::JSON->encode(\%s));
+    }
+    die "cantilever_mm, pin_d_mm, hole_d_mm and plate go with job (after the photo)\n" if grep {length} $cant, $pin, $hole, $plate;
+    die "the printer must be a profile id such as elegoo-saturn-4: $printer\n" if length $printer and $printer !~ m/\A[a-z0-9._-]{1,64}\z/;
+    die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
+    die "the layer must be from 0.01 to 0.2 mm: $layer\n" if length $layer and ($layer !~ m/\A\d*\.?\d+\z/ or $layer < 0.01 or $layer > 0.2);
+    my $slices = _slice_path("slices");
+    die "slices is not a folder: $slices\n" if -e $slices and !-d $slices;
+    mkdir($slices) or die "cannot make $slices: $!\n" unless -d $slices;
+    return _stl2goo_run('calibrate', '--dir', $slices, (length $printer ? ('--printer', $printer) : ()),
+                        (length $resin ? ('--resin', $resin) : ()), (length $layer ? ('--layer', $layer) : ()));
+}
+
+# slice_export: the .goo of a clean plan
+sub slice_export_e5b1 {
+    my ($t_args) = @_;
+    my ($job, $hash) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
+    my $dir = _slice_job($job);
+    die "the plan_hash is the 16 hex digits slice_plan gave: $hash\n" unless $hash =~ m/\A[0-9a-f]{16}\z/;
+    return _stl2goo_run('export', '--job', $dir, '--plan-hash', $hash);
 }
 
 # devel: what a development language has installed, with versions, for the model

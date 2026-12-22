@@ -1172,6 +1172,19 @@ no limit.
 Largest input of the B<convert> tool, in bytes. Default: 52428800 (50 MB), 0 for
 no limit.
 
+=item B<AI_STL2GOO>
+
+The stl2goo program of the slice tools (B<slice_inspect>, B<slice_plan>,
+B<slice_export>: a resin print from F<.stl> files; B<slice_calibrate> and
+B<slice_profile>: its resins). Default: B<stl2goo> on the
+PATH; without it the tools are not offered.
+
+=item B<AI_STL2GOO_PROFILES>
+
+stl2goo's profile folders (':'-separated; new resin profiles go to the first),
+given to its child as B<STL2GOO_PROFILES>. Default: F<slices/profiles> of the
+workspace; stl2goo's own profiles are always found after them.
+
 =item B<AI_RAW>
 
 Use the raw F</v1/completions> endpoint with a prompt formatted here (for

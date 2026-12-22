@@ -1,0 +1,230 @@
+#!/usr/bin/perl
+# the slice tools (slice_inspect, slice_plan, slice_export): stl2goo in a forked child, as a job. A stand-in program
+# logs its arguments and answers JSON: the arguments, the files offered ([aicli file] lines), a refusal (exit 2, the
+# reason and the options) as the error, and the checks before anything runs. With STL2GOO set to the real program
+# (stl-slicer's bin/stl2goo), a cube goes through all three steps.
+use strict; use warnings;
+
+use Test::More;
+use FindBin;
+use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
+no warnings 'once';
+
+$::DEBUG = 0;
+use ai;
+use TestAI;
+use File::Temp ();
+
+sub exec_tool { return TestAI::finish_job(ai::execute_tool(@_)) }
+sub write_file { my ($p, $b) = @_; open(my $h, '>:raw', $p) or die "$p: $!"; print {$h} $b; close $h; return $p }
+sub slurp { my ($p) = @_; open(my $h, '<:raw', $p) or return ''; local $/; my $c = <$h>; close $h; return $c }
+
+# the stand-in: its arguments to ./stub.log (one per line); a job folder for inspect; a refusal for a name with "refuse"
+my $STUB = <<'SH';
+#!/bin/sh
+printf '%s\n' "$@" > ./stub.log
+env | sed 's/^/ENV /' >> ./stub.log
+case "$*" in *refuse*) printf '{"error":{"reason":"no such orientation c9","options":["c0","c1"]}}\n'; exit 2 ;; esac
+case "$1" in
+inspect) mkdir -p slices/cube/renders; printf x > slices/cube/renders/part0_c0.png; printf '{}' > slices/cube/job.json
+  printf '{\n "files": ["%s/slices/cube/renders/part0_c0.png", "/etc/passwd"],\n "job": "slices/cube", "ok": true\n}\n' "$PWD" ;;
+plan) printf '{"ok":true,"clean":true,"plan_hash":"0123456789abcdef","files":["slices/cube/report.html"]}\n'; printf r > slices/cube/report.html ;;
+export) printf '{"ok":true,"layers":10,"files":["slices/cube/cube.goo"]}\n'; printf g > slices/cube/cube.goo ;;
+profiles) printf '{"ok":true,"resins":["default"]}\n' ;;
+calibrate) printf '{"ok":true,"files":["slices/calib-default-0.03/report.html"]}\n' ;;
+esac
+SH
+
+my ($bin, $ws);
+sub fresh {
+    my (%env) = @_;
+    $bin = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    write_file("$bin/stl2goo", $STUB);
+    chmod 0755, "$bin/stl2goo";
+    TestAI::setup(AI_TOOL_CALLS => 'native', PATH => "$bin:$ENV{PATH}", %env);
+    $ws = File::Temp::tempdir(CLEANUP => 1, TMPDIR => 1);
+    $ai::WORKSPACE = $ws;
+    chdir($ws);
+    write_file("$ws/cube.stl", "solid");
+    write_file("$ws/b.stl", "solid");
+    return $ws;
+}
+sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
+
+# 1. the rows: jobs, with their own limits, offered when stl2goo is there
+{
+    fresh();
+    for my $t (qw(slice_inspect slice_plan slice_export)){
+        ok($tools::TOOLS->{$t}{job}, "$t is a job");
+        ok(tools::available($t), "$t is offered with stl2goo on the PATH");
+    }
+    is(tools::tool_timeout('slice_export'), 3600, "export has an hour");
+    fresh(PATH => '/nonexistent');
+    ok(!tools::available('slice_inspect'), "not offered without stl2goo");
+    fresh(PATH => '/nonexistent', AI_STL2GOO => "$bin/stl2goo");
+    ok(tools::available('slice_plan'), "AI_STL2GOO names the program");
+}
+
+# 2. inspect: the files as absolute paths, the slices folder made, the files offered, one outside left out
+{
+    fresh(AI_STL2GOO_PROFILES => '/some/profiles');
+    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ["cube.stl\nb.stl", '', 'cube', '', '', '0.05']);
+    is($err, undef, "inspect ran") or diag $err;
+    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--stl', "$ws/b.stl", '--dir', "$ws/slices", '--name', 'cube', '--layer', '0.05'],
+        "stl2goo's arguments: absolute paths in the workspace");
+    like(slurp("$ws/stub.log"), qr/^ENV STL2GOO_PROFILES=\/some\/profiles$/m, "the profile folder in the child");
+    unlike(slurp("$ws/stub.log"), qr/^ENV AI_/m, "no AI_ variable in the child");
+    like($res, qr/"job":"slices\/cube"/, "the JSON, compact");
+    unlike($res, qr/"files"/, "without its files list");
+    like($res, qr/^\[aicli file\] \Q$ws\E\/slices\/cube\/renders\/part0_c0\.png$/m, "a file line per file");
+    is_deeply([tools::offered_files('slice_inspect', [], $ws, $res)], ['slices/cube/renders/part0_c0.png'], "the render is offered, /etc/passwd not");
+}
+
+# 3. plan: the fields become the choices JSON; refusals of stl2goo and of the tool
+{
+    my ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', 'c1', '+z, -x', 'none', '', 'flat base <b>', '']);
+    is($err, undef, "plan ran") or diag $err;
+    my $a = args_of();
+    is_deeply([@$a[0 .. 2]], ['plan', '--job', "$ws/slices/cube"], "the job folder");
+    is_deeply($::JSON->decode($a->[4]), {parts => [{orient => 'c1', cosmetic => ['+z', '-x']}], supports => 'none', notes => 'flat base <b>'},
+        "the choices");
+    like($res, qr/"plan_hash":"0123456789abcdef"/, "the hash in the result");
+    is_deeply([tools::offered_files('slice_plan', [], $ws, $res)], ['slices/cube/report.html'], "the report is offered");
+
+    ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', '', '', '', '', 'refuse', '']);
+    like($err // '', qr/stl2goo refused: no such orientation c9; options: c0, c1/, "a refusal: the reason and the options");
+    ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', '', '', '', '', '', '{"parts":[{"orient":"c0"}],"hollow":"no"}']);
+    is_deeply($::JSON->decode(args_of()->[4]), {parts => [{orient => 'c0'}], hollow => 'no'}, "choices as JSON, as given");
+
+    for my $bad (
+        [['nojob'], qr/no job folder/, "a job that is not there"],
+        [['../x'], qr/outside of the workspace|no job folder/, "a job out of the workspace"],
+        [['cube', 'c1;rm'], qr/an orientation is auto or an id/, "a bad orientation"],
+        [['cube', 'c0,c1'], qr/orient names 2 parts, the job has 1/, "more ids than parts"],
+        [['cube', '', 'top'], qr/a cosmetic side is/, "a bad side"],
+        [['cube', '', '', 'all'], qr/supports is auto, none or presupported/, "bad supports"],
+        [['cube', '', '', '', 'maybe'], qr/hollow is auto, yes or no/, "bad hollow"],
+        [['cube', '', '', '', '', '', '[1]'], qr/choices is not a JSON object/, "choices not an object"],
+    ){
+        unlink "$ws/stub.log";
+        my (undef, $e) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', [@{$bad->[0]}, ('') x (7 - @{$bad->[0]})]);
+        like($e // '', $bad->[1], $bad->[2]);
+        ok(!-e "$ws/stub.log", "$bad->[2]: stl2goo did not run");
+    }
+}
+
+# 4. export: the hash checked, the .goo offered
+{
+    my (undef, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['cube', 'xyz']);
+    like($err // '', qr/16 hex digits/, "a bad hash is refused before stl2goo");
+    my $res;
+    ($res, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['slices/cube', '0123456789abcdef']);
+    is($err, undef, "export ran") or diag $err;
+    is_deeply(args_of(), ['export', '--job', "$ws/slices/cube", '--plan-hash', '0123456789abcdef'], "export's arguments");
+    is_deeply([tools::offered_files('slice_export', [], $ws, $res)], ['slices/cube/cube.goo'], "the .goo is offered");
+}
+
+# 5. inspect's own checks
+{
+    for my $bad (
+        [['missing.stl'], qr/not a file/, "a file that is not there"],
+        [['/etc/hostname'], qr/outside of the workspace/, "a file out of the workspace"],
+        [['cube.stl', 'scene.json'], qr/stl or scene, not both/, "both"],
+        [['cube.stl', '', 'a b'], qr/the name must be/, "a bad name"],
+        [['cube.stl', '', '', 'Saturn 4'], qr/the printer must be a profile id/, "a bad printer"],
+        [['cube.stl', '', '', '', '', '1'], qr/the layer must be from 0.01 to 0.2 mm/, "a bad layer"],
+    ){
+        unlink "$ws/stub.log";
+        my (undef, $e) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', [@{$bad->[0]}, ('') x (6 - @{$bad->[0]})]);
+        like($e // '', $bad->[1], $bad->[2]);
+        ok(!-e "$ws/stub.log", "$bad->[2]: stl2goo did not run");
+    }
+}
+
+# 5b. slice_profile: not a job; list, show and new become stl2goo's arguments; the profiles of the workspace
+{
+    fresh();
+    ok(!$tools::TOOLS->{slice_profile}{job}, "slice_profile is not a job");
+    ok(tools::available('slice_profile'), "slice_profile is offered");
+    my ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['', '', '', '', '']);
+    is($err, undef, "list") or diag $err;
+    is_deeply(args_of(), ['profiles'], "list: profiles");
+    like(slurp("$ws/stub.log"), qr/^ENV STL2GOO_PROFILES=\Q$ws\E\/slices\/profiles$/m, "the workspace's profiles by default");
+    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['resin', 'default', '', '', '']);
+    is_deeply(args_of(), ['profiles', '--resin', 'default'], "show a resin");
+    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', 'default', '{"name":"x","density_g_ml":1.1}', 'yes']);
+    is($err, undef, "new") or diag $err;
+    is_deeply(args_of(), ['profiles', '--new', 'my-abs', '--from', 'default', '--data', '{"density_g_ml":1.1,"name":"x"}', '--replace'], "new: the data as JSON");
+    for my $bad (
+        [['drop'], qr/action is list, printer, resin or new/],
+        [['resin', ''], qr/give the id/],
+        [['resin', '../x'], qr/profile id/],
+        [['new', 'a', '', ''], qr/give data/],
+        [['new', 'a', '', '[1]'], qr/not a JSON object/],
+        [['new', 'a', 'B A', '{}'], qr/base is a resin profile id/],
+        [['new', 'a', '', '{}', 'maybe'], qr/replace is yes/],
+    ){
+        unlink "$ws/stub.log";
+        my (undef, $e) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', [@{$bad->[0]}, ('') x (5 - @{$bad->[0]})]);
+        like($e // '', $bad->[1], "refused: @{$bad->[0]}");
+        ok(!-e "$ws/stub.log", "nothing ran for @{$bad->[0]}");
+    }
+}
+
+# 5c. slice_calibrate: make a plate, or give what survived
+{
+    fresh();
+    ok($tools::TOOLS->{slice_calibrate}{job}, "slice_calibrate is a job");
+    my ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 6]);
+    is($err, undef, "make") or diag $err;
+    is_deeply(args_of(), ['calibrate', '--dir', "$ws/slices", '--resin', 'my-abs', '--layer', '0.05'], "make: the arguments");
+    mkdir "$ws/slices/calib-x"; write_file("$ws/slices/calib-x/calib.json", '{}');
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', 'none', 'ok', 'arms to 4 mm']);
+    is($err, undef, "apply") or diag $err;
+    is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"cantilever_mm":4,"hole_d_mm":"none","notes":"arms to 4 mm","pin_d_mm":0.5,"plate":"ok"}'], "apply: survived as JSON");
+    for my $bad (
+        [['', '', '', 'calib-x', '4', '', '', 'fine'], qr/plate is ok, under/],
+        [['', '', '', 'calib-x', 'long', '', '', 'ok'], qr/cantilever_mm is a size/],
+        [['', '', '', 'nope', '', '', '', 'ok'], qr/no calibration plate/],
+        [['x', '', '', 'calib-x', '', '', '', 'ok'], qr/not both/],
+        [['', '', '', '', '4'], qr/go with job/],
+        [['', '', '9'], qr/layer must be/],
+    ){
+        unlink "$ws/stub.log";
+        my (undef, $e) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', [@{$bad->[0]}, ('') x (9 - @{$bad->[0]})]);
+        like($e // '', $bad->[1], "refused: @{$bad->[0]}");
+        ok(!-e "$ws/stub.log", "nothing ran");
+    }
+}
+
+# 6. the real stl2goo: a 10 mm cube through inspect, plan and export
+SKIP: {
+    my $real = $ENV{STL2GOO};
+    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 12 unless $real and -x $real;
+    fresh(PATH => $ENV{PATH}, AI_STL2GOO => $real);
+    my @v = ([0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]);
+    my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
+    write_file("$ws/cube.stl", ("\0" x 80).pack('V', scalar @f).join('', map {pack('f<3', 0, 0, 0).join('', map {pack('f<3', @{$v[$_]})} @$_)."\0\0"} @f));
+    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ['cube.stl', '', '', '', '', '']);
+    is($err, undef, "inspect") or diag $err;
+    ok(scalar(tools::offered_files('slice_inspect', [], $ws, $res)) >= 1, "renders offered");
+    ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', 'auto', '', '', '', 'a cube prints flat', '']);
+    is($err, undef, "plan") or diag $err;
+    my ($hash) = ($res // '') =~ m/"plan_hash":"([0-9a-f]{16})"/;
+    ok($hash, "a clean plan's hash");
+    ($res, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['cube', $hash // '']);
+    is($err, undef, "export") or diag $err;
+    ok(-s "$ws/slices/cube/cube.goo", "the .goo is written");
+    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', '', '{"name":"my abs","families":{"elegoo-saturn-4":{"layers":{"0.05":{"exposure_s":2.4}}}}}', '']);
+    is($err, undef, "a new resin") or diag $err;
+    ok(-f "$ws/slices/profiles/resins/my-abs.json", "kept in the workspace");
+    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', '', '{"name":"again"}', '']);
+    like($err // '', qr/stl2goo refused: .*exists/, "an existing id is refused");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 6]);
+    is($err, undef, "a calibration plate") or diag $err;
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', 'ok', '']);
+    is($err, undef, "what survived") or diag $err;
+    like(slurp("$ws/slices/profiles/resins/my-abs.json"), qr/"cantilever_max_mm" : 5/, "the constants in the workspace's profile");
+}
+
+done_testing();
