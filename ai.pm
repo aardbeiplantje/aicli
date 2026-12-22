@@ -1861,11 +1861,15 @@ sub provider_headers {
 our $FORCE_PICTURES;
 sub wire_message {
     my ($m) = @_;
-    # a translation (the translate tool): TranslateGemma's one item, the text with its language codes
+    # a translation (the translate tool): TranslateGemma's one item, the text (or a picture) with its language codes
     if (ref($m->{translate}) eq 'HASH') {
         my %w = %$m;
         my $l = delete $w{translate};
-        $w{content} = [{type => 'text', source_lang_code => $l->{source}, target_lang_code => $l->{target}, text => $m->{content} // ''}];
+        $w{content} = [$l->{image}
+            ? {type => 'image', source_lang_code => $l->{source}, target_lang_code => $l->{target},
+               url => "data:$l->{image}{mime};base64,$l->{image}{data}"}
+            : {type => 'text', source_lang_code => $l->{source}, target_lang_code => $l->{target}, text => $m->{content} // ''}];
+        delete $w{images};
         return \%w;
     }
     # the pictures of this message were looked at by another model (picture_check): the chat's model gets the text only
@@ -1914,7 +1918,7 @@ sub completion_result {
 # (without the agent tool) and what it is there for
 sub subagent_prompt {
     my $prompt = slurp($PROMPT_FILE // '') // '';
-    $prompt .= prompt::coder::prompt(exclude => ['agent', 'image']) unless native_calls(); # the text syntax, see system_prompt()
+    $prompt .= prompt::coder::prompt(exclude => ['agent', 'image', 'read_document']) unless native_calls(); # the text syntax, see system_prompt()
     $prompt .= "\n\nYou are a sub-agent: another agent gave you the task below, the user is not here and you cannot ask questions. "
               ."Work on it with your tools. Your final answer, the one without a tool call, is all the other agent gets to see: "
               ."report what you found or did, complete but without the detours.\n";
@@ -6656,18 +6660,32 @@ EOb
         available => sub {(!$ai::IN_AGENT and ai::medical_models() and !ai::current_medical()) ? 1 : 0},
     },
     translate => {
-        description => "translate a text with a translation model (one the server lists with the capability translation, such as TranslateGemma) and get the translation only, with no explanation. Use it for translating a text, a message or a document's part into another language. The languages are codes (nl, de, pt-BR, zh-TW) or English names (Dutch, German); the source is empty when it is not known. The text goes alone, with no history. The model is empty for the first translation model listed",
-        syntax => "///TRANSLATE_4e2b+EO_8a1c+EO_d37f+EO_15e9+EO_b6a0\n{{text}}\nEO_8a1c[LENGTH({{text}})]\n{{target}}\nEO_d37f[LENGTH({{target}})]\n{{source}}\nEO_15e9[LENGTH({{source}})]\n{{model}}\nEO_b6a0[LENGTH({{model}})]\nTRANSLATE_4e2b",
+        description => "translate with a translation model (one the server lists with the capability translation, such as TranslateGemma) and get the translation only, with no explanation: a text, a picture's text (image: a PNG or JPEG of the workspace, such as a photo of a sign or a page; the model must see pictures), or a document of the workspace (file: Word .doc or .docx, OpenDocument, PowerPoint .pptx, Excel .xlsx, RTF, PDF or plain text; translated in parts). Give one of text, image or file. The languages are codes (nl, de, pt-BR, zh-TW) or English names (Dutch, German); the source is empty when it is not known. Each part goes alone, with no history. The model is empty for the first translation model listed. Output, when given, is a workspace file the translation is written to (for a long document)",
+        syntax => "///TRANSLATE_4e2b+EO_8a1c+EO_d37f+EO_15e9+EO_b6a0+EO_2c7d+EO_9e41+EO_f3a8\n{{text}}\nEO_8a1c[LENGTH({{text}})]\n{{target}}\nEO_d37f[LENGTH({{target}})]\n{{source}}\nEO_15e9[LENGTH({{source}})]\n{{model}}\nEO_b6a0[LENGTH({{model}})]\n{{image}}\nEO_2c7d[LENGTH({{image}})]\n{{file}}\nEO_9e41[LENGTH({{file}})]\n{{output}}\nEO_f3a8[LENGTH({{output}})]\nTRANSLATE_4e2b",
         properties  => {
-            "text"   => {type => "string", description => "The text to translate"},
+            "text"   => {type => "string", description => "The text to translate; empty when image or file is given"},
             "target" => {type => "string", description => "The language to translate into: a code (nl, de-DE) or an English name (Dutch)"},
             "source" => {type => "string", description => "The text's language, a code or an English name; empty when not known"},
             "model"  => {type => "string", description => "The translation model's id, as models lists it; empty for the first one"},
+            "image"  => {type => "string", description => "A picture of the workspace (PNG or JPEG) whose text to translate; empty for none"},
+            "file"   => {type => "string", description => "A document of the workspace to translate (.doc, .docx, .odt, .pptx, .xlsx, .rtf, .pdf, .txt); empty for none"},
+            "output" => {type => "string", description => "A workspace file to write the translation to; empty to get it as the answer"},
         },
-        required => ["text", "target"],
+        required => ["target"],
         # a sub-agent has no translate (its request would hold the event loop); needs a translation model in the server's list,
         # and a chat model that is not one itself
         available => sub {(!$ai::IN_AGENT and ai::translation_models() and !ai::current_translation()) ? 1 : 0},
+    },
+    read_document => {
+        description => "read the text of a document of the workspace: Word (.doc, .docx), OpenDocument (.odt, .ods, .odp), PowerPoint (.pptx, and .ppt), Excel (.xlsx, and .xls as CSV), RTF or PDF (one with a text layer; a scan needs ocr). Uploaded documents are in uploads/. The text comes back as the answer (a long one cut, with the length said), or is written whole to output, a workspace file (then read it in parts with read or lines)",
+        syntax => "///READ_DOCUMENT_7a3e+EO_6d0b+EO_c418\n{{path}}\nEO_6d0b[LENGTH({{path}})]\n{{output}}\nEO_c418[LENGTH({{output}})]\nREAD_DOCUMENT_7a3e",
+        properties  => {
+            "path"   => {type => "string", description => "The document in the workspace"},
+            "output" => {type => "string", description => "A text file to write the document's whole text to; empty to get the text as the answer"},
+        },
+        required => ["path"],
+        # not to sub-agents: it waits for catdoc or pdftotext in the chat process; their read gives a document's text too
+        available => sub {$ai::IN_AGENT ? 0 : 1},
     },
     convert => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
@@ -8264,7 +8282,17 @@ sub perl_d8d2 {
 
 sub read_c5a3 {
     my ($t_args) = @_;
-    return _slurp(_path($t_args->[0]));
+    my $path = _path($t_args->[0]);
+    # a document (Word, OpenDocument, PowerPoint, Excel, PDF): its text, as read_document gives it, not its bytes. A zip
+    # that is no office document is read as it is
+    if(-f $path and -s _){
+        my $head = _read_bytes($path, 8);
+        if($head eq "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" or substr($head, 0, 5) eq '%PDF-' or substr($head, 0, 5) eq '{\\rtf'
+           or (substr($head, 0, 4) eq "PK\x03\x04" and $path =~ m/\.(?:docx|docm|dotx|odt|ods|odp|pptx|xlsx)\z/i)){
+            return "[the text of the document, as read_document reads it]\n".read_document_7a3e([$t_args->[0]]);
+        }
+    }
+    return _slurp($path);
 }
 
 # the program of a QR tool on the PATH of the chat (zbarimg reads, qrencode writes); undef when it is not there
@@ -8573,11 +8601,11 @@ sub translate_4e2b {
     my ($t_args) = @_;
     die "a sub-agent cannot ask a translation model\n" if $tools::ASYNC;
     my $text   = $t_args->[0] // '';
-    my $target = utils::trim($t_args->[1] // '');
-    my $source = utils::trim($t_args->[2] // '');
-    my $name   = utils::trim($t_args->[3] // '');
-    $_ = '' for grep {m{\A(?:none|null|/|auto|unknown|default)\z}i} $source, $name;
-    die "no text is given\n" unless length utils::trim($text);
+    my ($target, $source, $name, $image, $file, $output) = map {utils::trim($t_args->[$_] // '')} 1 .. 6;
+    $_ = '' for grep {m{\A(?:none|null|/|auto|unknown|default)\z}i} $source, $name, $image, $file, $output;
+    my $given = grep {$_} length(utils::trim($text)) > 0, length($image) > 0, length($file) > 0;
+    die "no text, image or file is given\n" unless $given;
+    die "give one of text, image or file, not more\n" if $given > 1;
     die "no target language is given\n" unless length $target;
     my $tc = lang_code($target, 'the target');
     my $sc = length $source ? lang_code($source, 'the source') : undef;
@@ -8595,22 +8623,261 @@ sub translate_4e2b {
     }
     (my $id = $label) =~ s/\A\Q$prefix\E//;
     my $tname = $LANG_NAME{$tc =~ s/-.*//r} // $tc;
-    my @msgs = defined $sc
-        ? ({role => 'user', content => ai::to_text($text), translate => {source => $sc, target => $tc}})
-        : ({role => 'user', content => ai::to_text("Produce only the $tname ($tc) translation, without any additional explanations or "
-            ."commentary. Please translate the following text into $tname:\n\n\n".utils::trim($text))});
-    my ($resp, $err, $info) = do {
-        local $ai::SESSION_MODEL = $id;
-        local $ai::THINKING_OVERRIDE = 'off';
-        local $ai::PLAIN_ANSWER = 1;   # no tools in this request
-        local $ai::TURN_PICTURES = 0;
-        ai::request_completion(\@msgs, quiet => 1);
+    my $ask = sub {
+        my ($msg, $pictures) = @_;
+        my @msgs = ($msg);
+        my ($resp, $err, $info) = do {
+            local $ai::SESSION_MODEL = $id;
+            local $ai::THINKING_OVERRIDE = 'off';
+            local $ai::PLAIN_ANSWER = 1;   # no tools in this request
+            local $ai::TURN_PICTURES = 0;
+            local $ai::FORCE_PICTURES = $pictures ? 1 : undef;
+            ai::request_completion(\@msgs, quiet => 1);
+        };
+        die "the translation model $label failed: $err\n" if defined $err and !length($resp // '');
+        ai::record_usage(\@msgs, $resp, $info);
+        my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
+        die "the translation model $label gave no answer\n" unless length $answer;
+        return $answer;
     };
-    die "the translation model $label failed: $err\n" if defined $err and !length($resp // '');
-    ai::record_usage(\@msgs, $resp, $info);
-    my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
-    die "the translation model $label gave no answer\n" unless length $answer;
-    return "translation by $label (".($sc // '?')." to $tc):\n$answer";
+    my $plain = sub {"Produce only the $tname ($tc) translation, without any additional explanations or "
+        ."commentary. Please translate the following text into $tname:\n\n\n".utils::trim($_[0])};
+    my $one = sub {
+        my ($t) = @_;
+        return $ask->(defined $sc
+            ? {role => 'user', content => ai::to_text($t), translate => {source => $sc, target => $tc}}
+            : {role => 'user', content => ai::to_text($plain->($t))});
+    };
+    my ($answer, $what);
+    if(length $image){
+        die "$label does not see pictures (the server lists no vision for it)\n"
+            unless grep {$_ eq 'vision'} @{$ai::MODEL_CAPS{$label} // []};
+        my $src = _path($image);
+        die "not a file: $src\n" unless -f $src;
+        die sprintf("%s is %d bytes, more than 50 MB\n", $src, -s $src) if -s $src > 52428800;
+        my $bytes = _read_bytes($src);
+        my $mime = _image_type($bytes) // '';
+        die "the translation model reads PNG and JPEG pictures: convert $image to .png first\n"
+            unless $mime eq 'image/png' or $mime eq 'image/jpeg';
+        my $pic = {path => ai::to_text($image), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')};
+        $answer = $ask->(defined $sc
+            ? {role => 'user', content => '', translate => {source => $sc, target => $tc, image => $pic}}
+            : {role => 'user', images => [$pic], content => ai::to_text("Translate the text in this picture into $tname ($tc). "
+                ."Produce only the $tname translation, without any additional explanations, alternatives or commentary.")}, 1);
+        $what = "the text of $image";
+    } elsif(length $file){
+        my $src = _path($file);
+        my $doc = _document_text($src);
+        die "$file has no text to translate (a scan needs ocr first)\n" unless $doc =~ m/\S/;
+        my @parts = _translation_parts($doc, $::ORIG_ENV{AI_TRANSLATE_PART} // 3000);
+        my @out;
+        for my $i (0 .. $#parts) {
+            log::info(sprintf("TRANSLATE: %s part %d of %d (%d characters)", $file, $i + 1, scalar @parts, length $parts[$i]));
+            push @out, $one->($parts[$i]);
+        }
+        $answer = join "\n\n", @out;
+        $what = sprintf("%s (%d part%s)", $file, scalar @parts, @parts == 1 ? '' : 's');
+    } else {
+        $answer = $one->($text);
+    }
+    my $head = "translation by $label (".($sc // '?')." to $tc)".(defined $what ? " of $what" : '');
+    if(length $output){
+        my $dest = _path($output);
+        die "can not write $dest: it is a link or a directory\n" if -l $dest or -d $dest;
+        my $bytes = ai::to_bytes($answer)."\n";
+        _changing($dest, 'translate', $bytes);
+        open(my $fh, '>:raw', $dest) or die "cannot write $dest: $!\n";
+        print {$fh} $bytes or die "cannot write $dest: $!\n";
+        close($fh) or die "cannot write $dest: $!\n";
+        return sprintf("%s, written to %s (%d characters)\n[aicli file] %s", $head, $output, length($answer), $output);
+    }
+    return "$head:\n$answer";
+}
+
+# A document's text in parts of at most about $max characters for the translation model, cut between paragraphs (a longer
+# paragraph between sentences, a longer sentence where it must): each part a request of its own
+sub _translation_parts {
+    my ($text, $max) = @_;
+    $text = ai::to_text($text);
+    $max = 3000 unless $max and $max >= 200;
+    my (@parts, $cur);
+    $cur = '';
+    my $flush = sub { push @parts, $cur if $cur =~ m/\S/; $cur = '' };
+    for my $para (split m/\n[ \t]*\n+/, $text) {
+        next unless $para =~ m/\S/;
+        my @pieces = length($para) <= $max ? ($para) : split m/(?<=[.!?])\s+/, $para;
+        for my $p (@pieces) {
+            while(length $p > $max){ # a sentence longer than a part: cut it
+                $flush->();
+                push @parts, substr($p, 0, $max, '');
+            }
+            $flush->() if length($cur) and length($cur) + length($p) + 2 > $max;
+            $cur .= (length $cur ? ($p eq $pieces[0] ? "\n\n" : ' ') : '').$p;
+        }
+    }
+    $flush->();
+    return @parts;
+}
+
+# read_document: a document's text, as the answer or into output
+sub read_document_7a3e {
+    my ($t_args) = @_;
+    my ($in, $output) = map {utils::trim($t_args->[$_] // '')} 0 .. 1;
+    $output = '' if $output =~ m{\A(?:none|null|/)\z}i;
+    die "no document is given\n" unless length $in;
+    my $src = _path($in);
+    my $text = _document_text($src);
+    my $chars = length ai::to_text($text);
+    if(length $output){
+        my $dest = _path($output);
+        die "can not write $dest: it is a link or a directory\n" if -l $dest or -d $dest;
+        _changing($dest, 'read_document', $text);
+        open(my $fh, '>:raw', $dest) or die "cannot write $dest: $!\n";
+        print {$fh} $text or die "cannot write $dest: $!\n";
+        close($fh) or die "cannot write $dest: $!\n";
+        return "[OK] the text of $in ($chars characters) written to $output";
+    }
+    die "$in has no text (a scanned PDF or picture needs ocr)\n" unless $text =~ m/\S/;
+    my $max = $::ORIG_ENV{AI_DOCUMENT_MAX} // 60000;
+    if($max and $chars > $max){
+        my $t = ai::to_text($text);
+        return ai::to_bytes(substr($t, 0, $max))
+            ."\n[cut: the document has $chars characters, the first $max are above; read_document with an output file gives all of it]";
+    }
+    return $text;
+}
+
+# The text of a document (UTF-8 bytes), by its first bytes, not its name: a zip (Word .docx, OpenDocument, PowerPoint .pptx,
+# Excel .xlsx) is read here in Perl; an OLE file (.doc, .xls, .ppt) and RTF by catdoc's programs, a PDF by pdftotext (the
+# programs of the chat's PATH, with a time limit); plain text as it is. Dies with what is wrong or missing.
+sub _document_text {
+    my ($src) = @_;
+    die "not a file: $src\n" unless -f $src;
+    my $max = $::ORIG_ENV{AI_DOCUMENT_FILE_MAX} // 52428800; # 50 MB
+    die sprintf("%s is %d bytes, more than AI_DOCUMENT_FILE_MAX (%d)\n", $src, -s $src, $max) if $max and -s $src > $max;
+    my $head = _read_bytes($src, 8);
+    return _zip_document_text($src) if substr($head, 0, 4) eq "PK\x03\x04";
+    my $prog = sub {
+        my ($name, $package, @argv) = @_;
+        my $p = _program($name) or die "$name is not installed (the $package package): it reads this kind of document\n";
+        my ($out, $exit, $sig, $why) = utils::fork_run(sub {
+            open(STDERR, '>', '/dev/null') or die "cannot send the errors of $name to /dev/null: $!\n";
+            exec {$p} $name, @argv or die "cannot exec $name: $!\n";
+        }, timeout => 120);
+        die "$name: $why\n" if $why;
+        die "$name stopped by signal $sig\n" if $sig;
+        die "$name could not read $src (exit $exit)\n" if $exit;
+        return $out // '';
+    };
+    if($head eq "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"){ # OLE: Word 97-2003, or Excel, PowerPoint by the name
+        return $prog->('xls2csv', 'catdoc', '-d', 'utf-8', $src) if $src =~ m/\.xls\z/i;
+        return $prog->('catppt', 'catdoc', '-d', 'utf-8', $src) if $src =~ m/\.pps?t?\z/i;
+        return $prog->('catdoc', 'catdoc', '-d', 'utf-8', '-w', $src);
+    }
+    return $prog->('catdoc', 'catdoc', '-d', 'utf-8', '-w', $src) if substr($head, 0, 5) eq '{\\rtf';
+    return $prog->('pdftotext', 'poppler-utils', '-enc', 'UTF-8', '-layout', $src, '-') if substr($head, 0, 5) eq '%PDF-';
+    my $bytes = _slurp($src);
+    my $copy = $bytes;
+    die "$src is not a document read_document knows (Word, OpenDocument, PowerPoint, Excel, RTF, PDF or text)\n"
+        if $bytes =~ m/\x00/ or ($bytes =~ m/[\x80-\xff]/ and !utf8::decode($copy));
+    return $bytes;
+}
+
+# The text of a zipped office document: the members it keeps its text in, read with IO::Uncompress::Unzip (core Perl), the
+# XML's paragraphs as lines, its tabs and breaks kept, the tags dropped and the entities decoded
+sub _zip_document_text {
+    my ($src) = @_;
+    utils::load_cpan("IO::Uncompress::Unzip");
+    my $u = IO::Uncompress::Unzip->new($src)
+        or die "cannot read $src as a zip: $IO::Uncompress::Unzip::UnzipError\n";
+    my (%m, $total);
+    for(my $status = 1; $status > 0; $status = $u->nextStream){
+        my $name = $u->getHeaderInfo->{Name} // '';
+        my $want = $name =~ m{\A(?:word/document\.xml|content\.xml|ppt/slides/slide\d+\.xml|xl/sharedStrings\.xml|xl/worksheets/sheet\d+\.xml)\z};
+        my $buf = '';
+        while(1){
+            my $n = $u->read(my $chunk, 1 << 20);
+            die "cannot read $name in $src: $IO::Uncompress::Unzip::UnzipError\n" if $n < 0;
+            last if $n == 0;
+            $total += $n;
+            die "$src unpacks to more than 200 MB\n" if $total > 209715200;
+            $buf .= $chunk if $want;
+        }
+        $m{$name} = $buf if $want;
+    }
+    $u->close;
+    my $ent = sub {
+        my ($t) = @_;
+        $t =~ s{&#x([0-9A-Fa-f]+);}{my $c = chr(hex $1); utf8::encode($c); $c}ge;
+        $t =~ s{&#(\d+);}{my $c = chr($1); utf8::encode($c); $c}ge;
+        my %e = (lt => '<', gt => '>', quot => '"', apos => "'", amp => '&');
+        $t =~ s{&(lt|gt|quot|apos|amp);}{$e{$1}}g;
+        return $t;
+    };
+    my $strip = sub {
+        my ($x) = @_;
+        $x =~ s{<[^>]*>}{}g;
+        return $ent->($x);
+    };
+    if(defined $m{'word/document.xml'}){ # Word
+        my $x = $m{'word/document.xml'};
+        $x =~ s{<w:(?:instrText|delText)\b[^>]*>.*?</w:(?:instrText|delText)>}{}gs; # field codes, deleted text
+        $x =~ s{<w:tab/>}{\t}g;
+        $x =~ s{<w:(?:br|cr)\b[^>]*/>}{\n}g;
+        $x =~ s{</w:tc>}{\t}g;
+        $x =~ s{</w:p>}{\n}g;
+        return $strip->($x) =~ s/\t\n/\n/gr;
+    }
+    my @slides = sort {($a =~ /(\d+)/)[0] <=> ($b =~ /(\d+)/)[0]} grep {m{\Appt/slides/}} keys %m;
+    if(@slides){ # PowerPoint: the slides in order, each under its number
+        my @out;
+        for my $i (0 .. $#slides) {
+            my $x = $m{$slides[$i]};
+            $x =~ s{<a:br\b[^>]*/>}{\n}g;
+            $x =~ s{</a:p>}{\n}g;
+            push @out, "--- slide ".($i + 1)." ---\n".$strip->($x);
+        }
+        return join "\n", @out;
+    }
+    my @sheets = sort {($a =~ /(\d+)/)[0] <=> ($b =~ /(\d+)/)[0]} grep {m{\Axl/worksheets/}} keys %m;
+    if(@sheets){ # Excel: each sheet's rows, the cells tab-separated (shared strings resolved)
+        my @shared;
+        while(($m{'xl/sharedStrings.xml'} // '') =~ m{<si>(.*?)</si>}gs){
+            my $si = $1;
+            push @shared, join '', map {$strip->($_)} $si =~ m{<t\b[^>]*>(.*?)</t>}gs;
+        }
+        my @out;
+        for my $i (0 .. $#sheets) {
+            my @rows;
+            while($m{$sheets[$i]} =~ m{<row\b[^>]*>(.*?)</row>}gs){
+                my $row = $1;
+                my @cells;
+                while($row =~ m{<c\b([^>]*?)(?:/>|>(.*?)</c>)}gs){
+                    my ($attr, $body) = ($1, $2 // '');
+                    my ($type) = $attr =~ m{\bt="([^"]*)"};
+                    my ($v) = $body =~ m{<v>(.*?)</v>}s;
+                    push @cells, ($type // '') eq 's' ? ($shared[$v // -1] // '')
+                        : ($type // '') eq 'inlineStr' ? join('', map {$strip->($_)} $body =~ m{<t\b[^>]*>(.*?)</t>}gs)
+                        : $ent->($v // '');
+                }
+                push @rows, join "\t", @cells;
+            }
+            push @out, "--- sheet ".($i + 1)." ---", @rows;
+        }
+        return join("\n", @out)."\n";
+    }
+    if(defined $m{'content.xml'}){ # OpenDocument: text, spreadsheet, presentation
+        my $x = $m{'content.xml'};
+        $x =~ s{<text:s\s+text:c="(\d+)"\s*/>}{' ' x $1}ge;
+        $x =~ s{<text:s\s*/>}{ }g;
+        $x =~ s{<text:tab\s*/>}{\t}g;
+        $x =~ s{<text:line-break\s*/>}{\n}g;
+        $x =~ s{</table:table-cell>}{\t}g;
+        $x =~ s{</table:table-row>}{\n}g;
+        $x =~ s{</text:(?:p|h)>}{\n}g;
+        return $strip->($x) =~ s/\n\t/\t/gr =~ s/\t\n/\n/gr;
+    }
+    die "$src is a zip, but not a Word, OpenDocument, PowerPoint or Excel document\n";
 }
 
 # One question about one picture to a vision model, as a request of its own: no history, no tools. The answer's text (dies when the

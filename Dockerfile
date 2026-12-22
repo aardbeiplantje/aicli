@@ -68,9 +68,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # the perl tool's modules, PDL (arrays, FFT) and Audio::Wav (WAV files), lame (an MP3
 # encoder), the perl docs, the QR codes (qrencode writes them, the qr_encode tool and the web
 # interface's login code; zbarimg, from zbar-tools, reads them, the qr_decode tool), and the pipewire
-# recorder (voice)
+# recorder (voice), and the documents' text (read_document and translate's file): catdoc (Word .doc, RTF, and xls2csv,
+# catppt), poppler-utils (pdftotext)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        imagemagick ffmpeg \
+        imagemagick ffmpeg catdoc poppler-utils \
         pdl libaudio-wav-perl lame perl-doc \
         qrencode zbar-tools pipewire-bin \
         tesseract-ocr tesseract-ocr-eng tesseract-ocr-nld tesseract-ocr-deu tesseract-ocr-fra \
