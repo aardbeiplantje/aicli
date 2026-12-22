@@ -2554,8 +2554,16 @@ sub vision_label {
 
 # the vision models the server lists for the chat's provider, as labels (provider/id), in order
 sub vision_models {
+    models_fresh();
     my $prefix = "$AI_PROVIDER/";
     return grep {index($_, $prefix) == 0 and grep {$_ eq 'vision'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+}
+
+# the medical models the server lists for the chat's provider (the capability medical), as labels (provider/id), in order
+sub medical_models {
+    models_fresh();
+    my $prefix = "$AI_PROVIDER/";
+    return grep {index($_, $prefix) == 0 and grep {$_ eq 'medical'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
 }
 
 # the vision model that is used when none is chosen for a picture: AI_VISION_MODEL when it is listed (a label or an id), else
@@ -3588,6 +3596,7 @@ our $LIST_CONNECT_TIMEOUT = 5;
 # Every page of it: Anthropic pages its list (20 by default, 1000 at most, the
 # last id of a page is the next page's after_id).
 sub fetch_models {
+    my (%o) = @_;
     my @models;
     my $after;
     for my $page (1 .. 50) {
@@ -3620,7 +3629,30 @@ sub fetch_models {
         $MODEL_KIND{"$AI_PROVIDER/$m->{id}"} = $m->{kind} if defined $m->{kind} and !ref $m->{kind} and length $m->{kind};
     }
     my $ids = [grep {defined and length} map {ref($_) eq 'HASH' ? $_->{id} : $_} @models];
-    log::notice("$AI_ENDPOINT_URL has ".scalar(@$ids)." model(s)");
+    log::notice("$AI_ENDPOINT_URL has ".scalar(@$ids)." model(s)") unless $o{quiet};
+    return $ids;
+}
+
+# The model list of the chat's provider, asked again when it is older than AI_MODELS_MAX_AGE seconds (60 by default; 0: every
+# time; off: never, the list of the start stays): a model copied to the server after the start is then in the completion of /model, and the tools that look for a model by
+# its capability (look, ask_medical) see it, with no restart. A failed ask keeps the list it has and waits the same time again.
+our %MODELS_ASKED; # provider => when its list was last asked for
+sub models_fresh {
+    return unless $AI_ENDPOINT_URL;
+    my $provider = $AI_PROVIDER // '';
+    my $max = $::ORIG_ENV{AI_MODELS_MAX_AGE} // 60;
+    return if $max =~ m/\A(?:off|never|no)\z/i; # the list of the start only
+    $max = 60 unless $max =~ m/\A\d+\z/;
+    return if defined $MODELS_ASKED{$provider} and time() - $MODELS_ASKED{$provider} < $max and $max;
+    $MODELS_ASKED{$provider} = time();
+    my $ids = fetch_models(quiet => 1) or return;
+    my $prefix = "$provider/";
+    my %now = map {("$prefix$_" => 1)} @$ids;
+    # a model gone from the list: its capabilities go too (a tool must not offer a model the server no longer has)
+    for my $h (\%MODEL_CAPS, \%MODEL_KIND) {
+        delete $h->{$_} for grep {index($_, $prefix) == 0 and !$now{$_}} keys %$h;
+    }
+    @MODELS = @$ids;
     return $ids;
 }
 
@@ -3662,6 +3694,7 @@ sub chat_model_error {
 # lists none has no model that does.
 sub listed_with {
     my ($capability) = @_;
+    models_fresh();
     my $prefix = "$AI_PROVIDER/";
     for my $key (grep {index($_, $prefix) == 0} keys %MODEL_CAPS) {
         return 1 if grep {$_ eq $capability} @{$MODEL_CAPS{$key}};
@@ -4000,7 +4033,7 @@ our @COMMANDS;
             length($args) ? switch_model($args) : list_models();
             return 0;
         },
-        complete => sub {return +{map {($_, sub {0})} @MODELS}},
+        complete => sub {models_fresh(); return +{map {($_, sub {0})} @MODELS}},
     },
     '/usage' => {
         usage => '/usage [reset]',
@@ -4262,6 +4295,7 @@ sub setup_commands {
     if (!@MODELS and $AI_ENDPOINT_URL) {
         log::notice("asking $AI_ENDPOINT_URL for its models (up to $LIST_TIMEOUT s)");
         my $models = fetch_models();
+        $MODELS_ASKED{$AI_PROVIDER // ''} = time();
         log::notice("no model list from $AI_ENDPOINT_URL: ".($utils::http_error // 'bad answer')) unless defined $models;
         @MODELS = @{$models // []};
         fetch_server_context()
@@ -6567,6 +6601,18 @@ EOb
         # a sub-agent has no look (its request would hold the event loop); needs a vision model in the server's list
         available => sub {(!$ai::IN_AGENT and ai::vision_models()) ? 1 : 0},
     },
+    ask_medical => {
+        description => "ask a medical model (one the server lists with the capability medical, such as MedGemma) a medical question, and get its answer: symptoms, lab values, drugs, conditions, what an X-ray, scan or skin photo shows. Use it for medical questions instead of a web search, and pass its answer on with its caveats; it is not a diagnosis. The question goes alone, with no history: put what it needs to know in it (age, values, units). A picture of the workspace (PNG, JPEG, GIF or WebP) can go with it when the medical model sees pictures. The model is empty for the first medical model listed",
+        syntax => "///ASK_MEDICAL_7c15+EO_3f8a+EO_9d2e+EO_c461\n{{question}}\nEO_3f8a[LENGTH({{question}})]\n{{picture}}\nEO_9d2e[LENGTH({{picture}})]\n{{model}}\nEO_c461[LENGTH({{model}})]\nASK_MEDICAL_7c15",
+        properties  => {
+            "question" => {type => "string", description => "The medical question, with what the model needs to know"},
+            "picture"  => {type => "string", description => "A picture file in the workspace to ask about; empty for none"},
+            "model"    => {type => "string", description => "The medical model's id, as models lists it; empty for the first one"},
+        },
+        required => ["question"],
+        # a sub-agent has no ask_medical (its request would hold the event loop); needs a medical model in the server's list
+        available => sub {(!$ai::IN_AGENT and ai::medical_models()) ? 1 : 0},
+    },
     convert => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
         description => "convert a picture with ImageMagick and write it to the output name: a smaller size (the proportions are kept, a picture is never made bigger), a crop, a turn, another format (by the name: png, jpg, gif, webp, bmp, tif), the quality of jpg and webp, and the colours: gray (black and white) or sepia. The metadata (GPS, camera) is removed and the picture turned upright. Input and output are in the workspace",
@@ -8340,6 +8386,54 @@ sub look_6d2e {
     my ($mime, $bytes) = picture_for_api($path);
     my $answer = ask_vision($label, $mime, $bytes, $question, $path);
     return "answer of $label about $in:\n$answer";
+}
+
+# ask a medical model: the question (and a picture, when one is given and the model sees pictures) goes to a model the server
+# lists with the capability medical, as a request of its own (no history, no tools); its answer comes back as the tool's text
+sub ask_medical_7c15 {
+    my ($t_args) = @_;
+    die "a sub-agent cannot ask a medical model\n" if $tools::ASYNC;
+    my $question = utils::trim($t_args->[0] // '');
+    my $in       = utils::trim($t_args->[1] // '');
+    my $name     = utils::trim($t_args->[2] // '');
+    $in   = '' if $in =~ m{\A(?:none|null|/)\z}i;
+    $name = '' if $name =~ m{\A(?:none|null|/|default)\z}i;
+    die "no question is given\n" unless length $question;
+    my $prefix = "$ai::AI_PROVIDER/";
+    my @medical = ai::medical_models();
+    die "no medical model is listed for $ai::AI_PROVIDER (the server's models list has none with the capability medical)\n"
+        unless @medical;
+    my $label = $medical[0];
+    if(length $name){
+        my ($hit) = grep {$_ eq $name or $_ eq "$prefix$name"} @medical;
+        ($hit) = grep {index(lc($_), lc($name)) >= 0} @medical unless $hit; # a loose name: medgemma
+        die "$name is not a medical model the server lists for $ai::AI_PROVIDER (the medical models: "
+            .join(', ', map {s/\A\Q$prefix\E//r} @medical).")\n" unless $hit;
+        $label = $hit;
+    }
+    my @images;
+    if(length $in){
+        my $path = _path($in);
+        die "not a file: $path\n" unless -f $path;
+        die "the medical model $label does not see pictures: ask without the picture, or look at it with a vision model first\n"
+            unless grep {$_ eq 'vision'} @{$ai::MODEL_CAPS{$label} // []};
+        my ($mime, $bytes) = picture_for_api($path);
+        @images = ({path => ai::to_text($path), mime => $mime, data => MIME::Base64::encode_base64($bytes, '')});
+    }
+    (my $id = $label) =~ s/\A\Q$prefix\E//;
+    my @msgs = ({role => 'user', content => ai::to_text($question), (@images ? (images => \@images) : ())});
+    my ($resp, $err, $info) = do {
+        local $ai::SESSION_MODEL = $id;
+        local $ai::FORCE_PICTURES = @images ? 1 : $ai::FORCE_PICTURES;
+        local $ai::PLAIN_ANSWER = 1;   # no tools in this request: a tool call would come back as no answer
+        local $ai::TURN_PICTURES = 0;
+        ai::request_completion(\@msgs, quiet => 1);
+    };
+    die "the medical model $label failed: $err\n" if defined $err and !length($resp // '');
+    ai::record_usage(\@msgs, $resp, $info);
+    my $answer = ai::strip_thinking($resp // '') =~ s/\A\s+//r =~ s/\s+\z//r;
+    die "the medical model $label gave no answer\n" unless length $answer;
+    return "answer of $label".(length $in ? " (with the picture $in)" : '').":\n$answer";
 }
 
 # One question about one picture to a vision model, as a request of its own: no history, no tools. The answer's text (dies when the
