@@ -347,8 +347,8 @@ The session last used in this directory is continued, as with C<-c>, unless
 C<--new> or C<AI_SESSION> says otherwise. The page shows the conversation of
 the session when it connects and after a switch: what was said, the answers, and
 the tool calls with their results. A file a tool wrote (C<write>, C<convert>,
-C<generate_image>, C<speech>, C<generate_audio>), and a picture or a sound a C<bash> call made or changed, is listed
-under its call: a picture is shown inline,
+C<generate_image>, C<speech>, C<generate_audio>), a picture or a sound a C<bash> call made or changed, and each
+file a tool's result (or a job's) names on a line C<[aicli file] NAME>, is listed under its call (a call can list several): a picture is shown inline,
 a sound plays, a model has a button for its 3D view (the view loads on the click), and each has a download.
 
 Each session has a worker process of its own (the same chat, forked by this

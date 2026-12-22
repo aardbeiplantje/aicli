@@ -542,7 +542,7 @@ sub _history_data {
 # a tool call of the chat as the page shows it: its line (the name and the first line of its
 # arguments, as the live line), and its result (clipped as the live one is), when there is one.
 # A call that wrote a file (not an error) has the file in its `files`, as the live page shows it. A slow tool's call answers its
-# job's id, and the file comes with the job: the call that started the job has the job's file (job_file: id => file, see jobs::files_in).
+# job's id, and the file comes with the job: the call that started the job has the job's file (job_file: id => [files], see jobs::files_in).
 sub _tool_item {
     my ($tc, $result, $root, $job_file, $dir) = @_;
     my $fn = $tc->{function} // {};
@@ -568,12 +568,9 @@ sub _tool_item {
         }
         if (defined $root and $result !~ m/\A\[ERROR\]/) {
             my $k = $c->{k} // '';
-            my @files = ($k eq 'bash') ? tools::result_files($result) : do {
-                my $f = eval { tools::offered_file($k, $c->{args}, $root, $result) };
-                defined $f ? ($f) : ();
-            };
+            my @files = tools::offered_files($k, $c->{args}, $root, $result);
             if (!@files and $result =~ m/\Ajob (J\d+) started \(/ and defined $job_file->{$1}) {
-                @files = ($job_file->{$1}); # the job's file (the job may have ended since: the file is there or it is not)
+                @files = @{$job_file->{$1}}; # the job's files (the job may have ended since: a file is there or it is not)
             }
             my @there = grep {-f "$root/$_"} @files;
             $item->{files} = [map {+{path => $_, v => tools::file_version($root, $_)}} @there] if @there;

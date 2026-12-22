@@ -1354,14 +1354,21 @@
     if (j.ended != null) { addKv(stats, "ended", clockOf(j.ended)); }
     addKv(stats, "seconds", (d && d.seconds != null ? d.seconds : jobSeconds(j)) + " s");
     if (j.progress) { addKv(stats, "progress", j.progress); }
-    if (d && d.file_size != null) { addKv(stats, "file size", d.file_size + " bytes"); }
-    if (d && d.file) {
-      var ft = el("dt"); ft.textContent = "file"; stats.appendChild(ft);
-      var fd = el("dd"), link = el("a");
-      link.textContent = d.file;
-      link.href = "/file?session=" + encodeURIComponent(currentSession || "") + "&path=" + encodeURIComponent(d.file);
-      link.target = "_blank";
-      fd.appendChild(link); stats.appendChild(fd);
+    // the job's files: each a link, with its size (a job may write more than one; an old record has only `file`)
+    var jfiles = (d && d.files && d.files.length) ? d.files
+      : (d && d.file ? [{path: d.file, size: d.file_size}] : []);
+    if (jfiles.length === 1 && jfiles[0].size != null) { addKv(stats, "file size", jfiles[0].size + " bytes"); }
+    if (jfiles.length) {
+      var ft = el("dt"); ft.textContent = jfiles.length > 1 ? "files" : "file"; stats.appendChild(ft);
+      jfiles.forEach(function (f) {
+        var fd = el("dd"), link = el("a");
+        link.textContent = f.path;
+        link.href = "/file?session=" + encodeURIComponent(currentSession || "") + "&path=" + encodeURIComponent(f.path);
+        link.target = "_blank";
+        fd.appendChild(link);
+        if (jfiles.length > 1 && f.size != null) { fd.appendChild(document.createTextNode(" (" + f.size + " bytes)")); }
+        stats.appendChild(fd);
+      });
     }
     box.appendChild(stats);
     if (!d) {

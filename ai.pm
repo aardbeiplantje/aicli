@@ -830,10 +830,7 @@ sub handle_llm_response {
         # a file the tool wrote is offered on the web page, after its result: a download, and a picture
         # or a sound inline
         if($EVENT_SINK and !$had_error){
-            my @files = ($c->{k} eq 'bash') ? tools::result_files($result) : do {
-                my $f = eval {tools::offered_file($c->{k}, $c->{args}, $WORKSPACE, $result)};
-                defined $f ? ($f) : ();
-            };
+            my @files = tools::offered_files($c->{k}, $c->{args}, $WORKSPACE, $result);
             emit(file => {path => $_, v => tools::file_version($WORKSPACE, $_)}) for @files;
         }
     };
@@ -6000,23 +5997,32 @@ sub save {
 }
 
 # the files of the jobs in a session's history, by job id, read from its file (the page's history needs them, and the page's
-# process does not run the jobs): {id => file} for the jobs that wrote one
+# process does not run the jobs): {id => [files]} for the jobs that wrote any
 sub files_in {
     my ($dir) = @_;
     my %file;
     open(my $fh, '<', "$dir/jobs") or return \%file;
     while (defined(my $line = <$fh>)) {
         my $r = eval {$::JSON->decode($line)};
-        $file{$r->{id}} = $r->{file} if ref $r eq 'HASH' and defined $r->{id} and defined $r->{file};
+        next unless ref $r eq 'HASH' and defined $r->{id};
+        my @f = files_of($r);
+        $file{$r->{id}} = \@f if @f;
     }
     close $fh;
     return \%file;
 }
 
+# the files of a job's record: its `files`, else its `file` (a record kept before a job had more than one)
+sub files_of {
+    my ($r) = @_;
+    return grep {defined and length} @{$r->{files}} if ref $r->{files} eq 'ARRAY' and @{$r->{files}};
+    return defined $r->{file} ? ($r->{file}) : ();
+}
+
 # the fields of a record that the history keeps (not the process's: the callbacks, the child, the pid)
 sub _record {
     my ($r) = @_;
-    my %rec = map {($_ => $r->{$_})} grep {defined $r->{$_}} qw(id tool input state started ended text progress file delivered);
+    my %rec = map {($_ => $r->{$_})} grep {defined $r->{$_}} qw(id tool input state started ended text progress file files delivered);
     $rec{text} = ai::to_text(substr($rec{text}, 0, 65536)) if defined $rec{text};
     $rec{progress} = ai::to_text($rec{progress}) if defined $rec{progress};
     return \%rec;
@@ -6061,27 +6067,30 @@ sub _summary {
     my ($id) = @_;
     my $r = $JOB{$id};
     my ($note) = split /\n/, ($r->{text} // ''), 2;
+    my @files = files_of($r);
     return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
         note => substr($note // '', 0, 200),
         ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
         ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
-        (defined $r->{file} ? (file => $r->{file}) : ())};
+        (defined $r->{file} ? (file => $r->{file}) : ()), (@files > 1 ? (files => \@files) : ())};
 }
 
 # a job whole, for the page's detail: its input (the arguments by name), its text (the result, or the failure's reason: 64 KB at
-# most), its times and its seconds, its file and the file's size
+# most), its times and its seconds, its file and the file's size, and all its files with their sizes (`files`)
 sub detail {
     my ($id) = @_;
     my $r = $JOB{$id} or die "no job $id\n";
     my $end = $r->{ended} // Time::HiRes::time();
     my $file = $r->{file};
-    my $size = (defined $file and defined $WORKSPACE and -f "$WORKSPACE/$file") ? -s "$WORKSPACE/$file" : undef;
+    my $size_of = sub { my ($f) = @_; (defined $f and defined $WORKSPACE and -f "$WORKSPACE/$f") ? -s "$WORKSPACE/$f" : undef };
+    my $size = $size_of->($file);
+    my @files = map {my $s = $size_of->($_); +{path => $_, (defined $s ? (size => $s) : ())}} files_of($r);
     return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
         seconds => 0 + sprintf('%.1f', $end - $r->{started}), input => $r->{input} // {},
         text => substr($r->{text} // '', 0, 65536),
         ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
         ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
-        (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ())};
+        (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ()), (@files ? (files => \@files) : ())};
 }
 
 # A job the tool started (its tools::job, see tools::_http and tools::_run): its record, at once
@@ -6131,10 +6140,11 @@ sub _finish {
     delete @$rec{qw(finish cancel child)};
     # a file the job wrote is offered on the page, as a tool's call would offer it
     if ($rec->{state} eq 'done') {
-        my $file = eval {tools::offered_file($rec->{tool}, $rec->{args}, $WORKSPACE, $rec->{text})};
-        if (defined $file) {
-            $rec->{file} = $file;
-            ai::emit(file => {path => $file, v => tools::file_version($WORKSPACE, $file)});
+        my @files = eval {tools::offered_files($rec->{tool}, $rec->{args}, $WORKSPACE, $rec->{text})};
+        if (@files) {
+            $rec->{file}  = $files[0]; # the first, as a record before more files were kept has it
+            $rec->{files} = [@files];
+            ai::emit(file => {path => $_, v => tools::file_version($WORKSPACE, $_)}) for @files;
         }
     }
     push @DELIVER, $id;
@@ -7135,11 +7145,33 @@ sub offered_file {
         @v{@names} = map {utils::trim($_ // '')} @$args;
         $file = $v{$WRITES{$k}};
     }
-    return unless length($file // '');
+    return _offer_rel($base, $file);
+}
+
+# a name offered on the page, relative to the workspace $base: where it really leads (_resolve: `..` and links), undef for
+# none, a name out of the workspace (`..`, an absolute path elsewhere, a link out) or a name that is no file there
+sub _offer_rel {
+    my ($base, $file) = @_;
+    return unless length($base // '') and length($file // '');
     utils::load_cpan("File::Spec");
-    my $rel = File::Spec->abs2rel(File::Spec->rel2abs($file, $base), $base);
-    return if $rel =~ m{\A\.\.(?:/|\z)};
+    my $root = eval {_resolve($base)} // return;
+    my $real = eval {_resolve(File::Spec->rel2abs($file, $base))} // return;
+    my $rel = File::Spec->abs2rel($real, $root);
+    return if $rel =~ m{\A\.\.(?:/|\z)} or $rel eq '.';
     return -f "$base/$rel" ? $rel : undef;
+}
+
+# Every file a call offers on the page, in order and each once: the one of offered_file, then each "[aicli file] NAME"
+# line of its result (any tool may name files so; bash gets them from handle_llm_response), each checked as offered_file's
+# (in the workspace, a file that is there)
+sub offered_files {
+    my ($k, $args, $base, $result) = @_;
+    return () unless length($base // '');
+    my (@files, %seen);
+    for my $f ((eval {offered_file($k, $args, $base, $result)}), map {_offer_rel($base, utils::trim($_))} result_files($result)) {
+        push @files, $f if defined $f and !$seen{$f}++;
+    }
+    return @files;
 }
 
 # The name a generated file is written under: the name asked for when no file of it is there, else the
