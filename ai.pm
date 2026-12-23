@@ -6787,7 +6787,7 @@ EOb
         properties  => {
             "job"      => {type => "string", description => "The job: its name (a folder in slices/) or its folder"},
             "orient"   => {type => "string", description => "The orientation id of each part (c0, c3, ...), comma separated in the order of the parts, or auto; empty for auto"},
-            "cosmetic" => {type => "string", description => "Sides of the part that must stay smooth (no plate contact, no supports): +x -x +y -y +z -z, comma separated, for every part; empty for none"},
+            "cosmetic" => {type => "string", description => "Every side of the part with visible detail (relief, engraving, text) or that must stay smooth: +x -x +y -y +z -z, comma separated, for every part; empty for none. Look at the renders and name every decorated side, not only the top: the plan keeps them off the plate and away from support tips, and ranks orientations by how layer lines fall on them"},
             "supports" => {type => "string", description => "auto, none, or presupported (the file has its own supports); empty for auto"},
             "hollow"   => {type => "string", description => "auto (hollow when it saves at least 10 ml and a quarter of the resin), yes or no; empty for auto. A hollow part gets 2 mm walls and drain holes"},
             "notes"    => {type => "string", description => "Why you chose this, in a few sentences, for the report (shown as your rationale)"},
