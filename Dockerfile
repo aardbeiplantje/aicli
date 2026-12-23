@@ -80,9 +80,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # OpenSCAD (the openscad tool): a snapshot, as Ubuntu's 2021.01 needs an X server for a picture and has not the fast
 # Manifold backend. The AppImage is unpacked (no FUSE), without its python. Mesa draws the pictures on the CPU (llvmpipe):
 # the container has no GPU. The site keeps a snapshot for about a year: when it is gone (404), take a newer one with the
-# sum of its .sha256
+# sum of its .sha256. BOSL2 (BSD-2-Clause): threads, screws, joints, for the models that write the .scad
 ARG OPENSCAD_VERSION=2026.12.22
 ARG OPENSCAD_SHA256=bb3f25afc6238764088971175202b5694b37d97efc2ecbabacb186a673a69679
+ARG BOSL2_VERSION=2.0.794
+ARG BOSL2_SHA256=419d1115f0f2444d3046e44cec139d70870c5380e5e0d36790129c119c6b1550
 RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
         apt-get update; \
         apt-get install -y --no-install-recommends libegl1 libgl1 libglx0 libopengl0 libegl-mesa0 libgl1-mesa-dri; \
@@ -95,12 +97,20 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
         rm openscad.AppImage; \
         mv squashfs-root openscad; \
         rm -rf openscad/usr/bin/openscad-python openscad/usr/bin/python* openscad/usr/bin/pip* openscad/usr/bin/pydoc* openscad/usr/bin/2to3* openscad/usr/lib/python3.10; \
+        curl -fsSL --retry 5 -o bosl2.tgz "https://github.com/BelfrySCAD/BOSL2/archive/refs/tags/v${BOSL2_VERSION}.tar.gz"; \
+        echo "${BOSL2_SHA256}  bosl2.tgz" | sha256sum -c; \
+        mkdir -p openscad/usr/share/openscad/libraries/BOSL2; \
+        tar xzf bosl2.tgz -C openscad/usr/share/openscad/libraries/BOSL2 --strip-components=1 --wildcards '*/*.scad' '*/LICENSE' --exclude='*/tests/*' --exclude='*/examples/*'; \
+        rm bosl2.tgz; \
         chmod -R a+rX openscad; \
         ln -s /opt/openscad/usr/bin/openscad /usr/local/bin/openscad; \
         echo 'cube(1);' > /tmp/t.scad; \
         openscad --render --viewall --autocenter -o /tmp/t.png /tmp/t.scad; \
         test -s /tmp/t.png; \
-        rm /tmp/t.scad /tmp/t.png; \
+        printf 'include <BOSL2/std.scad>\ninclude <BOSL2/threading.scad>\nthreaded_rod(d=10, l=10, pitch=2);\n' > /tmp/t.scad; \
+        openscad --hardwarnings -o /tmp/t.stl /tmp/t.scad; \
+        test -s /tmp/t.stl; \
+        rm /tmp/t.scad /tmp/t.png /tmp/t.stl; \
     fi
 
 COPY ai.pl ai.pm highlight.pm live_speech.pm md.pm remote_agent.pm remote_hub.pm remote_tools.pm tui.pm utils.pm ui.pm worker.pm /

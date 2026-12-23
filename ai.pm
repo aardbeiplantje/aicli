@@ -6752,7 +6752,7 @@ EOb
     },
     openscad => {
         # not a job: a render takes a second or so, and the model needs the errors at once; its child has AI_TOOL_TIMEOUT
-        description => "render an OpenSCAD file (.scad) of the workspace to an STL for a 3D printer, and check it. Write the .scad with the write tool first. The result has OpenSCAD's errors and warnings with their lines (correct the file and call again), the size in mm, the volume, the number of separate bodies (more than expected: parts that float or do not touch), closed cavities, and a picture NAME.png with four views (from above, from behind and below, front, top): look at it before you say the part is right. Millimetres, z up, the flat side on z = 0. Put the dimensions in variables at the top, overlap solids that are joined, let cuts stick out 0.01 mm or more, and leave a gap between parts that fit together (about 0.2 mm). For an object of several parts, choose the part by a variable and render each to its own output with defines. For a computed shape (a maze, a thread, a pattern of many points), write a program that writes the .scad",
+        description => "render an OpenSCAD file (.scad) of the workspace to an STL for a 3D printer, and check it. Write the .scad with the write tool first. The result has OpenSCAD's errors and warnings with their lines (correct the file and call again), the size in mm, the volume, the number of separate bodies (more than expected: parts that float or do not touch), closed cavities, and a picture NAME.png with four views (from above, from behind and below, front, top): look at it before you say the part is right. Millimetres, z up, the flat side on z = 0. Put the dimensions in variables at the top, overlap solids that are joined, let cuts stick out 0.01 mm or more, and leave a gap between parts that fit together (about 0.2 mm). For an object of several parts, choose the part by a variable and render each to its own output with defines. For a computed shape (a maze, a pattern of many points), write a program that writes the .scad. The BOSL2 library is installed: include <BOSL2/std.scad>, then such as include <BOSL2/threading.scad>. Never compute a screw thread yourself: trapezoidal_threaded_rod(d=outside diameter, l=length, pitch=4, thread_depth=1.5, thread_angle=30, blunt_start=false, anchor=BOTTOM) is a solid rod with a thread, d over its crests: the rod itself is the neck of a jar (union it on the body, then bore the jar narrower than d - 2*thread_depth). The cap is a wider cylinder minus the same rod with internal=true and \$slop=half of the clearance, and nothing else: a plain bore as wide as d would cut its thread away. Also screws.scad (screw(\"M4\", length=12), screw_hole, nut), joiners.scad (dovetail, snap_pin, rabbit_clip), hinges.scad, gears.scad, bottlecaps.scad. Parts that go together: check them with openscad_fit",
         syntax => "///OPENSCAD_3e7d+EO_b84c+EO_16fa+EO_d5e9\n{{input}}\nEO_b84c[LENGTH({{input}})]\n{{output}}\nEO_16fa[LENGTH({{output}})]\n{{defines}}\nEO_d5e9[LENGTH({{defines}})]\nOPENSCAD_3e7d",
         properties  => {
             "input"   => {type => "string", description => "The .scad file to render"},
@@ -6761,6 +6761,18 @@ EOb
         },
         required => ["input"],
         # only where the OpenSCAD program is installed
+        available => sub {tools::_openscad() ? 1 : 0},
+    },
+    openscad_fit => {
+        # not a job, as openscad
+        description => "check that two parts that go together fit, from their .stl files (render each with the openscad tool first). Part 1 stays as its file has it; place is where part 2 goes on it when they are put together (the files lie as they are printed, so a lid printed upside down is turned back). The result says whether they overlap (how much and where) or how far part 2 can move each way before they touch, which is the clearance, and whether it is held along z (a screw cap must be, a lid that lifts off must not). A part centred on its own z axis (a screw cap) is tried at every turn about it, so a thread needs no turn worked out. Millimetres, as in the .stl files",
+        syntax => "///OPENSCAD_FIT_5c1e+EO_4a90+EO_e27c+EO_71b3\n{{part1}}\nEO_4a90[LENGTH({{part1}})]\n{{part2}}\nEO_e27c[LENGTH({{part2}})]\n{{place}}\nEO_71b3[LENGTH({{place}})]\nOPENSCAD_FIT_5c1e",
+        properties  => {
+            "part1" => {type => "string", description => "The .stl file of the part that stays, such as box.stl"},
+            "part2" => {type => "string", description => "The .stl file of the part that goes on or in it, such as lid.stl"},
+            "place" => {type => "string", description => "Where part 2 goes: OpenSCAD's translate, rotate and mirror with numbers, the last one applied first, such as translate([0, 50, 32]) rotate([180, 0, 0]); empty when its file has it in place"},
+        },
+        required => ["part1", "part2"],
         available => sub {tools::_openscad() ? 1 : 0},
     },
     slice_inspect => {
@@ -9300,6 +9312,51 @@ sub _child_run {
     return $?;
 }
 
+# the openscad tools' run: a temp folder in $dir, $worker->($tmp) in a forked child, then $publish->($tmp, its output) gives
+# the result (or dies); the folder is removed after it. A tools::job in a sub-agent
+sub _openscad_run {
+    my ($dir, $worker, $publish) = @_;
+    my $tmp;
+    for my $n (1 .. 100){
+        my $try = "$dir/.aicli-openscad-$$-$n";
+        $tmp = $try, last if mkdir($try, 0700);
+        die "cannot make a folder in $dir: $!\n" unless $!{EEXIST};
+    }
+    die "cannot make a temp folder in $dir\n" unless defined $tmp;
+    my $cleanup = sub {
+        opendir(my $dh, $tmp) or return;
+        unlink map {"$tmp/$_"} grep {!m/\A\.\.?\z/} readdir $dh;
+        closedir $dh;
+        rmdir $tmp or log::info("openscad: cannot remove $tmp: $!");
+    };
+    my $done = sub {
+        my ($text) = @_;
+        my $r = eval {$publish->($tmp, $text)};
+        my $err = $@;
+        $cleanup->();
+        die $err unless defined $r;
+        return $r;
+    };
+    my $run = eval {_run(sub {$worker->($tmp)}, exit_ok => [1])};
+    if($@){
+        my $err = $@;
+        $cleanup->();
+        die $err;
+    }
+    return $done->($run) unless ref($run) eq 'tools::job';
+    my $inner = $run->{finish};
+    $run->{finish} = sub {
+        my $text = eval {$inner->(@_)};
+        if($@){
+            my $err = $@;
+            $cleanup->();
+            die $err;
+        }
+        return $done->($text);
+    };
+    return $run;
+}
+
 sub openscad_3e7d {
     my ($t_args) = @_;
     my ($in, $out, $defines) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
@@ -9321,21 +9378,9 @@ sub openscad_3e7d {
     }
     (my $dir = $dest) =~ s{/[^/]*\z}{};
     die "no such folder: $dir\n" unless -d $dir;
-    my $tmp;
-    for my $n (1 .. 100){
-        my $try = "$dir/.aicli-openscad-$$-$n";
-        $tmp = $try, last if mkdir($try, 0700);
-        die "cannot make a folder in $dir: $!\n" unless $!{EEXIST};
-    }
-    die "cannot make a temp folder in $dir\n" unless defined $tmp;
-    my $cleanup = sub {
-        opendir(my $dh, $tmp) or return;
-        unlink map {"$tmp/$_"} grep {!m/\A\.\.?\z/} readdir $dh;
-        closedir $dh;
-        rmdir $tmp or log::info("openscad: cannot remove $tmp: $!");
-    };
     my $magick = _magick();
     my $worker = sub {
+        my ($tmp) = @_;
         my $rc = _child_run(undef, $program, '--export-format', 'binstl', '--summary', 'all', '--summary-file', "$tmp/summary.json",
             @define, '-o', "$tmp/part.stl", $src);
         POSIX::_exit(1) if $rc or !-s "$tmp/part.stl";
@@ -9361,7 +9406,7 @@ sub openscad_3e7d {
         POSIX::_exit(0);
     };
     my $publish = sub {
-        my ($text) = @_;
+        my ($tmp, $text) = @_;
         # what the author of the .scad needs: errors, warnings and echo, not the statistics
         my @say = grep {m/\A(?:ERROR|WARNING|DEPRECATED|ECHO|TRACE|cannot )/} split m/\n/, $text // '';
         s/\Q$dir\E\/// for @say;
@@ -9389,32 +9434,180 @@ sub openscad_3e7d {
         push @r, $say if length $say;
         return join("\n", @r, "[aicli file] $out", $pic ? "[aicli file] $png" : ());
     };
-    my $done = sub {
-        my ($text) = @_;
-        my $r = eval {$publish->($text)};
-        my $err = $@;
-        $cleanup->();
-        die $err unless defined $r;
-        return $r;
-    };
-    my $run = eval {_run($worker, exit_ok => [1])};
-    if($@){
-        my $err = $@;
-        $cleanup->();
-        die $err;
-    }
-    return $done->($run) unless ref($run) eq 'tools::job';
-    my $inner = $run->{finish};
-    $run->{finish} = sub {
-        my $text = eval {$inner->(@_)};
-        if($@){
-            my $err = $@;
-            $cleanup->();
-            die $err;
+    return _openscad_run($dir, $worker, $publish);
+}
+
+# openscad_fit: do two parts (binary STLs) fit where they go together? OpenSCAD cuts part 1 with part 2 at its place, and again
+# with part 2 moved a little each way: what they share is their overlap, and the first move that overlaps is the play on that
+# side. All the cuts of a pass are made in one run, each in a slot of its own next to the others, read back by its place.
+# A part 2 that overlaps is tried turned about its own z axis too (a thread is right at one turn only), when its file has it
+# centred on that axis: the turn would swing another one away from part 1, which is no fit.
+our $FIT_MAX  = 200_000; # triangles of the two parts together
+our $FIT_NONE = 0.1;     # mm3: an overlap below it is two faces that touch
+our @FIT_STEPS = (0.05, 0.1, 0.2, 0.3, 0.5, 1, 2);
+
+# a binary STL's triangles and corners: {facets, min, max}
+sub _stl_box {
+    my ($file) = @_;
+    open(my $fh, '<:raw', $file) or die "cannot read $file: $!\n";
+    (read($fh, my $head, 84) // 0) == 84 or die "not a binary STL: $file\n";
+    my $n = unpack('V', substr($head, 80));
+    die "not a binary STL: $file (render it with the openscad tool)\n" unless $n and -s $file == 84 + 50 * $n;
+    die "more than $FIT_MAX triangles: $file\n" if $n > $FIT_MAX;
+    my (@min, @max);
+    for (1 .. $n){
+        (read($fh, my $t, 50) // 0) == 50 or die "the STL ends early: $file\n";
+        my @v = unpack('x12f<9', $t);
+        for my $i (0 .. 8){
+            my $k = $i % 3;
+            $min[$k] = $v[$i] if !defined $min[$k] or $v[$i] < $min[$k];
+            $max[$k] = $v[$i] if !defined $max[$k] or $v[$i] > $max[$k];
         }
-        return $done->($text);
+    }
+    close($fh);
+    return {facets => $n, min => \@min, max => \@max};
+}
+
+# in the child: the overlap of part 1 with part 2 for each of @$at ([dx, dy, dz, turn]): [{volume, min, max}, ...]
+sub _fit_pass {
+    my ($program, $tmp, $box, $place, $at) = @_;
+    my @slot = map {$box->{max}[$_] - $box->{min}[$_] + 5} 0, 1;
+    my $cols = int(sqrt(@$at)) + 1;
+    open(my $o, '>', "$tmp/fit.scad") or die "cannot write $tmp/fit.scad: $!\n";
+    # (the small cube: a result with no overlap at all would be an error)
+    print {$o} "at = [".join(',', map {'['.join(',', @$_).']'} @$at)."];\n",
+        "translate([-10, -10, 0]) cube(1);\n",
+        "for(k = [0 : len(at) - 1]) translate([(k % $cols) * $slot[0], floor(k / $cols) * $slot[1], 0] - [".join(',', @{$box->{min}})."])\n",
+        "    intersection(){ import(\"a.stl\"); translate([at[k][0], at[k][1], at[k][2]]) $place rotate([0, 0, at[k][3]]) import(\"b.stl\"); }\n";
+    close($o) or die "cannot write $tmp/fit.scad: $!\n";
+    unlink "$tmp/fit.stl";
+    my $rc = _child_run(undef, $program, '--export-format', 'binstl', '-o', "$tmp/fit.stl", "$tmp/fit.scad");
+    POSIX::_exit(1) if $rc or !-s "$tmp/fit.stl";
+    open(my $fh, '<:raw', "$tmp/fit.stl") or die "cannot read $tmp/fit.stl: $!\n";
+    (read($fh, my $head, 84) // 0) == 84 or die "OpenSCAD wrote no binary STL\n";
+    my @r = map {{volume => 0}} @$at;
+    for (1 .. unpack('V', substr($head, 80))){
+        (read($fh, my $t, 50) // 0) == 50 or die "the STL of the overlaps ends early\n";
+        my @v = unpack('x12f<9', $t);
+        next if $v[0] < -5; # the small cube
+        my ($c, $l) = map {POSIX::floor((($v[$_] + $v[$_ + 3] + $v[$_ + 6]) / 3 + 1) / $slot[$_])} 0, 1;
+        my $r = $r[$l * $cols + $c] or die "an overlap out of its place\n";
+        for my $i (0 .. 2){
+            $v[3 * $i] -= $c * $slot[0];
+            $v[3 * $i + 1] -= $l * $slot[1];
+            for my $k (0 .. 2){
+                my $x = $v[3 * $i + $k] + $box->{min}[$k];
+                $r->{min}[$k] = $x if !defined $r->{min}[$k] or $x < $r->{min}[$k];
+                $r->{max}[$k] = $x if !defined $r->{max}[$k] or $x > $r->{max}[$k];
+            }
+        }
+        my ($ax, $ay, $az, $bx, $by, $bz, $cx, $cy, $cz) = @v;
+        $r->{volume} += ($ax * ($by * $cz - $bz * $cy) - $ay * ($bx * $cz - $bz * $cx) + $az * ($bx * $cy - $by * $cx)) / 6;
+    }
+    close($fh);
+    return \@r;
+}
+
+sub openscad_fit_5c1e {
+    my ($t_args) = @_;
+    my ($part1, $part2, $place) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
+    my $program = _openscad() or die "OpenSCAD is not installed (AI_OPENSCAD or openscad on the PATH)\n";
+    my @src;
+    for my $p ($part1, $part2){
+        die "two .stl files are needed: part1 and part2\n" unless length $p;
+        die "not an .stl file: $p (render it with the openscad tool first)\n" unless $p =~ m/\.stl\z/i;
+        push @src, _slice_path($p);
+        die "not a file: $p (render it with the openscad tool first)\n" unless -f $src[-1];
+    }
+    $place =~ s/\s*;\z//;
+    my $num = qr/[-+*\/.\d\s]+/;
+    die "place is where part 2 goes, as OpenSCAD moves with numbers, such as translate([0, 0, 30]) rotate([180, 0, 0]): $place\n"
+        unless $place =~ m/\A(?:(?:translate|rotate|mirror)\s*\(\s*\[$num,$num,$num\]\s*\)\s*)*\z/;
+    my @box = map {_stl_box($_)} @src;
+    die "the two parts have more than $FIT_MAX triangles together: render them with a smaller \$fn for this check\n"
+        if $box[0]{facets} + $box[1]{facets} > $FIT_MAX;
+    my $centred = !grep {abs($box[1]{min}[$_] + $box[1]{max}[$_]) > 0.02 * ($box[1]{max}[$_] - $box[1]{min}[$_])} 0, 1;
+    (my $dir = $src[0]) =~ s{/[^/]*\z}{};
+    my @side = (['+x', 1, 0, 0], ['-x', -1, 0, 0], ['+y', 0, 1, 0], ['-y', 0, -1, 0], ['+z', 0, 0, 1], ['-z', 0, 0, -1]);
+    my $worker = sub {
+        my ($tmp) = @_;
+        for my $w ([$src[0], "$tmp/a.stl"], [$src[1], "$tmp/b.stl"]){
+            symlink($w->[0], $w->[1]) or die "cannot link $w->[1]: $!\n";
+        }
+        my $pass = sub {return _fit_pass($program, $tmp, $box[0], $place, [@_])};
+        my %r = (turn => 0, rest => $pass->([0, 0, 0, 0])->[0]);
+        # where part 2 is, as placed: a wrong place is the first thing to look for
+        open(my $o, '>', "$tmp/place.scad") or die "cannot write $tmp/place.scad: $!\n";
+        print {$o} "$place import(\"b.stl\");\n";
+        close($o) or die "cannot write $tmp/place.scad: $!\n";
+        _child_run("$tmp/place.log", $program, '--export-format', 'binstl', '-o', "$tmp/place.stl", "$tmp/place.scad");
+        $r{at} = eval {_stl_box("$tmp/place.stl")};
+        if($r{rest}{volume} > $FIT_NONE){
+            my @z = map {($_ / 2, -$_ / 2)} 1 .. 30;
+            my $v = $pass->(map {[0, 0, $_, 0]} @z);
+            ($r{shift}) = map {$z[$_]} grep {$v->[$_]{volume} <= $FIT_NONE} 0 .. $#z;
+        }
+        if($centred and $r{rest}{volume} > $FIT_NONE){
+            my @turn = map {5 * $_} 1 .. 71;
+            my $t = $pass->(map {[0, 0, 0, $_]} @turn);
+            my ($best) = sort {$t->[$a]{volume} <=> $t->[$b]{volume} || $a <=> $b} 0 .. $#turn;
+            # the middle of the turns that fit, from the first one on: not the turn where they just touch
+            if($t->[$best]{volume} <= $FIT_NONE){
+                my $end = $best;
+                $end++ while $end < $#turn and $t->[$end + 1]{volume} <= $FIT_NONE;
+                $best = int(($best + $end) / 2);
+            }
+            @r{qw(best least)} = ($turn[$best], $t->[$best]{volume});
+            $r{turn} = $r{best} if $r{least} <= $FIT_NONE;
+        }
+        if($r{rest}{volume} <= $FIT_NONE or $r{turn}){
+            my @at = map {my $d = $_; map {my $s = $_; [(map {$s * $_} @$d[1 .. 3]), $r{turn}]} @FIT_STEPS} @side;
+            my $v = $pass->(@at);
+            for my $i (0 .. $#side){
+                my ($free, $stop) = (0, undef);
+                for my $k (0 .. $#FIT_STEPS){
+                    $stop = $FIT_STEPS[$k], last if $v->[$i * @FIT_STEPS + $k]{volume} > $FIT_NONE;
+                    $free = $FIT_STEPS[$k];
+                }
+                push @{$r{play}}, [$side[$i][0], $free, $stop];
+            }
+        }
+        open(my $m, '>', "$tmp/fit.json") or die "cannot write $tmp/fit.json: $!\n";
+        print {$m} $::JSON->encode(\%r);
+        close($m) or die "cannot write $tmp/fit.json: $!\n";
+        POSIX::_exit(0);
     };
-    return $run;
+    my $publish = sub {
+        my ($tmp, $text) = @_;
+        my $r = -s "$tmp/fit.json" ? eval {$::JSON->decode(_read_bytes("$tmp/fit.json"))} : undef;
+        die "OpenSCAD could not compare the parts:\n".utils::trim($text // '')."\n" unless $r;
+        my $n = sub {sprintf('%.2f', $_[0]) =~ s/\.?0+\z//r};
+        my $span = sub {my ($min, $max) = @_; join(', ', map {(qw(x y z))[$_].' '.$n->($min->[$_]).' to '.$n->($max->[$_])} 0 .. 2)};
+        my @r;
+        if($r->{play}){
+            push @r, "no overlap: $part2 fits $part1 at its place".($r->{turn} ? ", turned $r->{turn} degrees about its own z axis (place ends in rotate([0, 0, $r->{turn}])); not turned, they overlap by ".$n->($r->{rest}{volume})." mm3" : '');
+            push @r, "how far $part2 can move before they touch, in mm: ".join(', ', map {
+                my ($side, $free, $stop) = @$_;
+                "$side ".(!defined $stop ? "$free or more" : $free ? "$free to $stop" : "0 (touches at once)")} @{$r->{play}});
+            my %stop = map {$_->[0] => defined $_->[2]} @{$r->{play}};
+            push @r, !(grep {$_} values %stop) ? "they are nowhere near each other: is the place right?"
+                : "along z part 2 is ".($stop{'+z'} && $stop{'-z'} ? "held both ways (a thread or a catch holds)" : $stop{'+z'} ? "free to come off downwards" : $stop{'-z'} ? "free to come off upwards" : "free both ways");
+        } else {
+            my $o = $r->{rest};
+            push @r, "THEY OVERLAP by ".$n->($o->{volume})." mm3: $part2 does not fit $part1 at this place. The overlap lies within "
+                .join(', ', map {(qw(x y z))[$_].' '.$n->($o->{min}[$_]).' and '.$n->($o->{max}[$_])} 0 .. 2)." (as part 1 lies)";
+            push @r, !defined $r->{least} ? "other turns were not tried: $part2 is not centred on its z axis (a round or threaded part must be)"
+                : $r->{least} >= 0.9 * $o->{volume} ? "turned about its own z axis it is no better"
+                : "turned $r->{best} degrees about its own z axis they still overlap by ".$n->($r->{least})." mm3";
+            push @r, defined $r->{shift} ? sprintf("moved %s mm in z they do not overlap (translate([0, 0, %s]) before the place): if the place was wrong by that, check again with it", map {$n->($_)} ($r->{shift}) x 2)
+                : "no move of up to 15 mm in z ends the overlap";
+            push @r, "correct the place, or the parts, and check again";
+        }
+        push @r, "$part1 takes up ".$span->(@{$box[0]}{qw(min max)});
+        push @r, "$part2 as placed takes up ".$span->(@{$r->{at}}{qw(min max)}) if $r->{at};
+        return join("\n", @r);
+    };
+    return _openscad_run($dir, $worker, $publish);
 }
 
 # The slice tools: stl2goo (github.com/aardbeiplantje/stl-slicer) makes a resin print from .stl files in three steps,
