@@ -54,6 +54,20 @@ my $call = sub { my @a = @_; my $r = eval { tools::translate_4e2b(\@a) }; return
     ok(!tools::available('translate'), 'not offered without one');
 }
 
+# 1b. the smallest translation model first (the default); a bigger one by a loose name
+{
+    fresh();
+    $ai::MODEL_CAPS{'openai/translategemma-4b-it-Q4_0_ROCMFP4'} = [qw(completion vision translation)];
+    is_deeply([ai::translation_models()], ['openai/translategemma-4b-it-Q4_0_ROCMFP4', 'openai/translategemma-27b-it-Q4_0_ROCMFP4'],
+              'the smallest first');
+    @ASKED = ();
+    $call->('Hello', 'nl', 'en', '');
+    is($ASKED[0]{model}, 'translategemma-4b-it-Q4_0_ROCMFP4', 'the default: the smallest');
+    @ASKED = ();
+    $call->('Hello', 'nl', 'en', '27b');
+    is($ASKED[0]{model}, 'translategemma-27b-it-Q4_0_ROCMFP4', 'a bigger one by a loose name');
+}
+
 # 2. a translation with both languages: TranslateGemma's item, alone, no tools, thinking off
 {
     fresh();

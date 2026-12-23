@@ -2583,7 +2583,11 @@ sub medical_models {
 sub translation_models {
     models_fresh();
     my $prefix = "$AI_PROVIDER/";
-    return grep {index($_, $prefix) == 0 and grep {$_ eq 'translation'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
+    # the smallest first (by the size in the id, such as 4b, 27b: the fastest is the default; a bigger one is named)
+    my $size = sub { my ($n) = $_[0] =~ m/(?:\A|[^0-9.])(\d+(?:\.\d+)?)[bB](?![a-zA-Z])/; $n // 1e9 };
+    my @models = sort {$size->($a) <=> $size->($b) or $a cmp $b}
+        grep {index($_, $prefix) == 0 and grep {$_ eq 'translation'} @{$MODEL_CAPS{$_} // []}} keys %MODEL_CAPS;
+    return @models; # (in scalar context: how many)
 }
 
 # whether the chat's model is itself a translation model (then translate is not offered: it would ask itself)
@@ -6700,13 +6704,13 @@ EOb
         available => sub {(!$ai::IN_AGENT and ai::medical_models() and !ai::current_medical()) ? 1 : 0},
     },
     translate => {
-        description => "translate with a translation model (one the server lists with the capability translation, such as TranslateGemma) and get the translation only, with no explanation: a text, a picture's text (image: a PNG or JPEG of the workspace, such as a photo of a sign or a page; the model must see pictures), or a document of the workspace (file: Word .doc or .docx, OpenDocument, PowerPoint .pptx, Excel .xlsx, RTF, PDF or plain text; translated in parts). Give one of text, image or file. The languages are codes (nl, de, pt-BR, zh-TW) or English names (Dutch, German); the source is empty when it is not known. Each part goes alone, with no history. The model is empty for the first translation model listed. Output, when given, is a workspace file the translation is written to (for a long document)",
+        description => "translate with a translation model (one the server lists with the capability translation, such as TranslateGemma) and get the translation only, with no explanation: a text, a picture's text (image: a PNG or JPEG of the workspace, such as a photo of a sign or a page; the model must see pictures), or a document of the workspace (file: Word .doc or .docx, OpenDocument, PowerPoint .pptx, Excel .xlsx, RTF, PDF or plain text; translated in parts). Give one of text, image or file. The languages are codes (nl, de, pt-BR, zh-TW) or English names (Dutch, German); the source is empty when it is not known. Each part goes alone, with no history. The model is empty for the smallest translation model listed (the fastest). Output, when given, is a workspace file the translation is written to (for a long document)",
         syntax => "///TRANSLATE_4e2b+EO_8a1c+EO_d37f+EO_15e9+EO_b6a0+EO_2c7d+EO_9e41+EO_f3a8\n{{text}}\nEO_8a1c[LENGTH({{text}})]\n{{target}}\nEO_d37f[LENGTH({{target}})]\n{{source}}\nEO_15e9[LENGTH({{source}})]\n{{model}}\nEO_b6a0[LENGTH({{model}})]\n{{image}}\nEO_2c7d[LENGTH({{image}})]\n{{file}}\nEO_9e41[LENGTH({{file}})]\n{{output}}\nEO_f3a8[LENGTH({{output}})]\nTRANSLATE_4e2b",
         properties  => {
             "text"   => {type => "string", description => "The text to translate; empty when image or file is given"},
             "target" => {type => "string", description => "The language to translate into: a code (nl, de-DE) or an English name (Dutch)"},
             "source" => {type => "string", description => "The text's language, a code or an English name; empty when not known"},
-            "model"  => {type => "string", description => "The translation model's id, as models lists it; empty for the first one"},
+            "model"  => {type => "string", description => "The translation model's id, as models lists it, or a loose part of it (27b); empty for the smallest, the fastest. A bigger one for a hard or long text when asked"},
             "image"  => {type => "string", description => "A picture of the workspace (PNG or JPEG) whose text to translate; empty for none"},
             "file"   => {type => "string", description => "A document of the workspace to translate (.doc, .docx, .odt, .pptx, .xlsx, .rtf, .pdf, .txt); empty for none"},
             "output" => {type => "string", description => "A workspace file to write the translation to; empty to get it as the answer"},
