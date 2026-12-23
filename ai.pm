@@ -6815,7 +6815,7 @@ EOb
         available => sub {tools::_stl2goo() ? 1 : 0},
     },
     slice_profile => {
-        timeout => 60, # AI_SLICE_PROFILE_TIMEOUT
+        # not a job: its child has AI_TOOL_TIMEOUT, as bash has
         description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect",
         syntax => "///SLICE_PROFILE_4d9a+EO_b13c+EO_7e52+EO_c08f+EO_2f6d+EO_91a4\n{{action}}\nEO_b13c[LENGTH({{action}})]\n{{id}}\nEO_7e52[LENGTH({{id}})]\n{{from}}\nEO_c08f[LENGTH({{from}})]\n{{data}}\nEO_2f6d[LENGTH({{data}})]\n{{replace}}\nEO_91a4[LENGTH({{replace}})]\nSLICE_PROFILE_4d9a",
         properties  => {
