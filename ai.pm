@@ -6791,7 +6791,7 @@ EOb
             "supports" => {type => "string", description => "auto, none, or presupported (the file has its own supports); empty for auto"},
             "hollow"   => {type => "string", description => "auto (hollow when it saves at least 10 ml and a quarter of the resin), yes or no; empty for auto. A hollow part gets 2 mm walls and drain holes"},
             "notes"    => {type => "string", description => "Why you chose this, in a few sentences, for the report (shown as your rationale)"},
-            "choices"  => {type => "string", description => "Instead of the fields above, all choices as a JSON object: {\"parts\":[{\"orient\":\"c1\",\"cosmetic\":[\"+z\"]}],\"supports\":\"auto\",\"hollow\":\"auto\",\"notes\":\"...\"}; empty for none"},
+            "choices"  => {type => "string", description => "Instead of the fields above, all choices as a JSON object: {\"parts\":[{\"orient\":\"c1\",\"cosmetic\":[\"+z\"]}],\"supports\":\"auto\",\"hollow\":\"auto\",\"notes\":\"...\"}; empty for none. Per part, \"design\":\"own\" marks the user's own design (default \"downloaded\", never changed); the plan then lists proposals (id, why, numbers) and applies one only when it is planned again with \"accept\":[\"<id>\"]. Set design own only when the user says they designed the part, and accept a proposal only after the user agrees"},
         },
         required => ["job"],
         available => sub {tools::_stl2goo() ? 1 : 0},
