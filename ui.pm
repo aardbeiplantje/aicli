@@ -451,8 +451,8 @@ sub _sessions_data {
     };
 }
 
-# the conversation of a session as the page shows it: what the user typed and what
-# the model answered (not tool calls, results or summaries), the last $HISTORY_MAX
+# the conversation of a session as the page shows it: what the user typed, what the model
+# answered, and its tool calls with their results (not summaries), the last $HISTORY_MAX items
 our $HISTORY_MAX = 200;
 our $HISTORY_BYTES = 400 * 1024; # what the history may take in the page's stream
 our $ITEM_TEXT_MAX = 65536;      # characters of one text of the history (the chat keeps the rest)

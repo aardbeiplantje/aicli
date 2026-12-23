@@ -92,6 +92,26 @@ return at once; the worker answers in events. Tool output over `AI_TOOL_INLINE` 
 `outputs/` folder and fetched by `GET /output`; a file the session holds is fetched by `GET /file`, both with an owner
 check. The page itself is `ai/ui/index.html` (one file, plain JavaScript, no framework).
 
+The account's data in a worker: a worker reads its account's settings and the device's position once, before its
+sandbox closes (`worker::read_account`, `$ai::ACCOUNT`), and the master sends it the new data when a page saves them
+(`ui::_send_account`). With `AI_SANDBOX_READ` a worker cannot read the state directory, and a read at each use gave the
+defaults with no error. The master reads the files itself.
+
+The settings of the menu are saved one field at a time, as it changes (`POST /settings` takes any of them and keeps
+the rest). They are kept per account under `$AI_DIR/locale/`, and a new session's prompt carries them in one line; a
+session keeps the prompt it was made with.
+
+The mic: the page is on when one recognizer answers (`ui::check_voice` asks `AI_ASR_URL` and the whole-recording route,
+`ai::asr_file_url()`, each once). With live streams, each utterance is a WebSocket, `GET /voice/live` (RFC 6455, `_ws_*`
+in `ui.pm`; the token and the page's own origin needed): the page sends 16 kHz 16-bit mono PCM as binary messages and
+`{"type":"end"}` at its end; the master opens a stream on the speech server (`live_speech.pm`: `POST /v1/audio/streams`,
+the audio pushed one request at a time, each with the whole 80 ms pieces that came meanwhile, the words read from its
+server-sent events) and sends back `open`, `words`, `lag` (the seconds of audio the server has not answered) and
+`done`. The page ends an utterance at a pause (a level and a length of quiet, in the page) and opens the next socket. A
+socket that closes cancels its stream, so the speech server drops the audio it has not taken. Without live streams (501)
+or a live server (503) the page sends the whole recording to `POST /voice` when the mic stops. A push per piece fell
+behind the mic, and so did a long revise window: the server falls behind while the GPU runs a chat's prefill.
+
 ## 6. Tools and providers
 
 Tools are one table (`tools`): a name, its arguments, a sentinel tag for the parser, and an implementation. Two kinds:
@@ -148,6 +168,19 @@ inside the project.
 - **flm**: FastFlowLM, the speech recognizer on the NPU (port 52625; `AI_ASR_URL`, `AI_ASR_FILE_URL`).
 - **searxng**: the search engine for the `search` tool.
 - **proxy**: squid, the agent's way to the web (`fetch`, `search`).
+
+The logins (`auth.pl`): PAM checks the password, and everything around it is Perl in `auth.pl`, with its state in the
+volume `aicli-auth`: the JWT key, the revoked sessions, the throttle, the two-step secrets (encrypted, AES-256 in CTR
+mode with an HMAC), the sign-in addresses. The throttle counts per account and per source address and keeps its waits
+over a restart; `pam_faillock` counts only the account, in `/run`, and cannot see the source. The TOTP is in `auth.pl`
+for the same reason: its failures count in the same throttle (`pam_google_authenticator` would keep its own, and needs a
+home directory the accounts do not have). A state file that is there and cannot be read is an error, never an empty
+state: that would drop the waits or the second step. The QR login of another device needs the account's two-step code;
+the sign-in with Google or GitHub takes the provider's verified address against the account's stored one, and the
+provider's two-step is its second step.
+
+Redeploy: on the host a `watch-file.sh` loop runs the compose command each time `.setup-trigger` appears in the checkout
+(see README.md).
 
 The inference server is not part of this repository: it is rocm-inference (`rocm-hip`), reached as
 `AI_LOCAL_SERVER`. Its model list is what the page's model menu and the `look` tool read.

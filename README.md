@@ -221,8 +221,9 @@ HttpOnly, SameSite=Lax: Strict is not sent after a link from another app, such a
 the session select in the menu lists the sessions of every directory, newest
 first). It continues the last session used in this directory, as `-c` does,
 unless `--new` or `AI_SESSION` says otherwise. The page shows the conversation
-of the session when it connects and after a switch (what was said, not the tool
-calls; the last 200 messages). Every session runs in a process of its own
+of the session when it connects and after a switch: what was said, the answers,
+and the tool calls with their results, as the live page draws them (the newest
+200 items that fit in 400 KB). Every session runs in a process of its own
 (a worker of the interface): sessions run at the same time, a busy one shows
 as busy in the list, and an idle one is stopped after `AI_WORKER_IDLE` seconds
 (900 by default). A session's project is the directory it was made in: the
@@ -254,7 +255,11 @@ click on the mic stops it, the last words come, and the message is sent with no 
 streams the recording goes to `AI_ASR_FILE_URL` (else `AI_ASR_URL`) when the mic stops. Enter on the box stops the mic too, and the
 message is sent once its last words are in. Without a recognizer (neither `AI_ASR_URL` nor `AI_ASR_FILE_URL` set), or when neither
 of them answers, the mic is off and the page says why; one that answers is enough, so the mic works through the whole-recording route
-when the live server is down. The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models; the thinking of the sessions on default; each is saved when it changes, there is no save button) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
+when the live server is down. While the mic is on, a pause after speech sends the words so far, and the mic goes on
+listening for the next message; less than a second of speech before a pause is taken for noise and dropped. A line under
+the chat says what the mic does (listening, starting the recognizer, how many seconds the recognizer is behind, the last
+words) and has a cancel: the words of that utterance leave the box and nothing is sent. A recording with no sound is not
+sent ("nothing heard"). The model, the look, the text size (small, normal, large, or auto: smaller on a phone; kept in this browser), the font (default, or pixel: VT323, a terminal's pixel font, SIL Open Font License; kept in this browser), the theme and the settings (the units and the place, see the system prompt; the speech language of the mic, and its speech model when the recognizer lists transcription models; the thinking of the sessions on default; each is saved when it changes, there is no save button) are in the ☰ menu (phones and desktops alike); the ⟳ button next to it loads the page again (the chat comes back as it was); the mic, stop and send are small icons under the text. The model is chosen in the menu: one
 dropdown with the models of every provider (`provider/id`). Ctrl-C on the terminal ends
 the chat as it does without the interface.
 
@@ -728,6 +733,13 @@ public IPv6 address of `PUBLIC_DOMAIN` on the network `dmz-aicli`, and serves TL
 5. The page is at `https://PUBLIC_DOMAIN/?token=...`; the token is in
    `docker compose logs agent` (or `AI_UI_TOKEN` in `.agent.env`).
 
+A redeploy can be started by a file: on the host, `./watch-file.sh .setup-trigger <the host's wrapper> up -d --build
+--force-recreate` in the checkout runs that command each time `.setup-trigger` appears (`touch .setup-trigger`), and
+logs each run to `watch-file.log` (its start, the command's output, `done, exit N`). `watch-file.sh [-i SECONDS] [-l LOG]
+FILE COMMAND [ARGS...]` works for any command: the file is taken before the command starts, so a touch during a run starts
+the next one, and a failed run is logged and the watch goes on. A running watcher keeps the copy of the script it started
+with.
+
 The certificate lasts about 90 days. `DO_CERTBOT=1 ./deploy.sh` renews it when it is due
 (run it from cron every few weeks, or by hand).
 
@@ -751,6 +763,56 @@ The token is not the login cookie and no login cookie works there.
 
 A model server on the host (for example `AI_LOCAL_SERVER`) is reached by its address on
 the host, and the host's firewall must allow the agent's network to reach its port (ufw).
+
+## Logins
+
+Behind nginx, every page but the login page goes through the auth service (`auth.pl`, the container `auth`). It checks
+a local account of its container with PAM and sets a cookie, `aicli_jwt` (an RS256 JWT with the user, the account ID,
+the roles: the groups `aicli-*` of the account). A login lasts a week idle and a month at most (a token is renewed in
+its second half); logout ends it, and so do `user del` and `user passwd` for every session of the user.
+
+The accounts are made and changed in the container:
+
+```
+docker compose exec -it auth perl /usr/local/lib/aicli/auth.pl user add NAME aicli-user
+auth.pl user add NAME [ROLE...] | passwd NAME | del NAME | list
+auth.pl user role add|remove NAME ROLE
+auth.pl user totp NAME          the two-step login: shows a QR code and the secret, kept once the app's code is right
+auth.pl user totp off NAME      the two-step login off (a lost phone: off, then totp again)
+auth.pl user unlock NAME        forget the failed tries of an account
+auth.pl user email NAME ADDRESS the account signs in with Google or GitHub as this address
+auth.pl user email off NAME
+```
+
+A password is set by `auth.pl` itself (asked twice): at least `AI_AUTH_MINLEN` characters, printable, not the name.
+
+- **Two-step login**: a 6-digit code of an authenticator app (TOTP), asked after the password. It is set up on the
+  terminal (`user totp`) or on the page: the menu's "set up two-step login", within five minutes of a sign-in
+  (`AI_AUTH_FRESH`). The secrets are kept encrypted (`AI_AUTH_TOTP_KEY`, made by `deploy.sh`); without the key no login
+  is accepted while the file is there. The server's clock must be right.
+- **Another device**: the menu's "log in on another device" shows a QR code (a link valid for two minutes, used once);
+  the phone opens it and logs in with the account's code. It needs the two-step login: a stolen session alone must not
+  be enough.
+- **Google and GitHub**: a button on the login page signs in an account whose stored address (`user email`) is one the
+  provider has verified; the provider's own two-step is the second step (GitHub's is only as strong as the account's
+  GitHub setting). Off unless the client is set: `AI_AUTH_GOOGLE_CLIENT_ID` and `AI_AUTH_GOOGLE_SECRET`, or
+  `AI_AUTH_GITHUB_CLIENT_ID` and `AI_AUTH_GITHUB_SECRET`, in `.env` (compose sets the callback addresses from
+  `PUBLIC_DOMAIN`).
+- **Brute force**: an account waits after 5 failed tries (`AI_AUTH_FAIL_LIMIT`), from a minute (`AI_AUTH_LOCK_BASE`)
+  doubling to half an hour (`AI_AUTH_LOCK_MAX`); a quiet day (`AI_AUTH_FAIL_RESET`) or a success starts again. A source
+  address waits after 20 failures in 15 minutes (`AI_AUTH_SOURCE_LIMIT`, `AI_AUTH_SOURCE_WINDOW`). A try that waits is
+  answered 429 with `Retry-After`, and the page shows the wait. The waits survive a restart. nginx keeps its own limit of
+  5 logins a minute per address in front.
+- **API tokens**: the page's "new API token" (or `POST /auth/api/token?aud=flm`) makes a token for `/api/flm/` (a week,
+  `AI_AUTH_API_LIFETIME`), ended by the logout of its login.
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `AI_AUTH_LIFETIME` | seconds a login lasts idle | 604800 |
+| `AI_AUTH_SESSION_MAX` | seconds a login lasts at most | 2592000 |
+| `AI_AUTH_MINLEN`, `AI_AUTH_ROUNDS` | a password's length; the rounds of its SHA-512 crypt hash | 10, 100000 |
+| `AI_AUTH_FRESH` | seconds after a sign-in in which the two-step login can be set up on the page | 300 |
+| `AI_AUTH_TOTP_KEY` | the key of the two-step secrets (64 hex digits) | made by `deploy.sh` |
 
 ## Configuration
 
@@ -798,7 +860,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_JOB_HISTORY` | archived jobs kept per session (the newest; the file `jobs` of the session) | 200 |
 | `AI_VOICE_MAX` | longest push-to-talk recording, in seconds | 60 |
 | `AI_AUTO_COMPACT` | compact right after an answer when the conversation is over the threshold; 0: only before a request | 1 |
-| `AI_THINKING` | the reasoning of the model: `on`, `off`, a level (`low`, `medium`, `high`: the request's `reasoning_effort`, OpenRouter's `reasoning.effort`) or a token budget; `/thinking`, the web menu and the model's `thinking` tool set it per session, the web settings per account (both win over this) | a local server: a budget of 2048 tokens; others: their default |
+| `AI_THINKING` | the reasoning of the model: `on`, `off`, a level (`low`, `medium`, `high`: the request's `reasoning_effort`, OpenRouter's `reasoning.effort`) or a token budget; `/thinking`, the web menu and the model's `thinking` tool set it per session, the web settings per account (the session's wins over the account's, and both over this) | a local server: a budget of 2048 tokens; others: their default |
 | `AI_TOKEN_BUDGET` | max tokens a session may use | no limit |
 | `AI_USAGE` | 0: don't ask the API for token usage | 1 |
 | `AI_SHOW_USAGE` | 1 shows the usage line after each answer, 0 hides it | shown, except while the footer is on |

@@ -104,209 +104,53 @@ These are requirements, not suggestions.
 
 ## Status
 
-What this file replaces: MEMORY.md, the notes of an earlier session (September
-2025) that described a single-file `ai.pl`. That is long gone:
+What is built is described in README.md (use and settings), ARCHITECTURE.md (design) and the POD of `ai.pl`; what is
+open is in PLAN.md. This section is what has been checked, what has not, and the lessons that cost time. (It replaces
+MEMORY.md, the notes of a single-file `ai.pl` of September 2025.)
 
-- November 2026: the chat loop was rebuilt (tool results reach the model, one
-  command table), then grown into what is described below: event loop,
-  sub-agents, status line, retries, token usage, context management, file
-  tools in Perl, web tools, workspace and kernel sandbox, `-c`/`-p`.
-- Everything has tests (`prove -I. t`), but against a scripted or fake LLM.
-  Real models have been used with llama.cpp and FastFlowLM on the NPU, and
-  NVIDIA's cloud API works in real use. Cerebras, OpenRouter and Anthropic have
-  only scripted tests so far. Not yet done by anyone: the tests with
-  `Net::Curl` (the preferred module; the image has `WWW::Curl`), a real proxy,
-  the privilege drop as root in docker with a user other than 1000, and voice
-  in a real terminal (a recording of real speech has been recognized; Esc
-  cancel and the level meter have not been seen in a real terminal).
-- November 2026, the web interface (`ai.pl --ui`): SSE, routes, token, IPv4 and
-  IPv6, Ctrl-C, tool and error blocks, speech input, the thinking block, theme
-  and look choice, TLS with `Net::SSLeay`. Tested with socket pairs, a forked
-  client, `ai.pl --ui` as a child, and `openssl s_client`. Checked on a phone:
-  the QR code opens the page and the token cookie holds (`SameSite=Lax`, after
-  a link from another app `Strict` was not sent and the page answered 401).
-  Sessions in the web interface: `ai.pl --ui` continues the last session of
-  the directory (`--new` for a fresh one); the page has a session select
-  (`POST /session`, a switch goes through the chat's queue like a model
-  switch) and gets the conversation on connect and after a switch (`history`
-  event: what was said (`load_messages()`), the answers, and the tool calls of the chat with their
-  results, drawn as the live lines are (`_history_data`, `_tool_item`: a tool call's line from its
-  arguments, its result clipped; a summary is not shown)). Tested with the socket pairs, `ai.pl --ui` as a child, and
-  curl, and since then in a headless Firefox (Playwright, see "Testing the page in a
-  browser"): the revert buttons, the session and project menu (rename, delete with "sure?"
-  and "cancel", create), the dark theme's fields, the menu's layout, the session select.
-  Not yet in a real desktop browser: both looks and themes, the microphone, the
-  thinking block, the TLS trust prompt. Uploads: the "+" of the page (`POST /upload`)
-  keeps any file in the active session's project under `uploads/` (`_upload_name`,
-  `tools::free_name` for a taken name; a link named `uploads` is refused; the page names
-  the files in the next message, `Uploaded: uploads/...`. The camera button (`#snap`, a second input with `capture`) takes a photo on a phone: `photoFile` draws it again (createImageBitmap with `imageOrientation: from-image`: upright; at most 3072 px; a JPEG, which drops the photo's location; a photo the browser can not draw goes as it is). The upload's limit is 64 MB (`ui.pm` `MAX_UPLOAD`; nginx's `location /` has `client_max_body_size 64m` for it). A picture among them is answered by a model that sees pictures. `ai::picture_turn` decides per message: the chat's model when
-  it sees them (`ai::current_vision`: its entry in the server's list has the capability `vision`, or `AI_VISION` says so), else a
-  vision model the list has for the chat's provider (`ai::vision_label`; `AI_VISION_MODEL` names one, else Qwen3.5-4B when listed, else the first listed).
-  The message keeps its pictures (`images`, as the image tool's pictures do); the answer to it runs under that model for the turn
-  only (`local $SESSION_MODEL`): the chat keeps its own model, and the next message goes to it. A model that sees no pictures gets
-  their names in place of them (`picture_text`, in `wire_message` and the Anthropic content): a picture sent to a model without a
-  vision tower is refused by the server (HTTP 400). The page is told in a `notice` event (a note line): which model looks at the
-  picture, or that no model does. The picture is shown in the chat in any case: a `file` event per picture the message names
-  (`picture_turn`'s `found`, from `uploaded_names`/`uploaded_pictures`), and in the history on the user's message (`ui::_history_data`
-  attaches `files` to the user item when the file is there; the page draws it with the message). `t/170` checks it.
-    checks this; `t/151_upload.t`,
-  `tools/ui-check/upload.js`). Not built yet: slash commands over `POST /command` (refused with 400 for now). The files a tool
-  writes are on the page: a picture inline, a sound, a model (`.glb`, `.stl`) with a button for its 3D view, and a download, live and after a reload
-  (`GET /file`, the `file` event, the history's `files`; `tools/ui-check/files.js`). The 3D view
-  (`ai/ui/viewer.js`, three.js in `ai/ui/vendor/three`) is parsed and tested with node (`t/158`); its drawing
-  has not been seen in a browser, the sandbox's headless browsers have no WebGL.
-- December 2026: the devel tool's counts are entries (the version line and a missing program are not
-  counted, `t/96`); the tests' event readers take keep-alive comments anywhere (`t/lib/SSE.pm`, `t/172`);
-  `t/lib/TestAI.pm`'s capture leaves no file behind (`t/173`); pictures go to Qwen3.5-4B when the server
-  lists it as the vision model; `generate_image` offers qwen-image-1, a job of the image service
-  (`t/142`). `watch-file.sh` runs a command when a file appears and logs it (`t/174`); the host's
-  auto deploy runs on it (see its entry in Layout).
-- December 2026, the 3D job's watch (`generate_3d`, `t/156`): a start that gets no answer (a timeout, or a 502 to
-  504 of the web server in front of the service) is an error that says the job may be running in the service with no
-  job id here, not a refusal. A state that gets no answer (0, 502 to 504) is asked again with a progress note, so the job
-  goes on in the service; only the limit (`AI_3D_TIMEOUT`) ends such a watch, and a busy service (429) still does. A
-  limit's cancel says whether the service took the DELETE. The user's check on 2026-12-05 says a 3D job works now. The
-  start with no answer is open (the service's side; PLAN.md, "Open: 3D models").
-- December 2026, the page's settings (`GET`/`POST /settings`, the menu's settings group, `t/176`): the units (Celsius or
-  Fahrenheit, metric or imperial), the time zone (an IANA name, checked against the zone files of the machine: `ai::zone_clean`,
-  `$ZONEINFO`; the image has `tzdata`) and the place (a city, a latitude and a longitude) of the account of the active session.
-  The place's "look up" (`POST /settings/locate`, `ui::_locate`, `t/178`) asks the geocoder `AI_GEO_URL` (Nominatim) through the
-  web proxy, one look-up at a time and not two in a second (429); the city and the position found are saved at once. The city
-  goes to that service on the click only. "Use my position" (`POST /settings/position`, `ai::position_set`, `t/180`) keeps the
-  browser's fix per account in `locale/<account>.position.json` with the server's time; the `location` tool reports it first while
-  it is fresh (`AI_POSITION_MAX_AGE`, an hour), the page's state carries it (`position`). It is not in the prompt nor the chat.
-  The page has no save button (2026-12-13): each field is saved when it changes (a select at once, a text field when it is
-  left or Enter is pressed; the latitude and the longitude together), and `POST /settings` takes any of the fields and keeps
-  the rest as they are. A save's answer, or another page's, comes into the fields that show what was kept; a field with an
-  edit that is not saved yet keeps it.
-  They are kept per account (`ai::locale_set`), the state event carries them (`locale`), and a new session's prompt has them
-  in one line (`locale_line()`). A session made before keeps the prompt it started with. The date is not in the prompt any
-  more (`AI_PROMPT_DATE` is gone): the `datetime` tool gives it (`t/177`), so the start of a request does not change with the month.
-  A session made before that still had `Current date: <month>` as the last line of its stored system prompt, and the
-  model took that month for today (and, with low thinking, did not ask the tool); `load_messages` takes that last line
-  off the first (system) message as it reads the chat (`ai::drop_prompt_date`, 2026-12-13), without writing the file,
-  so the session's next rewrite of its chat keeps the prompt without it.
-- December 2026, the speech model of the mic (`GET`/`POST /settings/speech`, the settings group's select, `t/182`): the
-  default is `ai::asr_model()`: `AI_ASR_MODEL`, else `whisper-v3:turbo` (`$ai::ASR_MODEL`, what flm serves; it was
-  `whisper-large-v3-turbo` in the code, which flm does not serve, while compose sets the right one; flm ignores the name
-  it is sent, checked through the public route on 2026-12-07, and its `/v1/models` lists only chat models, so with flm
-  there is no choice). The recognizer's list is
-  asked at its endpoint's `/v1/models` (`ui::_asr_list_url`, the endpoint's path with `/v1/models` for
-  `/v1/audio/transcriptions`) when `check_voice` finds it reachable (`_load_asr_models`); the models of kind `transcription`
-  (or with that capability) are `@ui::asr_models`, the page's choices. None listed: no choice, the row is hidden. A choice is kept
-  per account in `locale/<account>.speech.json` (`ai::speech_set`, `ai::speech_of`; the language is in the account's settings); the route checks it against the list
-  (an empty model takes the choice back). The state's `speech` has the default, the account's choice and the list. A recording carries the
-  account's choice (`asr` in the `/voice` queue item, `worker.pm`, `ui::_recognize`) to `ai::transcribe($file, $model)`.
-  A recording with no sound is not sent (`ai::wav_quiet`, "nothing heard"), as the terminal's `voice_quiet`.
-- December 2026, the speech language is a setting of the account (`locale/<account>.json`, `speech_language`, with the
-  units, the zone and the place: `ai::locale_clean`, `POST /settings`, the state's `locale`, `t/176`). The request had
-  no `language` field, so the recognizer detected it, and English was heard as Icelandic (reported on the page,
-  2026-12-07). The default is `''` (the setting's own default, `ai::asr_language()`: `en`, or `AI_ASR_LANGUAGE`; empty
-  or `auto` there: no field sent, the recognizer detects it). `auto` is a choice like a code. The state's `locale` has
-  `speech_language_default` for the page's placeholder. A recording carries the account's value (`lang` in the `/voice`
-  queue item, `ui::_recognize`) to `ai::transcribe($file, $model, $lang)`. `asr_parts($model, $lang)` puts the field in;
-  the `transcribe` tool sends its own language, so it asks for `asr_parts(undef, 'auto')`. The prompt does not carry the
-  speech language (it is the mic's, not the chat's). Not checked with real speech since: see PLAN.md.
-- December 2026, the thinking is a setting of the account too (`locale/<account>.json`, `thinking`: '' for the
-  default, else off, on, low, medium, high or a token budget; `ai::locale_clean`, `t/176`). `thinking_setting()` takes
-  the session's own (its `thinking` file), else the account's (`thinking_account()`), else `AI_THINKING`.
-- December 2026, a worker's copy of its account's data (`$ai::ACCOUNT`: the settings and the device's position, `t/103`,
-  `t/190`): a worker reads them once, before its sandbox closes (`worker::read_account`, `ai::account_read`). With
-  `AI_SANDBOX_READ` it cannot read the state directory after that, and reading the files at each use gave the defaults
-  in the deployment, with no error: the settings' thinking "off" was ignored, the `datetime` tool had this machine's
-  zone, the `location` tool no place. `account_settings()` and `account_position()` (its freshness checked at each use)
-  read the copy in a worker, the files elsewhere (the master, the terminal); the thinking, both tools and the prompt's
-  locale line use them. A save of the settings or the position sends the account's data to the workers of its
-  sessions (`ui::_send_account`, `{"account"}`), so a change reaches the sessions there are now. The master reads the
-  files itself (the page's state, the mic's speech language). A save that does not name it keeps it (`locale_set`). The state's `locale` has `thinking_default` (`AI_THINKING`, normalized; '' for
-  the server's own) for the labels: the settings' default option, and the menu's (the account's, else that one).
-- December 2026, live speech (`/live FILE.wav`, `live_speech.pm`, `t/187`): a WAV file's audio goes to the speech server's live
-  stream (rocm-inference `--nemotron`: `POST /v1/audio/streams`, the pieces, the server-sent events) one push at a time, each with
-  the audio that came meanwhile (whole 80 ms pieces, at most `$PUSH_MAX` 10 s; one piece a push fell seconds behind during a chat's
-  prefill, 2026-12-12). The footer shows the words as they come (the tentative and revised ones grey, a replacement in place, a removal taken
-  out), and the text is printed at the end. The stream asks for `revise` 8 s (`$REVISE`; 32 s fell seconds behind on long speech, 2026-12-10) and no `lookahead`: the server's model gives its own default (1 English, 3 the successor). Only
-  files so far: the microphone's recorder writes its file at the end, so `/voice` still sends a whole recording. The `/live`
-  client was checked against a fake server (`t/lib/FakeStreams.pm`), not yet against the served recognizer.
-- December 2026, the web page's live mic (`ai/ui/index.html`, `ui.pm`'s WebSocket routes `_ws_*`, `t/188`, `t/189`): while the mic is
-  on, the words come into the message box as the speech server commits them. The box is read-only while the mic is on. A click on the
-  mic stops it, the last words come, the box is editable again, and the message is sent by itself: `liveEnd` calls the form's submit
-  once, after an error-free end and only with text in the box. Enter stops it the same way (the form's submit stops the mic while it
-  is on, see `sendWhenDone` below; Enter never posts the message itself). A pause while the mic is on sends the words
-  so far too (`listen` in the page: a level of `PAUSE_RMS` is speech, then `PAUSE_SECONDS` of quiet ends the utterance, and so does
-  `CUT_SECONDS` of audio in one stream). The page sends `{"type":"end"}` for that stream, takes its `done`, submits the text
-  (`sendUtter`, the same as Enter: the server queues it when a reply runs), and opens a new WebSocket for the words after it, with
-  the mic still on. Less than `MIN_SPEECH` (1 s) of speech before a pause is noise: its words are dropped (`dropWords`). Send
-  while the mic is on, or still giving its last words, does not refuse: it stops the mic (if on) and the message goes once the
-  last words are in (`sendWhenDone`). A mic press in that time starts the next recording after them (`micAgain`, `liveEnd`). The
-  last words wait `LAST_WORDS` (20 s) plus twice the stream's audio (`liveStopWait`); past that, `lateWords` sends the words so far
-  with an error, and a pause keeps the mic going. A stream that does not answer its open in `OPEN_WAIT` (10 s; 30 s for the first)
-  is given up and tried once more (`openFailed`). A line under the chat says what the mic does (`micLine`: listening, starting
-  the recognizer, "transcribing, N s behind" from `LAG_SHOW` (2 s) on, the last words) with a cancel (`cancelRec`): the mic goes off,
-  the words of this utterance leave the box, nothing is sent, and the socket closes, which drops the stream and the audio the speech
-  server has not taken (the messages sent before stay sent). The lag is the server's `{"type":"lag","seconds":N}` (`_ws_lag`, each
-  `$LIVE_LAG_EVERY` s when it changed: `live_speech::backlog`, the audio pushed less the pieces answered). It grows while the GPU runs
-  a chat's prefill or reply (purhie.log 2026-12-12: 12 s of audio took 30 s during a 13,892-token prefill of a fetched page; hence
-  the fetch's `AI_WEB_MAX_TEXT`). One WebSocket per stream: `GET /voice/live`
-  with the upgrade (RFC 6455, `_ws_open`; the handshake needs the token, and an `Origin` that is the page's host). The page sends its
-  audio as binary messages (16-bit mono PCM at 16 kHz, in order) and `{"type":"end"}` as a text message when the mic is off. The
-  server sends `{"type":"open","live":true}` (or `false`, with `code` 501 for a speech server with no live streams, 503 with no
-  recognizer, and the reason), `{"type":"words","text":...}` as the words are committed, and `{"type":"done","text":...,"error":...}`
-  at the end, then closes. The stream is `live_speech.pm`'s, opened on `AI_ASR_URL`'s speech server when the socket opens, and its
-  audio goes out as it comes (the pushes of `live_speech.pm`). A socket the page leaves cancels its stream (`_live_drop`, from `_close`). At most 120 s of audio
-  per stream (`$LIVE_MAX_BYTES`, an error past it), and a socket with no audio or message for 120 s is ended (`$LIVE_IDLE`). A frame
-  that breaks RFC 6455 (unmasked, reserved bits or opcode, a split control frame, a message past `$WS_MAX_MESSAGE`) closes the socket
-  with its code (1002, 1003, 1009). The earlier requests per piece fell behind the mic (each one a connection of its own: purhie.log,
-  2026-12-10), and the page polled the words every 250 ms. A recognizer with no live streams answers 501, and AI_ASR_URL not set answers
-  503 (`no live stream`); either way the page sends the whole recording on stop, as before, and shows no error for it (a 502, a live
-  endpoint that does not answer, is said in the chat). The CLI has no live input yet: `/voice` still sends a whole recording. Checked:
-  `t/188` and `t/189` (the handshake, the frames, the audio bytes as sent) against the fake (its live option). `tools/ui-check/live-mic.js`
-  in headless Firefox with the fake microphone and the stand-in audio graph (`AICLI_SIM_AUDIO=1`), four modes (live, legacy, fileonly,
-  livedown), all passing on 2026-12-14: the words in the box, the stop by a click and by Enter (each message sent once, after the last
-  words), the whole recording with no live stream, the error line only when the live endpoint does not answer. Not checked: a real
-  microphone, the served recognizer's live streams.
-- December 2026, the mic's availability (`ui::check_voice`, `t/182`, `t/100`, 2026-12-14): the mic is on when one speech recognizer
-  answers, not only the live streams' one. `_voice_urls()` gives the endpoints (AI_ASR_URL, and `ai::asr_file_url()` (AI_ASR_FILE_URL,
-  else AI_ASR_URL), each once); each gets a GET, and the state's `voice` is `ok` when one answers, `unreachable` when none does, `none`
-  when neither is set. A recording with no live stream goes to the whole-recording route (`ai::asr_file_url()`), so a live server that
-  is down does not take the mic away from `/voice`, and a file route that is down does not take it away from the live streams. The
-  choices of models are listed from the whole-recording route (`_asr_list_url`), as before.
-- December 2026, brute force and the second step of the login (`auth.pl`, `t/191`, `t/192`, 2026-12-14): the logins had
-  no limit but nginx's 5 a minute per address, so a guess at one account from many addresses was not limited. The throttle
-  is in `auth.pl`, not PAM: it counts per account and per source address, keeps its state in the volume, and the PAM
-  files are one-line stacks with no place for either. PAM's `pam_faillock` (in this system's `libpam-modules`) counts only
-  the account, in `/run` (lost at a container's restart, not in the volume), and cannot see the source. The TOTP is
-  Perl too, for the same state and the same count; `pam_google_authenticator` (Debian and Ubuntu package it; no apt
-  index here to check the version) would keep a secret per account through `secret=/path/%u`, but its prompt needs
-  the code answered in `pam_ok`'s conversation (which answers an echoing prompt with the user name), its failures are
-  not the throttle's, and the accounts have no home directory (`useradd -M`). Checked here: the RFC vectors (4226,
-  6238), `t/191` and `t/192` in the suite, the live service with the page in headless Firefox (`login.html` through a
-  node proxy to `auth.pl`, its PAM refusing: three wrong passwords, the wait's text, the code field cleared on a 401, a
-  try after the wait), and a restart of `auth.pl` keeping an account's wait. Not checked: a real login with a password and
-  a code (the sandbox's PAM refuses every password, the host's `aicli-auth` service is the first run), the page's text for
-  a wait of minutes, nginx's `limit_req_status 429` (no nginx here). The QR login needs the second step (decided
-  by the user, 2026-12-14: a stolen logged-in session must not be enough to log in on another device): `t/194` checks
-  it against the live service, and the phone's page in headless Firefox (a logged-in browser asks the ticket, a phone
-  with no cookie opens it: no code, a wrong code, the right code into the session, the used ticket, and nobody's
-  request refused with 403). Not checked: the QR flow on a real phone with the host's accounts.
-- December 2026, the sign-in with Google and with GitHub (`auth.pl`, `t/195`, `t/196`, 2026-12-14): a second way in
-  next to the password, for an account whose stored address is one the provider verified. The provider's own two-step
-  is its second step (no TOTP code for it; GitHub does not force two-step, so a GitHub login is as strong as the
-  account's GitHub 2FA setting, which the token does not show). Built and tested with stubbed endpoints and a
-  stand-in curl; the auth image gets `curl` and `ca-certificates` (Dockerfile.auth: without a CA bundle every https call
-  fails), each callback has the login's nginx limit. The login page shows a button only for a sign-in the server has
-  set up: it asks `GET /auth/providers` (public, `{"github":…,"google":…}`, no secret) and the buttons start hidden
-  (`t/197`). Not checked: a real Google client or GitHub app on the host, a sign-in with the account's own login.
-- December 2026, typed tools of the remote agents (`remote_tools.pm`, `--tools FILE` of `ai.pl --agent`, the
-  broker's `call` and `remote_tools` operations, the chat's `remote_list` and `remote_call`, `t/183` to `t/186`):
-  a tool is a program of the agent's `--programs` with fixed `args` and typed parameters (a string with a
-  pattern or choices, an integer with a range, a boolean as its flag; a value never starts with `-`), built into
-  an argv on the agent, never a shell. The agent announces the public form (`POST /agents/tools`; the hub keeps it
-  in the state file), the broker checks a call against it (`_call`, `tool_of`), and the agent checks it again
-  (`_run_tool`) before it runs anything. `submit` takes an `agent` name (a call goes to that agent only: `want`).
-  A mutating tool is refused until a flag and a confirmation exist. A call is a job (`tool` and `arguments` in the
-  poll's job, no argv). The chat's tools need the web interface and a project of an account.
-- What is open is in PLAN.md. What is built is in README.md and in this
-  "Status", not in PLAN.md.
+Checked, and how:
+
+- Everything has tests (`prove -I. t`) against a scripted or fake LLM. Real models: llama.cpp, FastFlowLM on the NPU,
+  NVIDIA's cloud API in real use, rocm-inference on the host. Cerebras, OpenRouter and Anthropic: scripted tests only.
+- The web page: socket pairs, `ai.pl --ui` as a child, curl, `openssl s_client`, and headless Firefox (Playwright,
+  `tools/ui-check/`, see "Testing the page in a browser"): the revert, restart and redo buttons, the menus, the settings,
+  uploads and the camera, the files of a call, the jobs panel, the live mic in four modes (with the fake microphone and
+  the stand-in audio graph, 2026-12-14). On a phone: the QR code opens the page and the token cookie holds (`Strict` was
+  not sent after a link from another app: the page answered 401, hence `SameSite=Lax`).
+- A 3D job works end to end (the user's check, 2026-12-05).
+- The login: the RFC vectors of HOTP and TOTP, the live `auth.pl` with the login page in headless Firefox through a node
+  proxy (its PAM refusing: the waits, their text, the code field), a restart keeping a wait, the QR login with its code
+  (`t/194`, and the phone's page in Firefox). Google and GitHub with stubbed endpoints and a stand-in curl.
+- The slice tools with the real `stl2goo` (a 10 mm cube through inspect, plan and export, `t/206`).
+
+Not checked yet:
+
+- The tests with `Net::Curl` (the preferred module; the image has `WWW::Curl`), a real proxy and SearXNG, the privilege
+  drop as root with a user other than 1000.
+- Voice in a real terminal (Esc cancel and the level meter not seen); `/live` and the page's live mic against the served
+  recognizer's live streams, and with a real microphone; the speech language with real speech since it is sent.
+- In a real desktop browser: both looks and themes, the microphone, the thinking block, the TLS trust prompt; the 3D view
+  draws nothing in the sandbox (no WebGL), its parsers are tested with node (`t/158`).
+- A real login with a password and a code on the host, the page's text for a wait of minutes, nginx's
+  `limit_req_status 429`, a real Google client or GitHub app, the QR flow on a real phone with the host's accounts.
+- The remote agents' typed tools against a real device.
+
+Lessons:
+
+- A worker under `AI_SANDBOX_READ` cannot read the state directory: reading the account's files at each use gave the
+  defaults with no error (the thinking "off" ignored, the clock in the machine's zone, no place). Read what a worker
+  needs before its sandbox closes (`worker::read_account`).
+- flm ignores the speech model it is sent and lists only chat models (checked 2026-12-07); its model is
+  `whisper-v3:turbo`, not `whisper-large-v3-turbo`. A request with no `language` was heard as Icelandic: the page's mic
+  sends the account's language (`en` by default).
+- The live mic: a push per 80 ms piece fell seconds behind (each a connection), so a push takes all the audio that came
+  meanwhile (at most `$PUSH_MAX`); a revise window of 32 s fell behind on long speech (now 8 s). The recognizer falls
+  behind while the GPU runs a chat's prefill (12 s of audio took 30 s during a 13,892-token prefill), hence the fetch's
+  `AI_WEB_MAX_TEXT`.
+- An old session's stored prompt ended with `Current date: <month>`, and the model took it for today:
+  `ai::drop_prompt_date` takes that line off as the chat is read. The prompt has no date now (the `datetime` tool).
+- `pam_faillock` and `pam_google_authenticator` do not fit `auth.pl`'s throttle (see ARCHITECTURE.md, Deployment).
+- A running `watch-file.sh` keeps the copy of the script it started with: a change needs a restart of the watcher.
 
 ## Layout
 
