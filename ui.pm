@@ -30,7 +30,7 @@ our @asr_models; # the speech models the recognizer lists (the page's choices fo
 our %conn;      # fileno => connection
 our @clients;   # connections that read the event stream
 our @queue;     # messages waiting for chat_loop
-our ($active, %worker, %model_of, %pending_rename, %pending_switch, %restart_on, $models, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
+our ($active, %worker, %model_of, %pending_rename, %pending_switch, %restart_on, $models, $models_at, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
 
 # a project's name in its account's directory: a letter or digit, then letters, digits, '.', '_' or '-'
 our $PROJECT_RE = qr/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/;
@@ -686,6 +686,15 @@ sub _send_account {
     return;
 }
 
+# whether the master's model list is older than AI_MODELS_MAX_AGE seconds (60 by default; 0: always; off: never)
+sub _models_stale {
+    my $max = $::ORIG_ENV{AI_MODELS_MAX_AGE} // 60;
+    return 0 if $max =~ m/\A(?:off|never|no)\z/i;
+    $max = 60 unless $max =~ m/\A\d+\z/;
+    return 1 unless defined $models_at;
+    return time() - $models_at >= $max ? 1 : 0;
+}
+
 sub _ask_models {
     return _to_active({models => 1});
 }
@@ -777,6 +786,7 @@ sub _worker_event {
         $model_of{$name} = $data->{text} // '';
     } elsif ($type eq 'models') {
         $models = $data->{list} // [];
+        $models_at = time();
         publish(models => _models_out()) if $is_active;
         return;
     }
@@ -1995,12 +2005,10 @@ sub _dispatch {
         _queue($cn, _frame(state => _master_state($acct)));
         _queue($cn, _frame(history => _history_data($active))) if _visible($acct, _active_rel());
         _queue($cn, _frame(sessions => _sessions_data($acct)));
-        # the models: the list of the last time, or asked for now
-        if (defined $models) {
-            _queue($cn, _frame(models => _models_out()));
-        } else {
-            _ask_models();
-        }
+        # the models: the list of the last time, asked for again when it is older than AI_MODELS_MAX_AGE (a model copied to
+        # the server after the start is then in the page's list at its next load), or asked for now
+        _queue($cn, _frame(models => _models_out())) if defined $models;
+        _ask_models() if !defined $models or _models_stale();
         return;
     }
     if($p eq '/models' and $m eq 'POST'){

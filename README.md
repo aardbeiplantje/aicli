@@ -782,7 +782,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_VOICE_PAUSE` | silence after speech that ends a push-to-talk recording, in seconds | 1.2 |
 | `AI_JOB_TURNS` | results that wake an idle web chat in a row without a message of the user (a job's result starts a turn); the rest wait for the user's next message; 0: never wake it | 3 |
 | `AI_VISION_MODEL` | the vision model that looks at uploaded pictures when the chat's model sees none (a model of the server's list with the capability `vision`); empty: Qwen3.5-4B when the list has it, else the first listed | |
-| `AI_MODELS_MAX_AGE` | seconds after which the server's model list is asked for again (on the completion of `/model` and when a tool looks for a model by its capability), so a model copied to the server is offered without a restart; `0` every time, `off` never (the list of the start) | `60` |
+| `AI_MODELS_MAX_AGE` | seconds after which the server's model list is asked for again (on the completion of `/model`, when a tool looks for a model by its capability, and for the web page's model list when a page loads), so a model copied to the server is offered without a restart; `0` every time, `off` never (the list of the start) | `60` |
 | `AI_JOB_HISTORY` | archived jobs kept per session (the newest; the file `jobs` of the session) | 200 |
 | `AI_VOICE_MAX` | longest push-to-talk recording, in seconds | 60 |
 | `AI_AUTO_COMPACT` | compact right after an answer when the conversation is over the threshold; 0: only before a request | 1 |
