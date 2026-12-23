@@ -77,6 +77,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr tesseract-ocr-eng tesseract-ocr-nld tesseract-ocr-deu tesseract-ocr-fra \
     && rm -rf /var/lib/apt/lists/*
 
+# OpenSCAD (the openscad tool): a snapshot, as Ubuntu's 2021.01 needs an X server for a picture and has not the fast
+# Manifold backend. The AppImage is unpacked (no FUSE), without its python. Mesa draws the pictures on the CPU (llvmpipe):
+# the container has no GPU. The site keeps a snapshot for about a year: when it is gone (404), take a newer one with the
+# sum of its .sha256
+ARG OPENSCAD_VERSION=2026.12.22
+ARG OPENSCAD_SHA256=bb3f25afc6238764088971175202b5694b37d97efc2ecbabacb186a673a69679
+RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends libegl1 libgl1 libglx0 libopengl0 libegl-mesa0 libgl1-mesa-dri; \
+        rm -rf /var/lib/apt/lists/*; \
+        cd /opt; \
+        curl -fsSL --retry 5 -o openscad.AppImage "https://files.openscad.org/snapshots/OpenSCAD-${OPENSCAD_VERSION}-x86_64.AppImage"; \
+        echo "${OPENSCAD_SHA256}  openscad.AppImage" | sha256sum -c; \
+        chmod +x openscad.AppImage; \
+        ./openscad.AppImage --appimage-extract > /dev/null; \
+        rm openscad.AppImage; \
+        mv squashfs-root openscad; \
+        rm -rf openscad/usr/bin/openscad-python openscad/usr/bin/python* openscad/usr/bin/pip* openscad/usr/bin/pydoc* openscad/usr/bin/2to3* openscad/usr/lib/python3.10; \
+        chmod -R a+rX openscad; \
+        ln -s /opt/openscad/usr/bin/openscad /usr/local/bin/openscad; \
+        echo 'cube(1);' > /tmp/t.scad; \
+        openscad --render --viewall --autocenter -o /tmp/t.png /tmp/t.scad; \
+        test -s /tmp/t.png; \
+        rm /tmp/t.scad /tmp/t.png; \
+    fi
+
 COPY ai.pl ai.pm highlight.pm live_speech.pm md.pm remote_agent.pm remote_hub.pm remote_tools.pm tui.pm utils.pm ui.pm worker.pm /
 COPY ai /ai
 RUN perl -cw /ai.pl

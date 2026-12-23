@@ -6750,6 +6750,19 @@ EOb
         # only where the ImageMagick program is installed
         available => sub {tools::_magick() ? 1 : 0},
     },
+    openscad => {
+        # not a job: a render takes a second or so, and the model needs the errors at once; its child has AI_TOOL_TIMEOUT
+        description => "render an OpenSCAD file (.scad) of the workspace to an STL for a 3D printer, and check it. Write the .scad with the write tool first. The result has OpenSCAD's errors and warnings with their lines (correct the file and call again), the size in mm, the volume, the number of separate bodies (more than expected: parts that float or do not touch), closed cavities, and a picture NAME.png with four views (from above, from behind and below, front, top): look at it before you say the part is right. Millimetres, z up, the flat side on z = 0. Put the dimensions in variables at the top, overlap solids that are joined, let cuts stick out 0.01 mm or more, and leave a gap between parts that fit together (about 0.2 mm). For an object of several parts, choose the part by a variable and render each to its own output with defines. For a computed shape (a maze, a thread, a pattern of many points), write a program that writes the .scad",
+        syntax => "///OPENSCAD_3e7d+EO_b84c+EO_16fa+EO_d5e9\n{{input}}\nEO_b84c[LENGTH({{input}})]\n{{output}}\nEO_16fa[LENGTH({{output}})]\n{{defines}}\nEO_d5e9[LENGTH({{defines}})]\nOPENSCAD_3e7d",
+        properties  => {
+            "input"   => {type => "string", description => "The .scad file to render"},
+            "output"  => {type => "string", description => "The .stl file to write; empty for the input's name with .stl. A file of that name is replaced (and its .png)"},
+            "defines" => {type => "string", description => "Variables of the file to set for this render, one name=value per line, such as part=\"lid\" (a text needs its quotes) or wall=2; empty for none"},
+        },
+        required => ["input"],
+        # only where the OpenSCAD program is installed
+        available => sub {tools::_openscad() ? 1 : 0},
+    },
     slice_inspect => {
         job => 1, # stl2goo runs in the background (package jobs)
         timeout => 900, # seconds for stl2goo's child (AI_SLICE_INSPECT_TIMEOUT)
@@ -9225,6 +9238,181 @@ sub convert_5d1a {
             die $err;
         }
         return $publish->();
+    };
+    return $run;
+}
+
+# openscad: a .scad file of the workspace rendered to a binary STL, checked, with a picture of four views. One forked
+# child does it all: OpenSCAD writes the STL and its summary, the child reads the mesh (volume, bodies, cavities), and
+# OpenSCAD draws the finished STL (not the .scad again), once per view, put together by ImageMagick. Everything goes to
+# a temp folder next to the output; the STL and the PNG replace the old ones only when the render worked. No picture
+# (no OpenGL, no ImageMagick) is said in the result, the STL counts. The program is AI_OPENSCAD, else openscad on the PATH.
+sub _openscad {
+    my $p = $::ORIG_ENV{AI_OPENSCAD};
+    return (-f $p and -x _) ? $p : undef if defined $p and length $p;
+    return _program('openscad');
+}
+
+our $STL_CHECK_MAX = 500_000; # triangles: a bigger mesh is not read for its volume and bodies
+
+# what a binary STL holds: {facets, volume, bodies, cavities}. Triangles that share a corner are one shell; a shell
+# with a negative volume is the wall of a closed cavity. Only {facets} for a mesh over $STL_CHECK_MAX.
+sub _stl_check {
+    my ($file) = @_;
+    open(my $fh, '<:raw', $file) or die "cannot read $file: $!\n";
+    read($fh, my $head, 84) == 84 or die "not a binary STL: $file\n";
+    my $n = unpack('V', substr($head, 80));
+    die "not a binary STL: $file\n" unless -s $file == 84 + 50 * $n;
+    return {facets => $n} if $n > $STL_CHECK_MAX;
+    my (%id, @up, @tri);
+    my $root = sub {
+        my ($i) = @_;
+        $i = $up[$i] = $up[$up[$i]] while $up[$i] != $i;
+        return $i;
+    };
+    for (1 .. $n){
+        read($fh, my $t, 50) == 50 or die "the STL ends early: $file\n";
+        my @c = map {substr($t, 12 + 12 * $_, 12)} 0 .. 2;
+        my @i = map {$id{$_} //= do {push @up, scalar @up; $#up}} @c;
+        my $r = $root->($i[0]);
+        $up[$root->($_)] = $r for @i[1, 2];
+        my ($ax, $ay, $az, $bx, $by, $bz, $cx, $cy, $cz) = unpack('f<9', join '', @c);
+        push @tri, [$i[0], ($ax * ($by * $cz - $bz * $cy) - $ay * ($bx * $cz - $bz * $cx) + $az * ($bx * $cy - $by * $cx)) / 6];
+    }
+    close($fh);
+    my (%vol, $sum);
+    $vol{$root->($_->[0])} += $_->[1] for @tri;
+    $sum += $_ for values %vol;
+    return {facets => $n, volume => $sum // 0, bodies => scalar(grep {$_ >= 0} values %vol), cavities => scalar(grep {$_ < 0} values %vol)};
+}
+
+# in the forked child: a program run to its end; its output goes to the file $log, or where the child's goes. The status
+sub _child_run {
+    my ($log, @cmd) = @_;
+    defined(my $pid = fork()) or die "cannot fork: $!\n";
+    if(!$pid){
+        if(defined $log){
+            open(STDOUT, '>', $log) && open(STDERR, '>&', \*STDOUT) or POSIX::_exit(127);
+        }
+        exec {$cmd[0]} @cmd or do {print STDERR "cannot exec $cmd[0]: $!\n"; POSIX::_exit(127)};
+    }
+    waitpid($pid, 0);
+    return $?;
+}
+
+sub openscad_3e7d {
+    my ($t_args) = @_;
+    my ($in, $out, $defines) = map {utils::trim($t_args->[$_] // '')} 0 .. 2;
+    die "no .scad file is given\n" unless length $in;
+    my $program = _openscad() or die "OpenSCAD is not installed (AI_OPENSCAD or openscad on the PATH)\n";
+    my $src = _slice_path($in);
+    die "not a file: $in (write the .scad first)\n" unless -f $src;
+    die "the input must end in .scad: $in\n" unless $src =~ m/\.scad\z/i;
+    ($out = $in) =~ s/\.scad\z/.stl/i unless length $out;
+    die "the output must end in .stl: $out\n" unless $out =~ m/\.stl\z/i;
+    (my $png = $out) =~ s/\.stl\z/.png/i;
+    my ($dest, $dest_png) = map {_slice_path($_)} $out, $png;
+    -l $_ || -d $_ and die "can not write $_: it is a link or a directory\n" for $dest, $dest_png;
+    my @define;
+    for my $d (grep {length} map {utils::trim($_)} split m/\n/, $defines){
+        $d =~ s/\s*;\z//;
+        die "a define is name=value, such as wall=2 or part=\"lid\": $d\n" unless $d =~ m/\A\$?[A-Za-z_]\w*\s*=\s*\S/;
+        push @define, '-D', $d;
+    }
+    (my $dir = $dest) =~ s{/[^/]*\z}{};
+    die "no such folder: $dir\n" unless -d $dir;
+    my $tmp;
+    for my $n (1 .. 100){
+        my $try = "$dir/.aicli-openscad-$$-$n";
+        $tmp = $try, last if mkdir($try, 0700);
+        die "cannot make a folder in $dir: $!\n" unless $!{EEXIST};
+    }
+    die "cannot make a temp folder in $dir\n" unless defined $tmp;
+    my $cleanup = sub {
+        opendir(my $dh, $tmp) or return;
+        unlink map {"$tmp/$_"} grep {!m/\A\.\.?\z/} readdir $dh;
+        closedir $dh;
+        rmdir $tmp or log::info("openscad: cannot remove $tmp: $!");
+    };
+    my $magick = _magick();
+    my $worker = sub {
+        my $rc = _child_run(undef, $program, '--export-format', 'binstl', '--summary', 'all', '--summary-file', "$tmp/summary.json",
+            @define, '-o', "$tmp/part.stl", $src);
+        POSIX::_exit(1) if $rc or !-s "$tmp/part.stl";
+        my $mesh = eval {_stl_check("$tmp/part.stl")} // {error => $@};
+        open(my $m, '>', "$tmp/mesh.json") or die "cannot write $tmp/mesh.json: $!\n";
+        print {$m} $::JSON->encode($mesh);
+        close($m) or die "cannot write $tmp/mesh.json: $!\n";
+        open(my $v, '>', "$tmp/view.scad") or die "cannot write $tmp/view.scad: $!\n";
+        print {$v} "import(\"part.stl\");\n";
+        close($v) or die "cannot write $tmp/view.scad: $!\n";
+        my $i = 0;
+        for my $view (['55,0,25', 'p'], ['125,0,205', 'p'], ['90,0,0', 'o'], ['0,0,0', 'o']){
+            $i++;
+            _child_run("$tmp/view.log", $program, '--render', '--autocenter', '--viewall', "--camera=0,0,0,$view->[0],100",
+                "--projection=$view->[1]", '--imgsize=640,480', '-o', "$tmp/v$i.png", "$tmp/view.scad");
+            POSIX::_exit(0) unless -s "$tmp/v$i.png"; # no picture: the finish says so
+        }
+        POSIX::_exit(0) unless $magick;
+        $ENV{MAGICK_CONFIGURE_PATH} = "$FindBin::Bin/ai/imagemagick";
+        $ENV{MAGICK_TEMPORARY_PATH} = ai::tmpdir();
+        _child_run("$tmp/magick.log", $magick, '(', "$tmp/v1.png", "$tmp/v2.png", '+append', ')',
+            '(', "$tmp/v3.png", "$tmp/v4.png", '+append', ')', '-append', "$tmp/sheet.png");
+        POSIX::_exit(0);
+    };
+    my $publish = sub {
+        my ($text) = @_;
+        # what the author of the .scad needs: errors, warnings and echo, not the statistics
+        my @say = grep {m/\A(?:ERROR|WARNING|DEPRECATED|ECHO|TRACE|cannot )/} split m/\n/, $text // '';
+        s/\Q$dir\E\/// for @say;
+        my $more = @say > 40 ? splice(@say, 40) : 0;
+        push @say, "... $more more lines" if $more;
+        my $say = join("\n", @say);
+        die "OpenSCAD could not render $in:\n".(length $say ? $say : utils::trim($text // ''))."\n" unless -s "$tmp/part.stl" and -s "$tmp/mesh.json";
+        my $sum  = (eval {$::JSON->decode(_read_bytes("$tmp/summary.json"))} // {})->{geometry} // {};
+        my $mesh = eval {$::JSON->decode(_read_bytes("$tmp/mesh.json"))} // {};
+        my $pic  = (-s "$tmp/sheet.png" and (_image_type(_read_bytes("$tmp/sheet.png")) // '') eq 'image/png');
+        for my $w (["$tmp/part.stl", $dest], $pic ? ["$tmp/sheet.png", $dest_png] : ()){
+            _changing($w->[1], 'openscad', undef, binary => 1);
+            rename($w->[0], $w->[1]) or die "cannot write $w->[1]: $!\n";
+        }
+        my $xyz = sub {join(' x ', map {sprintf('%.2f', $_) =~ s/\.?0+\z//r} @{$_[0] // []})};
+        my $box = $sum->{bounding_box} // {};
+        my @r = ("wrote $out: ".$xyz->($box->{size})." mm (x from ".join(', y from ', map {
+                sprintf('%.2f to %.2f', $box->{min}[$_] // 0, $box->{max}[$_] // 0)} 0, 1)
+            .sprintf(', z from %.2f to %.2f)', $box->{min}[2] // 0, $box->{max}[2] // 0).", $mesh->{facets} triangles");
+        push @r, exists $sum->{simple} ? ($sum->{simple} ? "a closed solid" : "NOT a closed solid (edges shared by more than two faces, or open): correct it before printing") : ();
+        push @r, sprintf('volume %.2f cm3, separate bodies: %d, closed cavities: %d', $mesh->{volume} / 1000, $mesh->{bodies}, $mesh->{cavities}) if defined $mesh->{volume};
+        push @r, "the mesh was not checked: ".utils::trim($mesh->{error}) if $mesh->{error};
+        push @r, "the volume and the bodies are not counted: more than $STL_CHECK_MAX triangles" if !$mesh->{error} and !defined $mesh->{volume};
+        push @r, $pic ? "$png: four views (from above; from behind and below; front; top)" : "no picture could be made (OpenSCAD without OpenGL, or no ImageMagick)";
+        push @r, $say if length $say;
+        return join("\n", @r, "[aicli file] $out", $pic ? "[aicli file] $png" : ());
+    };
+    my $done = sub {
+        my ($text) = @_;
+        my $r = eval {$publish->($text)};
+        my $err = $@;
+        $cleanup->();
+        die $err unless defined $r;
+        return $r;
+    };
+    my $run = eval {_run($worker, exit_ok => [1])};
+    if($@){
+        my $err = $@;
+        $cleanup->();
+        die $err;
+    }
+    return $done->($run) unless ref($run) eq 'tools::job';
+    my $inner = $run->{finish};
+    $run->{finish} = sub {
+        my $text = eval {$inner->(@_)};
+        if($@){
+            my $err = $@;
+            $cleanup->();
+            die $err;
+        }
+        return $done->($text);
     };
     return $run;
 }

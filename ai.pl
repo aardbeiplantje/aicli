@@ -1172,6 +1172,12 @@ no limit.
 Largest input of the B<convert> tool, in bytes. Default: 52428800 (50 MB), 0 for
 no limit.
 
+=item B<AI_OPENSCAD>
+
+The OpenSCAD program of the B<openscad> tool (a F<.scad> file rendered to an
+STL, checked, with a picture). Default: B<openscad> on the PATH; without it the
+tool is not offered.
+
 =item B<AI_STL2GOO>
 
 The stl2goo program of the slice tools (B<slice_inspect>, B<slice_plan>,
