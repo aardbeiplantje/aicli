@@ -101,8 +101,16 @@ Tools are one table (`tools`): a name, its arguments, a sentinel tag for the par
 - **Children** (`bash`, `grep`, `perl`): run through the loop. Web tools (`fetch`, `search`) are HTTP requests through `tools::_http`, also on the loop. Their result is what they print, cut to
   `AI_TOOL_MAX_OUTPUT` for the model; the page gets the whole output.
 
-Jobs: a slow tool (image generation, 3D, audio) answers its job's id at once, and the result comes into the chat when the
-job ends (`package jobs`). A revert drops the jobs of the exchange it takes out.
+Jobs: a slow tool answers its job's id at once, and the result comes into the chat when the job ends (`package jobs`).
+A job is either HTTP to a service (image generation, 3D, audio, speech) or a local program in a forked child (`convert`,
+the slice tools: stl2goo). A job's child has the tool's own time limit (`AI_<TOOL>_TIMEOUT`, else the `timeout` of its
+row, else `AI_TOOL_TIMEOUT`, `tools::tool_timeout`): it runs in the background, so the limit of an interactive tool would
+cut it off. A revert drops the jobs of the exchange it takes out.
+
+Files a tool wrote: the result can name them, one `[aicli file] NAME` line each (`bash` adds them for the pictures and
+sounds it changed; a tool such as the slice tools writes its own). `tools::offered_files()` offers each one on the page
+that is a file of the workspace (where it really leads, `_resolve`), with the file of a tool that names its output
+(`%WRITES`), live, in the history, and in a job's record (`files`). The model sees the lines; every display drops them.
 
 Vision: a model that lists the capability `vision` (or `AI_VISION=1`) gets pictures as image parts. When another model reads
 the pictures of a turn (`AI_VISION_MODEL`, or the chat model sees none), that model is asked about each picture as a request of its

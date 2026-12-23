@@ -515,14 +515,6 @@ Search the web through a SearXNG instance (B<AI_SEARXNG_URL>), the result is a
 list of titles, URLs and snippets. The model is only told about this tool
 when the variable is set.
 
-=item B<image>
-
-Look at an image file in the workspace: PNG, JPEG, GIF or WebP. The picture is
-sent to the model with the next message, so it can read the text in it or
-describe it. A picture bigger than B<AI_IMAGE_MAX> is made smaller with
-ImageMagick, as a JPEG. Only with B<AI_VISION=1>, and only for a model that
-takes pictures.
-
 =item B<devel>
 
 List what a development language has installed, with versions, so the model
@@ -532,80 +524,11 @@ C<bash> (the common tools on the PATH). An optional filter is a regular
 expression for the names. The list is kept for the rest of the process. Only
 the profiles are offered; the system prompt does not carry the list.
 
-The slow tools (B<convert>, B<generate_image>, B<speech>, B<generate_audio>, B<generate_3d>) are jobs: the call
-answers the job's id at once, and the result comes into the chat when the job is done (see B<job>).
-
-=item B<convert>
-
-Convert a picture with ImageMagick (the C<magick> or C<convert> program on the
-PATH; the tool is only offered when one is there). The output name sets the
-format: png, jpg, gif, webp, bmp or tif. A file of that name already there is kept: the picture
-goes to the first free name (C<name-2.jpg>, ...). Options: a largest width and height
-(the proportions are kept, a picture is never made bigger), a crop
-(WIDTHxHEIGHT+X+Y), a turn by 90, 180 or 270 degrees, the quality of jpg and
-webp, and the colours: C<gray> (black and white) or C<sepia>; nothing else changes the colours. The
-metadata (GPS, camera) is removed and the picture is turned upright.
-The program runs in a forked child with no shell, and with the policy in
-F<ai/imagemagick/policy.xml>: only these formats are read or written, and
-PostScript, PDF, SVG and the like, programs and the network are not used.
-
-=item B<generate_image>
-
-Generate an image from a text prompt with the local image service (B<AI_IMAGE_URL>): the PNG is
-written to the output name in the workspace; a file of that name already there is kept, and the
-picture goes to the first free name (C<name-2.png>, ...). Arguments: the prompt, the output
-(default C<image_<seed>.png>), the size (WIDTHxHEIGHT, default 1024x1024), the steps (1 to 100;
-default the model's own), the seed (default 42) and the model (C<flux2-klein-4b>, the default: FLUX.2 klein 4B, four steps, 1024 x 1024; C<z-image-turbo>: fast; C<qwen-image-2.1>: finer, RGBA, up to 2048x2048, 40 steps; C<qwen-image-1>: Qwen-Image 1, 1024 x 1024 and 20 steps by default, with true classifier-free guidance; C<flux2-klein-9b-nvfp4> and C<flux2-klein-9b>: FLUX.2 klein 9B (NVFP4, 4-bit, and BF16), four steps, 1024 x 1024; C<flux2-dev>: FLUX.2 dev, 50 steps by default (1 to 50), 1024 x 1024; or another the service lists;
-the service checks each model's sizes and steps). For C<minimax-h3-image>, C<expand> (C<true>, C<false>
-or empty for the server's default) sets its prompt expansion, and C<fast> (C<true> runs the fast linears;
-empty or C<false> is the exact path, the default). The same model, prompt, size, steps and seed give the same image. An edit: the image argument names a picture of the workspace (PNG, JPEG,
-GIF or WebP) that the prompt changes, by C<flux2-klein-4b> (the default), C<flux2-klein-9b-nvfp4> or C<qwen-image-2.1> (the models that edit; the output
-keeps the picture's shape, the size is its pixel budget). The picture is written whole:
-the file it replaces goes to the undo journal first, and a failed request leaves
-nothing behind. Only with B<AI_IMAGE_URL> set.
-
-=item B<generate_3d>
-
-Make a 3D model from a picture of one object in the workspace with the local 3D service
-(B<AI_3D_URL>, TRELLIS.2). The object is cut out by the picture's transparency, or its
-background is removed (C<background>: C<auto>, C<remove>, C<keep>). The format: C<glb> (a
-textured binary glTF, the default), C<mesh> (a C<.glb> of the mesh alone, no texture: faster) or
-C<stl> (an STL of the mesh for a 3D printer, z up, standing on z = 0, its largest side
-C<size_mm> millimetres, 100 by default; a closed solid, or hollow with C<hollow_mm> walls, which
-is cheaper to print, each hollow with a drain hole C<drain_mm> wide from its lowest point down, 3 by
-default, 0 for none). Arguments: the picture, the output (default: the
-picture's name with C<.glb> or C<.stl>; a file of that name already there is kept, and the model
-goes to the first free name, C<name-2.glb>, ...), the resolution (512 or 1024, the default), the
-seed (0), the faces of the mesh (700000), the texture size (4096), the format, the size, the walls and the drain. A model takes minutes: the call starts the job and answers its id at once, and the chat goes on
-meanwhile. The job's state is asked every B<AI_3D_POLL> seconds on a timer of the event loop, and the
-model is written to the workspace when the job is done; the job's stage and step are in its state (the C<job> tool). A stop
-(ctrl-C) during the start cancels the job; a stop after it does not stop the job, and the end of the chat cancels a running
-one in the service. A state that gets no answer (a timeout) is asked again: only the limit B<AI_3D_TIMEOUT> ends a watch like that. A start
-that gets no answer (a timeout) is an error: the job may be running in the service, and there is
-no job id here to cancel it by. Only with B<AI_3D_URL> set, and by B<AI_3D>.
-
 =item B<job>
 
 The jobs of this chat: with no argument the list; with an id (C<J1>, C<J2>, ...) that job's state and its result;
 with C<cancel> the job is stopped. A cancelled HTTP job's transfer is stopped; a 3D model's job is cancelled in the
 service. A 3D model's state has its progress (the stage and step). A sub-agent does not have it.
-
-=item B<transcribe>
-
-Write down the speech in a sound file of the workspace (WAV) with the speech recognizer of
-B<AI_ASR_FILE_URL>, else B<AI_ASR_URL> (the one C</voice> uses): the language as a code (default C<en>), and the task
-C<translate> for the text in English. Only with one of the two recognizers set.
-
-=item B<voices>
-
-List the voices of the speech service (B<AI_SPEECH_URL>): the names the B<speech> tool takes,
-each with the words of the recording it was made from; an optional filter for the names.
-
-=item B<create_voice>
-
-Make a voice for the B<speech> tool from a recording in the workspace (a WAV file of 0.5 to 60
-seconds) and the exact words said in it, under the name given (the service refuses a name it
-has). Only with B<AI_SPEECH_URL> set.
 
 =item B<agent>
 
@@ -613,13 +536,28 @@ Give a task to a sub-agent, see B<SUB-AGENTS>.
 
 =back
 
+The other tools, and what each one needs to be offered (a program on the PATH, a
+service's URL, a model the server lists), are in the tool table of F<README.md>:
+the clock and the place (B<datetime>, B<location>), the models (B<models>,
+B<model>, B<look>, B<ask_medical>, B<translate>), pictures (B<image>,
+B<convert>, B<generate_image>, B<image_loras>, B<ocr>, B<qr_encode>,
+B<qr_decode>), sound and speech (B<speech>, B<voices>, B<create_voice>,
+B<generate_audio>, B<transcribe>), documents (B<read_document>), 3D and
+printing (B<generate_3d>, B<openscad>, the slice tools), B<random_number>, the
+sessions of the web page, and the typed tools of remote agents.
+
+A slow tool is a job: the call answers the job's id at once, and the result
+comes into the chat by itself when the job is done (see B<job>).
+
 The file tools are plain perl in the chat process, they start no process.
 Forked tool processes run in their own session with stdin from /dev/null,
 stdout and stderr captured, and a minimal environment: none of the B<AI_*>
 variables (so not the API key) are passed on. They are stopped at
-B<AI_TOOL_TIMEOUT> and on ctrl-C; the program of a job tool (B<convert>) at
-its own limit (B<AI_E<lt>TOOLE<gt>_TIMEOUT>). There is no confirmation before a tool runs:
-use the docker wrapper (B<aicli.sh>) as the sandbox.
+B<AI_TOOL_TIMEOUT> and on ctrl-C; the program of a job tool (B<convert>, the
+slice tools) at its own limit (B<AI_E<lt>TOOLE<gt>_TIMEOUT>). A tool's result can
+name the files it wrote with lines C<[aicli file] NAME>: the web page offers each
+one. There is no confirmation before a tool runs: use the docker wrapper
+(B<aicli.sh>) as the sandbox.
 
 =head1 DISPLAY AND UNDO
 
@@ -1408,6 +1346,24 @@ B<AI_TOOL_TIMEOUT>; 0 for no limit. Only for the tools that run as jobs.
 
 Maximum size of a tool result, the middle of bigger ones is cut out.
 Default: 65536, 0 for no limit.
+
+=item B<AI_TOOL_INLINE>
+
+The web page: a tool's whole output up to this many bytes goes with its event;
+a bigger one is kept in the session's F<outputs/> folder and fetched when it is
+opened. Default: 65536.
+
+=item B<AI_TOOL_OUTPUT_MAX>
+
+The largest output kept in F<outputs/> for the web page, the middle of a bigger
+one is cut out. Default: 16777216.
+
+=item B<AI_DEVEL_CACHE>
+
+The folder of the B<devel> lists made when the image was built (one file per
+language; bash's list is never taken from it). Default:
+F</usr/share/aicli/devel>; a language with no file there is asked at its first
+use.
 
 =item B<AI_TOOL_ENV>
 
