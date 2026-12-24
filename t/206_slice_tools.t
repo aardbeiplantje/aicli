@@ -175,23 +175,29 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
 {
     fresh();
     ok($tools::TOOLS->{slice_calibrate}{job}, "slice_calibrate is a job");
-    my ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 6]);
+    my ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 8]);
     is($err, undef, "make") or diag $err;
     is_deeply(args_of(), ['calibrate', '--dir', "$ws/slices", '--resin', 'my-abs', '--layer', '0.05'], "make: the arguments");
     mkdir "$ws/slices/calib-x"; write_file("$ws/slices/calib-x/calib.json", '{}');
-    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', 'none', 'ok', 'arms to 4 mm']);
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', 'none', '', '', 'ok', 'arms to 4 mm']);
     is($err, undef, "apply") or diag $err;
     is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"cantilever_mm":4,"hole_d_mm":"none","notes":"arms to 4 mm","pin_d_mm":0.5,"plate":"ok"}'], "apply: survived as JSON");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', '0.8', '30', 'none', 'ok', '']);
+    is($err, undef, "apply v2") or diag $err;
+    is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"cantilever_mm":4,"hole_d_mm":0.8,"island_mm2":"none","pin_d_mm":0.5,"plate":"ok","slope_deg":30}'], "apply v2: slope_deg and island_mm2 in survived");
     for my $bad (
-        [['', '', '', 'calib-x', '4', '', '', 'fine'], qr/plate is ok, under/],
-        [['', '', '', 'calib-x', 'long', '', '', 'ok'], qr/cantilever_mm is a size/],
-        [['', '', '', 'nope', '', '', '', 'ok'], qr/no calibration plate/],
-        [['x', '', '', 'calib-x', '', '', '', 'ok'], qr/not both/],
+        [['', '', '', 'calib-x', '4', '', '', '', '', 'fine'], qr/plate is ok, under/],
+        [['', '', '', 'calib-x', 'long', '', '', '', '', 'ok'], qr/cantilever_mm is a size/],
+        [['', '', '', 'calib-x', '', '', '', 'steep', '', 'ok'], qr/slope_deg is a size/],
+        [['', '', '', 'calib-x', '', '', '', '', 'big', 'ok'], qr/island_mm2 is a size/],
+        [['', '', '', '', '', '', '', '30'], qr/go with job/],
+        [['', '', '', 'nope', '', '', '', '', '', 'ok'], qr/no calibration plate/],
+        [['x', '', '', 'calib-x', '', '', '', '', '', 'ok'], qr/not both/],
         [['', '', '', '', '4'], qr/go with job/],
         [['', '', '9'], qr/layer must be/],
     ){
         unlink "$ws/stub.log";
-        my (undef, $e) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', [@{$bad->[0]}, ('') x (9 - @{$bad->[0]})]);
+        my (undef, $e) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', [@{$bad->[0]}, ('') x (11 - @{$bad->[0]})]);
         like($e // '', $bad->[1], "refused: @{$bad->[0]}");
         ok(!-e "$ws/stub.log", "nothing ran");
     }
