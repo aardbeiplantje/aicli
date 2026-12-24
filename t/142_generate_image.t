@@ -468,7 +468,7 @@ ok(!defined tools::offered_file('bash', ['ls'], $ws), "a tool that writes no fil
 
 # ---------------------------------------------------------------------------
 # an edit: a picture of the workspace goes to POST /v1/images/edits in base64, with the prompt and the size; the output keeps the
-# picture's shape; the model is flux2-klein-4b (the default), flux2-klein-9b-nvfp4 or qwen-image-2.1 (the models that edit here); the arguments are checked
+# picture's shape; the model is flux2-klein-4b (the default), another FLUX.2 model or qwen-image-2.1 (the models that edit here); the arguments are checked
 # before anything is asked
 
 my $edit_ws = workspace();
@@ -525,11 +525,30 @@ my $edit_ws = workspace();
 }
 {
     my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', 'input.png']);
-    like($err // '', qr/an edit takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2\.1/, "an edit with another model is refused");
-    # the BF16 FLUX.2 9B and dev models do not edit here yet: refused before anything is asked
-    for my $model (qw(flux2-klein-9b flux2-dev)) {
-        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', $model, 'input.png']);
-        like($err // '', qr/an edit takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2\.1 .*model is '\Q$model\E'/, "an edit with $model is refused");
+    like($err // '', qr/an edit takes flux2-klein-4b, .*model is 'z-image-turbo'/, "an edit with another model is refused");
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'qwen-image-1', 'input.png']);
+    like($err // '', qr/an edit takes .*flux2-dev or qwen-image-2\.1 .*model is 'qwen-image-1'/, "an edit with qwen-image-1 is refused");
+    # flux2-dev and the BF16 FLUX.2 9B: the edit is a job of the service (minutes), with the picture; dev keeps the picture's own size
+    for my $c (['flux2-dev', '', undef, '1x1'], ['flux2-dev', '512x512', '512x512', '512x512'], ['flux2-klein-9b', '', '1024x1024', '1024x1024']) {
+        my ($model, $size, $sent, $shown) = @$c;
+        my $saved = $REPLY;
+        $REPLY = sub {
+            my ($r) = @_;
+            return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_e', status => 'queued'})} if $r->{method} eq 'post';
+            return {code => 200, error => undef, headers => {}, body => $PNG} if $r->{url} =~ m{/content\z};
+            return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'img_e', status => 'completed', options => {edit => \1}})};
+        };
+        local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+        @REQ = ();
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['make it blue', "job-$model$size.png", $size, '', '9', $model, 'input.png']);
+        ok(!$err, "an edit with $model is made") or diag($err);
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is($post->{url}, 'http://img.test:8000/rocm/v1/images/jobs', "  as a job of the service");
+        my $b = $J->decode($post->{data});
+        is(MIME::Base64::decode_base64($b->{image} // ''), $PNG, "  with the picture");
+        is($b->{size}, $sent, "  and its size ".($sent // "left to the service (the picture's own)"));
+        like($res // '', qr/wrote job-\Q$model$size\E\.png: \Q$shown\E, seed 9, \d+ bytes \(\Q$model\E, an edit of input\.png\)/, "  the result names the edit");
+        $REPLY = $saved;
     }
     ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', '', 'missing.png']);
     like($err // '', qr/no such file: missing\.png/, "an edit of a missing picture is refused");
@@ -619,6 +638,8 @@ my $edit_ws = workspace();
              "a lora that fits none is refused with the list of them");
         ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'turbo-comfyui']);
         like($err // '', qr/lora: the LoRAs are for flux2-dev/, "a lora is refused for another model");
+        ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'flux2-dev', 'input.png', '', '', 'turbo']);
+        like($err // '', qr/an edit takes no LoRA: leave lora empty/, "an edit with a lora is refused");
         # the turbo recipe has its own 8 steps: another number contradicts it, and nothing is asked of the service
         for my $l ('turbo', 'flux2-dev') {
             my $before = scalar @REQ;
