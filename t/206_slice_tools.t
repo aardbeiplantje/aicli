@@ -192,9 +192,12 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
 {
     fresh();
     ok($tools::TOOLS->{slice_calibrate}{job}, "slice_calibrate is a job");
-    my ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 9]);
+    my ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 11]);
     is($err, undef, "make") or diag $err;
     is_deeply(args_of(), ['calibrate', '--dir', "$ws/slices", '--resin', 'my-abs', '--layer', '0.05'], "make: the arguments");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', ('') x 9, 'yes', '']);
+    is($err, undef, "make a matrix") or diag $err;
+    is_deeply(args_of(), ['calibrate', '--matrix', '--dir', "$ws/slices"], "make a matrix: --matrix");
     mkdir "$ws/slices/calib-x"; write_file("$ws/slices/calib-x/calib.json", '{}');
     ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', 'none', '', '', '', 'ok', 'arms to 4 mm']);
     is($err, undef, "apply") or diag $err;
@@ -205,7 +208,17 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', '0.8', '30', '36', '0.4', 'ok', '']);
     is($err, undef, "apply v3") or diag $err;
     is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"cantilever_mm":4,"hole_d_mm":0.8,"island_mm2":36,"pin_d_mm":0.5,"plate":"ok","slope_deg":30,"wall_mm":0.4}'], "apply v3: wall_mm in survived");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', ('') x 6, 'ok', 'T4 is sharp', '', 'T4']);
+    is($err, undef, "apply a matrix") or diag $err;
+    is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"notes":"T4 is sharp","plate":"ok","tile":"T4"}'], "apply a matrix: tile and plate");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', ('') x 6, 'all_same', '', '', '']);
+    is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"plate":"all_same"}'], "apply a matrix: all_same, no tile");
     for my $bad (
+        [['', '', '', 'calib-x', ('') x 6, 'under', '', '', 'T4'], qr/tile goes with plate ok/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', 'T9'], qr/tile is T1 to T8/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', 'yes', ''], qr/matrix goes with making/],
+        [['', '', '', '', ('') x 8, 'maybe', ''], qr/matrix is yes or empty/],
+        [['', '', '', '', ('') x 8, '', 'T4'], qr/go with job/],
         [['', '', '', 'calib-x', '4', '', '', '', '', '', 'fine'], qr/plate is ok, under/],
         [['', '', '', 'calib-x', 'long', '', '', '', '', '', 'ok'], qr/cantilever_mm is a size/],
         [['', '', '', 'calib-x', '', '', '', 'steep', '', '', 'ok'], qr/slope_deg is a size/],
@@ -219,7 +232,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
         [['', '', '9'], qr/layer must be/],
     ){
         unlink "$ws/stub.log";
-        my (undef, $e) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', [@{$bad->[0]}, ('') x (12 - @{$bad->[0]})]);
+        my (undef, $e) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', [@{$bad->[0]}, ('') x (14 - @{$bad->[0]})]);
         like($e // '', $bad->[1], "refused: @{$bad->[0]}");
         ok(!-e "$ws/stub.log", "nothing ran");
     }
