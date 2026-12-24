@@ -32,6 +32,7 @@ plan) printf '{"ok":true,"clean":true,"plan_hash":"0123456789abcdef","files":["s
 export) printf '{"ok":true,"layers":10,"files":["slices/cube/cube.goo"]}\n'; printf g > slices/cube/cube.goo ;;
 profiles) printf '{"ok":true,"resins":["default"]}\n' ;;
 calibrate) printf '{"ok":true,"files":["slices/calib-default-0.03/report.html"]}\n' ;;
+datasheet) printf '{"ok":true,"found":{"wavelength_nm":{"value":405,"line":"Wavelength 405 nm \302\261 5, 25 \342\204\203, 3 \302\265m","n":7}},"missing":["exposure"]}\n' ;;
 esac
 SH
 
@@ -155,8 +156,24 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['new', 'my-abs', 'default', '{"name":"x","density_g_ml":1.1}', 'yes']);
     is($err, undef, "new") or diag $err;
     is_deeply(args_of(), ['profiles', '--new', 'my-abs', '--from', 'default', '--data', '{"density_g_ml":1.1,"name":"x"}', '--replace'], "new: the data as JSON");
+    mkdir "$ws/slices"; mkdir "$ws/slices/tds";
+    write_file("$ws/slices/tds/abs.pdf", "%PDF-1.7\n");
+    write_file("$ws/tds.pdf", "%PDF-1.7\n");
+    write_file("$ws/slices/tds/abs.txt", "Wavelength 405 nm\n");
+    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['datasheet', '', '', '', '', 'slices/tds/abs.pdf', 'https://cdn.example/abs.pdf']);
+    is($err, undef, "datasheet") or diag $err;
+    is_deeply(args_of(), ['datasheet', '--pdf', "$ws/slices/tds/abs.pdf", '--url', 'https://cdn.example/abs.pdf'], "datasheet: a .pdf is --pdf, with its url");
+    like($res, qr/"line":"Wavelength 405 nm \xc2\xb1 5, 25 \xe2\x84\x83, 3 \xc2\xb5m"/, "datasheet: stl2goo's UTF-8 comes back as the same UTF-8 bytes");
+    ok(!utf8::is_utf8($res), "datasheet: the result is bytes, as a tool's result is");
+    ($res, $err) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', ['datasheet', '', '', '', '', 'slices/tds/abs.txt']);
+    is_deeply(args_of(), ['datasheet', '--text', "$ws/slices/tds/abs.txt"], "datasheet: another file is --text, no url");
     for my $bad (
-        [['drop'], qr/action is list, printer, resin or new/],
+        [['drop'], qr/action is list, printer, resin, datasheet or new/],
+        [['datasheet'], qr/give path/],
+        [['datasheet', '', '', '', '', 'none.pdf'], qr/not a file/],
+        [['datasheet', '', '', '', '', '../x.pdf'], qr/outside of the workspace/],
+        [['datasheet', '', '', '', '', 'tds.pdf', 'ftp://x/y.pdf'], qr/url is an http or https URL/],
+        [['resin', 'default', '', '', '', 'tds.pdf'], qr/path and url go with datasheet/],
         [['resin', ''], qr/give the id/],
         [['resin', '../x'], qr/profile id/],
         [['new', 'a', '', ''], qr/give data/],
@@ -165,7 +182,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
         [['new', 'a', '', '{}', 'maybe'], qr/replace is yes/],
     ){
         unlink "$ws/stub.log";
-        my (undef, $e) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', [@{$bad->[0]}, ('') x (5 - @{$bad->[0]})]);
+        my (undef, $e) = exec_tool('slice_profile', 'SLICE_PROFILE_4d9a', [@{$bad->[0]}, ('') x (7 - @{$bad->[0]})]);
         like($e // '', $bad->[1], "refused: @{$bad->[0]}");
         ok(!-e "$ws/stub.log", "nothing ran for @{$bad->[0]}");
     }

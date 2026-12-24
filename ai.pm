@@ -6859,14 +6859,16 @@ EOb
     },
     slice_profile => {
         # not a job: its child has AI_TOOL_TIMEOUT, as bash has
-        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect. For a resin with no profile: search for its data sheet (TDS) PDF, fetch it with output slices/tds/NAME.pdf, read it with read_document, then make the profile with new from the values in it",
-        syntax => "///SLICE_PROFILE_4d9a+EO_b13c+EO_7e52+EO_c08f+EO_2f6d+EO_91a4\n{{action}}\nEO_b13c[LENGTH({{action}})]\n{{id}}\nEO_7e52[LENGTH({{id}})]\n{{from}}\nEO_c08f[LENGTH({{from}})]\n{{data}}\nEO_2f6d[LENGTH({{data}})]\n{{replace}}\nEO_91a4[LENGTH({{replace}})]\nSLICE_PROFILE_4d9a",
+        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect. For a resin with no profile: search for its data sheet (TDS) PDF, fetch it with output slices/tds/NAME.pdf, then slice_profile datasheet with path and url; check each value against its line, add the exposure you choose (families.<printer>.layers), then slice_profile new with that data",
+        syntax => "///SLICE_PROFILE_4d9a+EO_b13c+EO_7e52+EO_c08f+EO_2f6d+EO_91a4+EO_3a6c+EO_d7f2\n{{action}}\nEO_b13c[LENGTH({{action}})]\n{{id}}\nEO_7e52[LENGTH({{id}})]\n{{from}}\nEO_c08f[LENGTH({{from}})]\n{{data}}\nEO_2f6d[LENGTH({{data}})]\n{{replace}}\nEO_91a4[LENGTH({{replace}})]\n{{path}}\nEO_3a6c[LENGTH({{path}})]\n{{url}}\nEO_d7f2[LENGTH({{url}})]\nSLICE_PROFILE_4d9a",
         properties  => {
-            "action"  => {type => "string", description => "list, printer (show a printer profile), resin (show a resin profile) or new (a new resin profile); empty for list"},
+            "action"  => {type => "string", description => "list, printer (show a printer profile), resin (show a resin profile), datasheet (the values of a resin's data sheet, each with the line it came from, and data for new) or new (a new resin profile); empty for list"},
             "id"      => {type => "string", description => "The profile id to show, or the new resin's id (lower case: a-z 0-9 . _ -, such as elegoo-abs-like-grey)"},
             "from"    => {type => "string", description => "For new: the resin it starts from; empty for default"},
             "data"    => {type => "string", description => "For new: the resin's fields as a JSON object, such as {\"name\":\"...\",\"resin\":\"...\",\"tds\":\"URL\",\"density_g_ml\":1.1,\"price_per_l\":30,\"families\":{\"elegoo-saturn-4\":{\"layers\":{\"0.05\":{\"exposure_s\":2.5}},\"bottom\":{\"layers\":5,\"exposure_s\":35}}}}. Only values the datasheet gives; the rest comes from the base"},
             "replace" => {type => "string", description => "For new: yes to overwrite a profile with that id; empty for no"},
+            "path"    => {type => "string", description => "For datasheet: the data sheet in the workspace, a .pdf or its text (such as slices/tds/NAME.pdf)"},
+            "url"     => {type => "string", description => "For datasheet: the URL it was fetched from (kept as the profile's source); empty for none"},
         },
         required => [],
         available => sub {tools::_stl2goo() ? 1 : 0},
@@ -9819,9 +9821,17 @@ sub slice_plan_2c8f {
 # slice_profile: list, show, or a new resin from a datasheet (checked by stl2goo)
 sub slice_profile_4d9a {
     my ($t_args) = @_;
-    my ($action, $id, $from, $data, $replace) = map {utils::trim($t_args->[$_] // '')} 0 .. 4;
+    my ($action, $id, $from, $data, $replace, $path, $url) = map {utils::trim($t_args->[$_] // '')} 0 .. 6;
     $action = lc($action || 'list');
-    die "action is list, printer, resin or new: $action\n" unless $action =~ m/\A(?:list|printer|resin|new)\z/;
+    die "action is list, printer, resin, datasheet or new: $action\n" unless $action =~ m/\A(?:list|printer|resin|datasheet|new)\z/;
+    die "path and url go with datasheet\n" if $action ne 'datasheet' and (length $path or length $url);
+    if($action eq 'datasheet'){
+        die "give path: the data sheet in the workspace (a .pdf or a text)\n" unless length $path;
+        my $f = _slice_path($path);
+        die "not a file: $f\n" unless -f $f;
+        die "url is an http or https URL: $url\n" if length $url and $url !~ m{\Ahttps?://[^\s/]+\S*\z}i;
+        return _stl2goo_run('datasheet', ($f =~ m/\.pdf\z/i ? '--pdf' : '--text'), $f, (length $url ? ('--url', $url) : ()));
+    }
     die "the id is a profile id (a-z 0-9 . _ -): $id\n" if length $id and $id !~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
     die "the base is a resin profile id (a-z 0-9 . _ -): $from\n" if length $from and $from !~ m/\A[a-z0-9][a-z0-9._-]{0,63}\z/;
     return _stl2goo_run('profiles') if $action eq 'list';
