@@ -6839,8 +6839,8 @@ EOb
     slice_calibrate => {
         job => 1,
         timeout => 900, # AI_SLICE_CALIBRATE_TIMEOUT
-        description => "the calibration plate of a resin (once per resin and layer height): without job, stl2goo makes slices/calib-RESIN-LAYER with the plate's .goo and a report with a labelled drawing (arms 1-10 mm, pins 0.3-1.5 mm, holes 0.5-2.5 mm; a v2 plate also ramps 10-45 deg and islands 4-144 mm2). The user prints it and sends one photo from above. Look at it (the image tool), then call again with job and what survived: the longest arm that is whole (and every shorter one), the thinnest pin that stands (and every thicker one), the smallest open hole (and every bigger one), on a v2 plate also the shallowest whole ramp (and every steeper one) and the largest island still on its tip (and every smaller one), each a size from the report or none, and how the plate printed: ok, under (soft or missing features), over (closed holes, bloated edges) or adhesion (the base came off the build plate). Tell the user what you read and let them confirm before you give it. stl2goo writes the constants into the resin profile (or, for a plate that printed wrong, changes the exposure for a new plate)",
-        syntax => "///SLICE_CALIBRATE_6b2e+EO_d41a+EO_3c97+EO_a58e+EO_17f0+EO_e2c3+EO_5d84+EO_9a1b+EO_7b3d+EO_e81f+EO_c6e7+EO_40fd\n{{printer}}\nEO_d41a[LENGTH({{printer}})]\n{{resin}}\nEO_3c97[LENGTH({{resin}})]\n{{layer}}\nEO_a58e[LENGTH({{layer}})]\n{{job}}\nEO_17f0[LENGTH({{job}})]\n{{cantilever_mm}}\nEO_e2c3[LENGTH({{cantilever_mm}})]\n{{pin_d_mm}}\nEO_5d84[LENGTH({{pin_d_mm}})]\n{{hole_d_mm}}\nEO_9a1b[LENGTH({{hole_d_mm}})]\n{{slope_deg}}\nEO_7b3d[LENGTH({{slope_deg}})]\n{{island_mm2}}\nEO_e81f[LENGTH({{island_mm2}})]\n{{plate}}\nEO_c6e7[LENGTH({{plate}})]\n{{notes}}\nEO_40fd[LENGTH({{notes}})]\nSLICE_CALIBRATE_6b2e",
+        description => "the calibration plate of a resin (once per resin and layer height): without job, stl2goo makes slices/calib-RESIN-LAYER with the plate's .goo and a report with a labelled drawing (arms 1-10 mm, pins 0.3-1.5 mm, holes 0.5-2.5 mm; a v2 plate also ramps 10-45 deg and islands 4-144 mm2, a v3 plate also walls 0.2-1.2 mm). The user prints it and sends one photo from above. Look at it (the image tool), then call again with job and what survived: the longest arm that is whole (and every shorter one), the thinnest pin that stands (and every thicker one), the smallest open hole (and every bigger one), on a v2 plate also the shallowest whole ramp (and every steeper one) and the largest island still on its tip (and every smaller one), on a v3 plate also the thinnest whole wall (and every thicker one), each a size from the report or none, and how the plate printed: ok, under (soft or missing features), over (closed holes, bloated edges) or adhesion (the base came off the build plate). Tell the user what you read and let them confirm before you give it. stl2goo writes the constants into the resin profile (or, for a plate that printed wrong, changes the exposure for a new plate)",
+        syntax => "///SLICE_CALIBRATE_6b2e+EO_d41a+EO_3c97+EO_a58e+EO_17f0+EO_e2c3+EO_5d84+EO_9a1b+EO_7b3d+EO_e81f+EO_4c19+EO_c6e7+EO_40fd\n{{printer}}\nEO_d41a[LENGTH({{printer}})]\n{{resin}}\nEO_3c97[LENGTH({{resin}})]\n{{layer}}\nEO_a58e[LENGTH({{layer}})]\n{{job}}\nEO_17f0[LENGTH({{job}})]\n{{cantilever_mm}}\nEO_e2c3[LENGTH({{cantilever_mm}})]\n{{pin_d_mm}}\nEO_5d84[LENGTH({{pin_d_mm}})]\n{{hole_d_mm}}\nEO_9a1b[LENGTH({{hole_d_mm}})]\n{{slope_deg}}\nEO_7b3d[LENGTH({{slope_deg}})]\n{{island_mm2}}\nEO_e81f[LENGTH({{island_mm2}})]\n{{wall_mm}}\nEO_4c19[LENGTH({{wall_mm}})]\n{{plate}}\nEO_c6e7[LENGTH({{plate}})]\n{{notes}}\nEO_40fd[LENGTH({{notes}})]\nSLICE_CALIBRATE_6b2e",
         properties  => {
             "printer"       => {type => "string", description => "To make a plate: the printer profile; empty for elegoo-saturn-4"},
             "resin"         => {type => "string", description => "To make a plate: the resin profile; empty for default"},
@@ -6851,6 +6851,7 @@ EOb
             "hole_d_mm"     => {type => "string", description => "After the photo: the smallest open hole (row C) with every bigger one open: 0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5 or none"},
             "slope_deg"     => {type => "string", description => "After the photo, plate v2: the shallowest ramp (row D) whose unsupported underside came out smooth and whole, with every steeper ramp whole too: 10, 15, 20, 25, 30, 35, 40, 45 (degrees from level) or none; empty for a v1 plate (no row D)"},
             "island_mm2"    => {type => "string", description => "After the photo, plate v2: the largest island (row E) still on its one support tip, with every smaller one there too: 4, 9, 16, 25, 36, 64, 100, 144 (mm2) or none; empty for a v1 plate (no row E)"},
+            "wall_mm"       => {type => "string", description => "After the photo, plate v3: the thinnest wall (row F) standing whole to its full height, with every thicker one whole too: 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2 or none; empty for a v1 or v2 plate (no row F)"},
             "plate"         => {type => "string", description => "After the photo: ok, under, over or adhesion"},
             "notes"         => {type => "string", description => "After the photo: what you saw, in a few sentences, for the report"},
         },
@@ -9848,14 +9849,14 @@ sub slice_profile_4d9a {
 # slice_calibrate: make the plate, or (with job) give what survived on the photo
 sub slice_calibrate_6b2e {
     my ($t_args) = @_;
-    my ($printer, $resin, $layer, $job, $cant, $pin, $hole, $slope, $island, $plate, $notes) = map {utils::trim($t_args->[$_] // '')} 0 .. 10;
+    my ($printer, $resin, $layer, $job, $cant, $pin, $hole, $slope, $island, $wall, $plate, $notes) = map {utils::trim($t_args->[$_] // '')} 0 .. 11;
     if(length $job){
         die "give printer, resin and layer to make a plate, or job with what survived, not both\n" if length $printer or length $resin or length $layer;
         my $dir = _slice_path($job =~ m{/} ? $job : "slices/$job");
         die "no calibration plate $dir (no calib.json): make it with slice_calibrate first\n" unless -f "$dir/calib.json";
         die "plate is ok, under, over or adhesion: $plate\n" unless $plate =~ m/\A(?:ok|under|over|adhesion)\z/;
         my %s = (plate => $plate);
-        for ([cantilever_mm => $cant], [pin_d_mm => $pin], [hole_d_mm => $hole], [slope_deg => $slope], [island_mm2 => $island]){
+        for ([cantilever_mm => $cant], [pin_d_mm => $pin], [hole_d_mm => $hole], [slope_deg => $slope], [island_mm2 => $island], [wall_mm => $wall]){
             my ($k, $v) = @$_;
             next unless length $v;
             die "$k is a size from the report (a number) or none: $v\n" unless $v =~ m/\A(?:none|\d+(?:\.\d+)?)\z/;
@@ -9864,7 +9865,7 @@ sub slice_calibrate_6b2e {
         $s{notes} = $notes if length $notes;
         return _stl2goo_run('calibrate', '--job', $dir, '--survived', $::JSON->encode(\%s));
     }
-    die "cantilever_mm, pin_d_mm, hole_d_mm, slope_deg, island_mm2 and plate go with job (after the photo)\n" if grep {length} $cant, $pin, $hole, $slope, $island, $plate;
+    die "cantilever_mm, pin_d_mm, hole_d_mm, slope_deg, island_mm2, wall_mm and plate go with job (after the photo)\n" if grep {length} $cant, $pin, $hole, $slope, $island, $wall, $plate;
     die "the printer must be a profile id such as elegoo-saturn-4: $printer\n" if length $printer and $printer !~ m/\A[a-z0-9._-]{1,64}\z/;
     die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
     die "the layer must be from 0.01 to 0.2 mm: $layer\n" if length $layer and ($layer !~ m/\A\d*\.?\d+\z/ or $layer < 0.01 or $layer > 0.2);
