@@ -6752,7 +6752,7 @@ EOb
     },
     openscad => {
         # not a job: a render takes a second or so, and the model needs the errors at once; its child has AI_TOOL_TIMEOUT
-        description => "render an OpenSCAD file (.scad) of the workspace to an STL for a 3D printer, and check it. Write the .scad with the write tool first. The result has OpenSCAD's errors and warnings with their lines (correct the file and call again), the size in mm, the volume, the number of separate bodies (more than expected: parts that float or do not touch), closed cavities, and a picture NAME.png with four views (from above, from behind and below, front, top): look at it before you say the part is right. Millimetres, z up, the flat side on z = 0. Put the dimensions in variables at the top, overlap solids that are joined, let cuts stick out 0.01 mm or more, and leave a gap between parts that fit together (about 0.2 mm). For an object of several parts, choose the part by a variable and render each to its own output with defines. For a computed shape (a maze, a pattern of many points), write a program that writes the .scad. The BOSL2 library is installed: include <BOSL2/std.scad>, then such as include <BOSL2/threading.scad>. Never compute a screw thread yourself: trapezoidal_threaded_rod(d=outside diameter, l=length, pitch=4, thread_depth=1.5, thread_angle=30, blunt_start=false, anchor=BOTTOM) is a solid rod with a thread, d over its crests: the rod itself is the neck of a jar (union it on the body, then bore the jar narrower than d - 2*thread_depth). The cap is a wider cylinder minus the same rod with internal=true and \$slop=half of the clearance, and nothing else: a plain bore as wide as d would cut its thread away. Also screws.scad (screw(\"M4\", length=12), screw_hole, nut), joiners.scad (dovetail, snap_pin, rabbit_clip), hinges.scad, gears.scad, bottlecaps.scad. Parts that go together: check them with openscad_fit",
+        description => "render an OpenSCAD file (.scad) of the workspace to an STL for a 3D printer, and check it. Write the .scad with the write tool first. The result has OpenSCAD's errors and warnings with their lines (correct the file and call again), the size in mm, the volume, the number of separate bodies (more than expected: parts that float or do not touch), closed cavities, and a picture NAME.png with four views (from above, from behind and below, front, top): look at it before you say the part is right. Millimetres, z up, the flat side on z = 0. Put the dimensions in variables at the top, overlap solids that are joined, let cuts stick out 0.01 mm or more, add what sticks into a hole (a nub, a rib) after the hole is cut (difference() of the whole would cut it away too), and leave a gap between parts that fit together (about 0.2 mm). For an object of several parts, choose the part by a variable and render each to its own output with defines. For a computed shape (a maze, a pattern of many points), write a program that writes the .scad. The BOSL2 library is installed: include <BOSL2/std.scad>, then such as include <BOSL2/threading.scad>. Never compute a screw thread yourself: trapezoidal_threaded_rod(d=outside diameter, l=length, pitch=4, thread_depth=1.5, thread_angle=30, blunt_start=false, anchor=BOTTOM) is a solid rod with a thread, d over its crests: the rod itself is the neck of a jar (union it on the body, then bore the jar narrower than d - 2*thread_depth). The cap is a wider cylinder minus the same rod with internal=true and \$slop=half of the clearance, and nothing else: a plain bore as wide as d would cut its thread away. Also screws.scad (screw(\"M4\", length=12), screw_hole, nut), joiners.scad (dovetail, snap_pin, rabbit_clip), hinges.scad, gears.scad, bottlecaps.scad. Parts that go together: check them with openscad_fit",
         syntax => "///OPENSCAD_3e7d+EO_b84c+EO_16fa+EO_d5e9\n{{input}}\nEO_b84c[LENGTH({{input}})]\n{{output}}\nEO_16fa[LENGTH({{output}})]\n{{defines}}\nEO_d5e9[LENGTH({{defines}})]\nOPENSCAD_3e7d",
         properties  => {
             "input"   => {type => "string", description => "The .scad file to render"},
@@ -6765,7 +6765,7 @@ EOb
     },
     openscad_fit => {
         # not a job, as openscad
-        description => "check that two parts that go together fit, from their .stl files (render each with the openscad tool first). Part 1 stays as its file has it; place is where part 2 goes on it when they are put together (the files lie as they are printed, so a lid printed upside down is turned back). The result says whether they overlap (how much and where) or how far part 2 can move each way before they touch, which is the clearance, and whether it is held along z (a screw cap must be, a lid that lifts off must not). A part centred on its own z axis (a screw cap) is tried at every turn about it, so a thread needs no turn worked out. Millimetres, as in the .stl files",
+        description => "check that two parts that go together fit, from their .stl files (render each with the openscad tool first). Part 1 stays as its file has it; place is where part 2 goes on it when they are put together (the files lie as they are printed, so a lid printed upside down is turned back). The result says whether they overlap (how much and where) or how far part 2 can move each way before they touch, which is the clearance, how far it can turn (a nub or a key in its groove stops it: a part that turns freely has none there), and whether it is held along z (a screw cap must be, a lid that lifts off must not). It looks at one place: check a part that moves in the other (a nub in a track, a slider) at several, its corners too. A part centred on its own z axis (a screw cap) is tried at every turn about it, so a thread needs no turn worked out. Millimetres, as in the .stl files",
         syntax => "///OPENSCAD_FIT_5c1e+EO_4a90+EO_e27c+EO_71b3\n{{part1}}\nEO_4a90[LENGTH({{part1}})]\n{{part2}}\nEO_e27c[LENGTH({{part2}})]\n{{place}}\nEO_71b3[LENGTH({{place}})]\nOPENSCAD_FIT_5c1e",
         properties  => {
             "part1" => {type => "string", description => "The .stl file of the part that stays, such as box.stl"},
@@ -9571,6 +9571,15 @@ sub openscad_fit_5c1e {
                 }
                 push @{$r{play}}, [$side[$i][0], $free, $stop];
             }
+            # how far it turns each way: every 5 degrees all round, so that a nub in a groove is not stepped over
+            if($centred){
+                my @deg = (1, 2, map {5 * $_} 1 .. 71);
+                my $t = $pass->(map {my $s = $_; map {[0, 0, 0, $r{turn} + $s * $_]} @deg} 1, -1);
+                for my $i (0, 1){
+                    my ($hit) = grep {$t->[$i * @deg + $_]{volume} > $FIT_NONE} 0 .. $#deg;
+                    push @{$r{turns}}, defined $hit ? [$hit ? $deg[$hit - 1] : 0, $deg[$hit]] : [360, undef];
+                }
+            }
         }
         open(my $m, '>', "$tmp/fit.json") or die "cannot write $tmp/fit.json: $!\n";
         print {$m} $::JSON->encode(\%r);
@@ -9589,6 +9598,10 @@ sub openscad_fit_5c1e {
             push @r, "how far $part2 can move before they touch, in mm: ".join(', ', map {
                 my ($side, $free, $stop) = @$_;
                 "$side ".(!defined $stop ? "$free or more" : $free ? "$free to $stop" : "0 (touches at once)")} @{$r->{play}});
+            if(my $t = $r->{turns}){
+                push @r, !defined $t->[0][1] ? "$part2 turns freely all round about its own z axis: no nub, key or thread of it is in a groove here (if it should have one, it is missing or not at this place)"
+                    : "$part2 can turn about its own z axis by ".join(' and ', map {$t->[$_][0].' to '.$t->[$_][1].(' degrees counterclockwise', ' degrees clockwise')[$_]} 0, 1).' before they touch';
+            }
             my %stop = map {$_->[0] => defined $_->[2]} @{$r->{play}};
             push @r, !(grep {$_} values %stop) ? "they are nowhere near each other: is the place right?"
                 : "along z part 2 is ".($stop{'+z'} && $stop{'-z'} ? "held both ways (a thread or a catch holds)" : $stop{'+z'} ? "free to come off downwards" : $stop{'-z'} ? "free to come off upwards" : "free both ways");

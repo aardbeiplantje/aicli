@@ -119,7 +119,20 @@ S
         like($res // $err, qr/fits jar\.stl at its place, turned \d+ degrees about its own z axis/, "the cap's turn is found");
         like($res // $err, qr/: \+x 0\.2 to 0\.3, .*\+z 0/, "its clearance");
         like($res // $err, qr/held both ways/, "the thread holds");
+        like($res // $err, qr/^cap\.stl can turn about its own z axis by \d+ to \d+ degrees counterclockwise and \d+ to \d+ degrees clockwise/m, "it stops a turn without a lift");
     }
+
+    # a nub in a groove, and the same sleeve without its nub
+    write_file("$ws/key.scad", <<'S');
+part = "core"; $fn = 64;
+if(part == "core") difference(){ cylinder(d=30, h=20); translate([13, -1.25, -1]) cube([5, 2.5, 30]); }
+else { difference(){ cylinder(d=38, h=20); translate([0, 0, -1]) cylinder(d=30.6, h=30); } if(part == "nub") translate([13.7, -0.95, 5]) cube([3, 1.9, 2]); }
+S
+    render('key.scad', "$_.stl", "part=\"$_\"") for qw(core nub plain);
+    ($res, $err) = fit('core.stl', 'nub.stl', '');
+    like($res // $err, qr/^nub\.stl can turn about its own z axis by 1 to 2 degrees counterclockwise and 1 to 2 degrees clockwise before they touch$/m, "a nub in its groove: it hardly turns");
+    ($res, $err) = fit('core.stl', 'plain.stl', '');
+    like($res // $err, qr/^plain\.stl turns freely all round/m, "no nub: it turns freely, said");
 }
 
 done_testing();
