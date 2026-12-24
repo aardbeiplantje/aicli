@@ -5268,7 +5268,22 @@ sub one_shot {
     local $SIG{INT} = sub {$::ABORT = 1};
     local $BUSY = 1;
     local $ONE_SHOT = 1; # one request and out: no compaction afterwards
-    my $ok = eval {chat_completion($prompt)};
+    my $ok = eval {
+        my $r = chat_completion($prompt);
+        # a job the turn started (a picture) ends with this process: it is waited for, and its result gets a turn, which may start
+        # the next one. At most AI_JOB_TURNS such turns (see jobs::wake_limit); what still runs after them is waited for all the same
+        my $turns = 0;
+        while($r and !utils::aborted() and (jobs::running() or jobs::undelivered())){
+            loop::run(sub {utils::aborted() or !jobs::running() or jobs::undelivered()});
+            last if utils::aborted();
+            if($turns++ >= jobs::wake_limit()){
+                loop::run(sub {utils::aborted() or !jobs::running()});
+                last;
+            }
+            $r = job_turn();
+        }
+        $r;
+    };
     if($@){
         log::error(${colors::red_color}.($@ =~ s/\s+\z//r).${colors::reset_color});
         return 1;
@@ -6543,13 +6558,13 @@ EOb
     },
     generate_image => {
         job => 1, # a slow tool: a job of the event loop (package jobs)
-        description => "generate an image from a text prompt with a local image model. Only the prompt is needed: leave every other field empty unless the user asked for it (empty is the model's own default). Example: 'an image with FLUX.2 dev and the turbo LoRA' is prompt, model flux2-dev, lora turbo, and nothing else. The models: flux2-klein-4b (the default: FLUX.2 klein 4B, four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), z-image-turbo (fast, about 30 seconds for 1024 x 1024), or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), flux2-klein-9b-nvfp4 or flux2-klein-9b (FLUX.2 klein 9B, the NVFP4 (4-bit) or the BF16 weights: four steps, no guidance, 1024 x 1024 by default), or flux2-dev (FLUX.2 dev, the large model: 50 steps by default, 1024 x 1024 by default), or minimax-h3-image (MiniMax-H3-Image: about two and a half minutes for 1024 x 1024) or qwen-image-1 (Qwen-Image 1: 1024 x 1024 by default and 20 steps by default, with true classifier-free guidance; about 17 minutes for 1024 x 1024 at its 20 steps). With a picture of the workspace (image) it edits that picture by the prompt instead (flux2-klein-4b, the default, flux2-klein-9b-nvfp4, or qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape; the BF16 FLUX.2 9B (flux2-klein-9b) and dev models do not edit yet). The PNG is written to the output name in the workspace. Speed: z-image-turbo is the fastest (about 30 seconds at 1024 x 1024), then flux2-klein-4b (about 40 seconds); qwen-image-2.1 and minimax-h3-image take about 2.5 minutes each at 1024 x 1024, and qwen-image-1 is the slowest (about 17 minutes at its 20 steps); the FLUX.2 9B models and flux2-dev have no time here. The models differ in their limits (the size and steps arguments give each one's); the image argument (an edit) takes only flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1, and fast is minimax-h3-image's only. Any model can expand a short prompt first (expand true: the server's chat model writes a detailed caption, which the result names; it adds a few seconds); minimax-h3-image does it by default and also picks the aspect ratio. Set expand to true when the user asks for an expanded, detailed or improved prompt. Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added, and the prompt is the user's own words for the picture, copied as written with its articles (a red cube on a table, not red cube on table). For minimax-h3-image, leave fast empty unless the user asks for the fast linears: true runs them (about twice as fast in the sampler; the picture differs a little from the exact path). Empty and false are the exact path, the server's default. The same model, prompt, size, steps and seed give the same image",
+        description => "generate an image from a text prompt with a local image model. Only the prompt is needed: leave every other field empty unless the user asked for it (empty is the model's own default). Example: 'an image with FLUX.2 dev and the turbo LoRA' is prompt, model flux2-dev, lora turbo, and nothing else. The models: flux2-klein-4b (the default: FLUX.2 klein 4B, four steps, no guidance, 1024 x 1024 by default; about 40 seconds for 1024 x 1024), z-image-turbo (fast, about 30 seconds for 1024 x 1024), or qwen-image-2.1 (finer and with a transparent background where the picture has none, up to 2048 x 2048; about 2.5 minutes for 1024 x 1024 at its 40 steps), flux2-klein-9b-nvfp4 or flux2-klein-9b (FLUX.2 klein 9B, the NVFP4 (4-bit) or the BF16 weights: four steps, no guidance, 1024 x 1024 by default), or flux2-dev (FLUX.2 dev, the large model: 28 steps by default, 1024 x 1024 by default), or minimax-h3-image (MiniMax-H3-Image: about two and a half minutes for 1024 x 1024) or qwen-image-1 (Qwen-Image 1: 1024 x 1024 by default and 20 steps by default, with true classifier-free guidance; about 17 minutes for 1024 x 1024 at its 20 steps). With a picture of the workspace (image) it edits that picture by the prompt instead (flux2-klein-4b, the default, flux2-klein-9b-nvfp4, or qwen-image-2.1: 'make the cube blue'; the output keeps the picture's shape; the BF16 FLUX.2 9B (flux2-klein-9b) and dev models do not edit yet). The PNG is written to the output name in the workspace. Speed: z-image-turbo is the fastest (about 30 seconds at 1024 x 1024), then flux2-klein-4b (about 40 seconds); qwen-image-2.1 and minimax-h3-image take about 2.5 minutes each at 1024 x 1024, and qwen-image-1 is the slowest (about 17 minutes at its 20 steps); the FLUX.2 9B models and flux2-dev have no time here. The models differ in their limits (the size and steps arguments give each one's); the image argument (an edit) takes only flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1, and fast is minimax-h3-image's only. Any model can expand a short prompt first (expand true: the server's chat model writes a detailed caption, which the result names; it adds a few seconds); minimax-h3-image does it by default and also picks the aspect ratio. Set expand to true when the user asks for an expanded, detailed or improved prompt. Set expand to false when the user asks for their prompt to be used strictly, exactly or as written: then nothing is added, and the prompt is the user's own words for the picture, copied as written with its articles (a red cube on a table, not red cube on table). For minimax-h3-image, leave fast empty unless the user asks for the fast linears: true runs them (about twice as fast in the sampler; the picture differs a little from the exact path). Empty and false are the exact path, the server's default. The same model, prompt, size, steps and seed give the same image",
         syntax => "///GENERATE_IMAGE_3a7c+EO_1d0e+EO_5b2f+EO_8c44+EO_6e91+EO_a2d7+EO_b7e4+EO_c3d9+EO_f2a9+EO_6b3f+EO_9d41+EO_4c7a\n{{prompt}}\nEO_1d0e[LENGTH({{prompt}})]\n{{output}}\nEO_5b2f[LENGTH({{output}})]\n{{size}}\nEO_8c44[LENGTH({{size}})]\n{{steps}}\nEO_6e91[LENGTH({{steps}})]\n{{seed}}\nEO_a2d7[LENGTH({{seed}})]\n{{model}}\nEO_b7e4[LENGTH({{model}})]\n{{image}}\nEO_c3d9[LENGTH({{image}})]\n{{expand}}\nEO_f2a9[LENGTH({{expand}})]\n{{fast}}\nEO_6b3f[LENGTH({{fast}})]\n{{lora}}\nEO_9d41[LENGTH({{lora}})]\n{{expand_seed}}\nEO_4c7a[LENGTH({{expand_seed}})]\nGENERATE_IMAGE_3a7c",
         properties  => {
             "prompt" => {type => "string", description => "What the image shows. With expand false: the user's own words for it, copied as written, articles included"},
             "output" => {type => "string", description => "The PNG file to write in the workspace; empty for image_<seed>.png. A file of that name already there is kept: the picture goes to the first free name (name-2.png, ...), and the result names it"},
             "size"   => {type => "string", description => "WIDTHxHEIGHT: for z-image-turbo, flux2-dev, flux2-klein-4b, flux2-klein-9b-nvfp4 and flux2-klein-9b multiples of 16 from 64 to 1024, for qwen-image-2.1 multiples of 32 from 256 to 2048, for qwen-image-1 multiples of 16 from 256 to 2048, for minimax-h3-image multiples of 32 from 256 to 2048 each side, at most 2048 x 2048 pixels; empty for 1024x1024 (minimax-h3-image: empty lets its expansion pick the aspect ratio, about one megapixel)"},
-            "steps"  => {type => "string", description => "Sampler steps, 1 to 50 for z-image-turbo, flux2-dev, flux2-klein-4b, flux2-klein-9b-nvfp4 and flux2-klein-9b, 1 to 100 for qwen-image-2.1 and qwen-image-1; empty for the model's own (9 for z-image-turbo, 50 for flux2-dev, 4 for the FLUX.2 klein models, 40 for qwen-image-2.1, 20 for qwen-image-1)"},
+            "steps"  => {type => "string", description => "Sampler steps, 1 to 50 for z-image-turbo, flux2-dev, flux2-klein-4b, flux2-klein-9b-nvfp4 and flux2-klein-9b, 1 to 100 for qwen-image-2.1 and qwen-image-1; empty for the model's own (9 for z-image-turbo, 28 for flux2-dev, 4 for the FLUX.2 klein models, 40 for qwen-image-2.1, 20 for qwen-image-1)"},
             "seed"   => {type => "string", description => "A whole number to make the same result again; empty or 'random' for a random one (the result names the seed it used: give that number to repeat it). When the user asks for a random seed, leave it empty or write random, never a number of your own"},
             "model"  => {type => "string", description => "The image model: flux2-klein-4b, z-image-turbo, qwen-image-2.1, qwen-image-1, flux2-klein-9b-nvfp4, flux2-klein-9b, flux2-dev or minimax-h3-image (or another the image service lists); empty for flux2-klein-4b. An edit (image) takes flux2-klein-4b, flux2-klein-9b-nvfp4 or qwen-image-2.1"},
             "image"  => {type => "string", description => "Leave empty for a new picture (the usual case). Only to edit a picture: a picture file of the workspace (PNG, JPEG, GIF or WebP) to edit by the prompt: the prompt says what changes, the rest stays. Empty for a new picture from the prompt. Its size sets the budget of the output (size), the output keeps the picture's shape"},
@@ -7553,8 +7568,9 @@ sub generate_image_3a7c {
     die "model: the name of an image model, such as z-image-turbo or qwen-image-2.1\n"
         if length $model and $model !~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\z/;
     # forgiving, for a small model that fills every field: what does not apply is dropped, not refused. A LoRA with no model is
-    # flux2-dev's (the one with LoRAs); 'none', 'null', '-', 'no' or 'false' is an empty field
-    $lora = '' if $lora =~ m/\A(?:no|false|0)\z/i;
+    # flux2-dev's (the one with LoRAs); 'none', 'null', '-', 'no' or 'false' is an empty field, and for the LoRA so is 'no turbo',
+    # 'without a LoRA', 'no-lora' or 'off' (looked up as a name, 'no turbo' would find the turbo LoRA)
+    $lora = '' if $lora =~ m{\A(?:no|false|0|off|disabled?|empty|(?:no|not|none|without|w/o)[\s(,:].*|(?:no|without)[-_]?(?:turbo|loras?))\z}is;
     $image = '' if $image =~ m/\A(?:no|false|0)\z/i;
     my $eff_model = length $model ? $model : length $lora ? 'flux2-dev' : 'flux2-klein-4b';
     $fast   = '' if $eff_model ne 'minimax-h3-image';
@@ -7578,7 +7594,11 @@ sub generate_image_3a7c {
         die "lora: the LoRAs are for flux2-dev (the model is '$eff_model')\n" if $eff_model ne 'flux2-dev';
         my $pick = _image_lora_pick($base, $eff_model, $lora);
         ($lora, $recipe) = ($pick->{name}, $pick->{recipe} // '');
-        $steps = '' if $recipe eq 'turbo';  # (the turbo recipe's steps are its own)
+        # the turbo recipe's steps are its own, 8. Another number says that the turbo LoRA is not what was asked (a model wrote turbo and
+        # 28 steps for 'no LoRA, 28 steps'): one of the two is wrong, and only the caller knows which
+        die "lora $lora always runs 8 steps, but steps is $steps: for $steps steps leave lora empty, for the turbo LoRA leave steps empty."
+            ." If the user asked for no LoRA, or did not name one, leave lora empty\n" if $recipe eq 'turbo' and length $steps and $steps != 8;
+        $steps = '' if $recipe eq 'turbo';
     }
     if (length $size and $eff_model eq 'minimax-h3-image') {  # the pipeline's sizes: refused here, before anything is asked
         my ($sw, $sh) = $size =~ m/\A(\d+)x(\d+)\z/ or die "size: WIDTHxHEIGHT, not '$size'\n";

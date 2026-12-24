@@ -619,10 +619,26 @@ my $edit_ws = workspace();
              "a lora that fits none is refused with the list of them");
         ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['x', '', '', '', '', 'z-image-turbo', '', '', '', 'turbo-comfyui']);
         like($err // '', qr/lora: the LoRAs are for flux2-dev/, "a lora is refused for another model");
+        # the turbo recipe has its own 8 steps: another number contradicts it, and nothing is asked of the service
+        for my $l ('turbo', 'flux2-dev') {
+            my $before = scalar @REQ;
+            ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', 'foxc.png', '', '28', '', 'flux2-dev', '', '', '', $l]);
+            like($err // '', qr/always runs 8 steps, but steps is 28: for 28 steps leave lora empty/, "lora $l with 28 steps is refused, and says how");
+            ok(!$minimax_post->($before), "  no job for it");
+        }
+        # no LoRA, in words: not looked up as a name
+        for my $l ('no turbo', 'without the turbo LoRA', 'no-lora', 'No LoRA', 'none (no LoRA)', 'off') {
+            my $before = scalar @REQ;
+            my ($r, $e) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a fox', '', '', '28', '', 'flux2-dev', '', '', '', $l]);
+            ok(!$e, "lora '$l': made") or diag($e);
+            my $post = $minimax_post->($before);
+            my $b = $post ? $J->decode($post->{data}) : {};
+            ok($post && !exists $b->{lora} && ($b->{steps} // 0) == 28, "  with no LoRA and the 28 steps");
+        }
         my $n = 0;
         for my $case (
             [['a fox', 'fox1.png', '', '', '', 'flux2-dev', '', '', '', 'turbo-comfyui'], 'the exact name'],
-            [['a fox', 'fox2.png', '', '40', '', 'flux2-dev', '/', 'false', 'false', 'flux2-dev'], "the model's name, steps 40, image /"],
+            [['a fox', 'fox2.png', '', '8', '', 'flux2-dev', '/', 'false', 'false', 'flux2-dev'], "the model's name, steps 8, image /"],
             [['a fox', '/fox3.png', '1024', '', '', 'flux2-dev', '', '', '', 'flux2-dev: turbo-comfyui'], 'model: name, an output at /'],
             [['a fox', 'fox4.png', '', '', '', '', 'none', '', '', 'turbo'], 'turbo with no model'],
         ) {

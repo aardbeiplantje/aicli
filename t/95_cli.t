@@ -57,6 +57,42 @@ my $bash = sub {"///BASH_7c48+EO_dfd7\n$_[0]\nEO_dfd7\nBASH_7c48\n"};
     TestAI::capture {$r = ai::one_shot("stop")};
     is($r, 130, "one_shot: 130 when interrupted");
     $::ABORT = 0;
+
+    # a job the turn started is waited for, and its result gets a turn of its own before -p exits
+    my $job = sub {
+        my ($secs) = @_;
+        return sub {
+            my ($cb) = @_;
+            jobs::start('generate_image', {start => sub { my ($done) = @_; loop::timer($secs, sub {$done->("made x.png")}); return },
+                finish => sub {$_[0]}, cancel => sub {return}});
+            $cb->(undef, $_) for TestAI::content("started"), TestAI::done();
+            return "";
+        };
+    };
+    TestAI::mock_http($job->(0.3), $ok->("the file is x.png"));
+    $out = TestAI::capture {$r = ai::one_shot("a picture")};
+    is($r, 0, "one_shot with a job: 0");
+    like($out, qr/the file is x\.png/, "one_shot with a job: the answer after its result is printed");
+    is(scalar(@TestAI::REQUESTS), 2, "one_shot with a job: one turn for the result");
+    like($TestAI::REQUESTS[1]{data}, qr/\[job J\d+ \(generate_image\): done\]/, "one_shot with a job: the result is in it");
+    is(jobs::running(), 0, "one_shot with a job: none runs any more");
+    # interrupted while it waits: 130, and no turn
+    TestAI::mock_http($job->(30));
+    loop::timer(0.3, sub {$::ABORT = 1});
+    my $t0 = Time::HiRes::time();
+    TestAI::capture {$r = ai::one_shot("a picture")};
+    is($r, 130, "one_shot with a job, interrupted: 130");
+    cmp_ok(Time::HiRes::time() - $t0, '<', 10, "one_shot with a job, interrupted: at once");
+    $::ABORT = 0;
+    TestAI::capture {jobs::end_local()};
+    # AI_JOB_TURNS 0: the job is waited for, with no turn
+    {
+        local $::ORIG_ENV{AI_JOB_TURNS} = 0;
+        TestAI::mock_http($job->(0.2));
+        TestAI::capture {$r = ai::one_shot("a picture")};
+        is($r, 0, "one_shot with a job, no turns for jobs: 0");
+        is(jobs::running(), 0, "one_shot with a job, no turns for jobs: waited for");
+    }
 }
 
 # which session belongs to a directory

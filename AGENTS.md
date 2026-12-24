@@ -826,7 +826,9 @@ removed on request: `/session delete`, `/session prune` (asks via
 `ai::confirm()`), `AI_SESSION_KEEP_DAYS`. `use_session()` notes the
 working directory in `cwd`; `last_session()` finds the most recent session of
 a directory for `-c`. `chat_completion()` returns true when the turn ended
-with an answer, `one_shot()` makes the exit code of `-p` out of that.
+with an answer, `one_shot()` makes the exit code of `-p` out of that. It waits
+for the jobs the turn started and gives their results a turn (`job_turn()`), at
+most `AI_JOB_TURNS` of them.
 
 ## Providers
 
