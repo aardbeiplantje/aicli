@@ -323,7 +323,7 @@ The slow tools (`convert`, `slice_inspect`, `slice_plan`, `slice_export`, `slice
 | `grep` | search files | `exec grep -rn` in a forked child, no shell |
 | `bash` | a shell script | temp file, `exec bash` in a forked child |
 | `perl` | Perl code, with the modules of the image (PDL, Audio::Wav) | `eval` in a forked child, or `Safe->reval` with `AI_PERL_SAFE` (no modules there) |
-| `fetch` | a web page as text, links as `[text](url)` | async HTTP in the event loop |
+| `fetch` | a web page as text, links as `[text](url)`; with `output`, a PDF or a text saved in the workspace instead (such as a resin's data sheet; a name taken gets the next free one, the file is offered on the page) | async HTTP in the event loop |
 | `search` | web search through your SearXNG instance | async HTTP, only offered with `AI_SEARXNG_URL` |
 | `thinking` | set how long the model thinks, from its next request on (the next steps of this answer too): `off`, `low`, `medium`, `high` or `default`; kept for the session, the page's menu shows it | the session's `thinking` file, main chat only (terminal and web) |
 | `theme` | switch the colours of the web interface to one of its names (a look only, for this page); only in the web interface | an event to the page, main chat only |
@@ -936,6 +936,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_SEARCH_RESULTS` | results per search | 8 |
 | `AI_WEB_TIMEOUT` | seconds for a web request | 30 |
 | `AI_WEB_MAX_SIZE` | max bytes of a fetched page, the rest is cut | 2000000 |
+| `AI_WEB_SAVE_MAX` | max bytes of a file `fetch` saves (`output`); a larger one is refused, never saved in part | 20000000 |
 | `AI_WEB_MAX_TEXT` | max bytes of a fetched page's text given to the model (its head is kept, at a space, and the cut is said); a page stays in the chat, and a large one makes the prefill long. 0: no cut | 20000 |
 | `AI_WEB_USER_AGENT`, `AI_WEB_LANGUAGE` | User-Agent and Accept-Language of `fetch` | |
 | `DEBUG`, `AI_LOG` | debug logging, and a file for it | 0, stderr |

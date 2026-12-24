@@ -589,7 +589,9 @@ changes older messages, when the context window is nearly full.
 B<fetch> and B<search> are HTTP requests in the event loop of the program,
 like the requests to the model: they don't block anything, several can run at
 once, they end at B<AI_WEB_TIMEOUT> or on ctrl-C, and a page is cut at
-B<AI_WEB_MAX_SIZE>. The API key is never sent with them.
+B<AI_WEB_MAX_SIZE>. The API key is never sent with them. B<fetch> with an
+B<output> saves a PDF or a text in the workspace instead, up to
+B<AI_WEB_SAVE_MAX> bytes.
 
 Each kind of request has its own proxy: B<AI_PROXY> for the LLM API,
 B<AI_WEB_PROXY> for B<fetch> (both fall back to B<HTTPS_PROXY> and
@@ -1433,6 +1435,11 @@ Number of results of a search. Default: 8
 
 Seconds a web request may take, and the number of bytes after which a page is
 cut. Default: 30, 2000000
+
+=item B<AI_WEB_SAVE_MAX>
+
+The most bytes of a file B<fetch> saves (its B<output>); a larger one is
+refused, nothing is saved. Default: 20000000
 
 =item B<AI_WEB_USER_AGENT>, B<AI_WEB_LANGUAGE>
 

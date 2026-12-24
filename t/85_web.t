@@ -175,6 +175,65 @@ sub mock_web {
     }
 }
 
+# fetch with output: a PDF or a text saved whole in the workspace
+{
+    my $tmp = TestAI::setup(AI_WEB_PROXY => "http://web-proxy:8080");
+    my $ws = "$tmp/work";
+    mkdir $ws or die "work: $!";
+    ai::set_workspace($ws);
+    chdir($ws) or die "chdir: $!";
+    my $pdf = "%PDF-1.7\n".("\x00\xff" x 50)."\n%%EOF\n";
+    mock_web(
+        "https://cdn.example/tds.pdf"   => {type => "application/pdf", body => $pdf},
+        "https://cdn.example/oct.pdf?x=1" => {type => "application/octet-stream", body => $pdf},
+        "https://cdn.example/oct"       => {type => "application/octet-stream", body => $pdf},
+        "https://cdn.example/notes"     => {type => "text/plain; charset=utf-8", body => "exposure 2.5 s\n"},
+        "https://cdn.example/page"      => {type => "text/html", body => "<p>hi</p>"},
+        "https://cdn.example/img"       => {type => "image/png", body => "\x89PNG"},
+        "https://cdn.example/fake.pdf"  => {type => "application/pdf", body => "<html>login</html>"},
+        "https://cdn.example/big.pdf"   => {type => "application/pdf", body => $pdf."x" x 200},
+    );
+    my ($out, $err) = tool("fetch", "https://cdn.example/tds.pdf", "slices/tds/resin.pdf");
+    is($err, undef, "save: a PDF") or diag $err;
+    like($out, qr{\Awrote slices/tds/resin\.pdf: a PDF, \d+ bytes from https://cdn\.example/tds\.pdf\n\z}, "save: the answer names the file");
+    is(do {local $/; open(my $h, '<:raw', "$ws/slices/tds/resin.pdf") or die; <$h>}, $pdf, "save: the bytes as they came, the folder made");
+    is($ASKED[-1]{max_size}, 20_000_000, "save: AI_WEB_SAVE_MAX, 20 MB by default");
+    is($ASKED[-1]{proxy}, "http://web-proxy:8080", "save: through the web proxy, as fetch");
+    is_deeply([tools::offered_files('fetch', ["https://cdn.example/tds.pdf", "slices/tds/resin.pdf"], $ws, $out)],
+        ["slices/tds/resin.pdf"], "save: the file is offered on the page");
+    is_deeply([tools::offered_files('fetch', ["https://cdn.example/page"], $ws, "URL: https://cdn.example/page\n\nhi\n")],
+        [], "a fetch as text offers nothing");
+    ($out, $err) = tool("fetch", "https://cdn.example/tds.pdf", "slices/tds/resin.pdf");
+    like($out // '', qr{\Awrote slices/tds/resin-2\.pdf: }, "save: a name taken goes to the next free one");
+    ok(-s "$ws/slices/tds/resin.pdf", "save: and the file there stays");
+    ($out, $err) = tool("fetch", "https://cdn.example/oct.pdf?x=1", "o.pdf");
+    is($err, undef, "save: octet-stream for a path in .pdf (the query is not the path)") or diag $err;
+    ($out, $err) = tool("fetch", "https://cdn.example/notes", "notes.txt");
+    is($err, undef, "save: a text") or diag $err;
+    like($out, qr{: text/plain, 15 bytes}, "save: its type");
+    ($out, $err) = tool("fetch", "https://cdn.example/page", "p.html");
+    is($err, undef, "save: HTML is a text too");
+    like((tool("fetch", "https://cdn.example/oct", "x.pdf"))[1], qr/not a PDF or a text, nothing saved: application\/octet-stream/, "refused: octet-stream with no .pdf in the path");
+    like((tool("fetch", "https://cdn.example/img", "x.png"))[1], qr/not a PDF or a text, nothing saved: image\/png/, "refused: a picture, its type named");
+    like((tool("fetch", "https://cdn.example/fake.pdf", "f.pdf"))[1], qr/no PDF \(it does not start with %PDF-\)/, "refused: a PDF type that is no PDF");
+    {
+        local $::ORIG_ENV{AI_WEB_SAVE_MAX} = 150;
+        like((tool("fetch", "https://cdn.example/big.pdf", "big.pdf"))[1], qr/larger than AI_WEB_SAVE_MAX \(150 bytes\), nothing saved/, "refused: a body cut at the limit");
+        local $::ORIG_ENV{AI_WEB_SAVE_MAX} = "lots";
+        like((tool("fetch", "https://cdn.example/big.pdf", "big.pdf"))[1], qr/AI_WEB_SAVE_MAX is a number/, "refused: a limit that is no number");
+    }
+    ok(!-e "$ws/$_", "nothing saved as $_") for qw(x.pdf x.png f.pdf big.pdf);
+    my $n = @ASKED;
+    like((tool("fetch", "https://cdn.example/tds.pdf", "../out.pdf"))[1], qr/outside of the workspace/, "refused: out of the workspace");
+    like((tool("fetch", "https://cdn.example/tds.pdf", "/etc/out.pdf"))[1], qr/outside of the workspace/, "refused: an absolute path elsewhere");
+    mkdir "$ws/adir";
+    like((tool("fetch", "https://cdn.example/tds.pdf", "adir"))[1], qr/a link or a directory/, "refused: a folder");
+    is(scalar(@ASKED), $n, "and nothing asked for those");
+    my @left = glob("$ws/.aicli-* $ws/slices/tds/.aicli-*");
+    is_deeply(\@left, [], "no temp file left");
+    chdir("/");
+}
+
 # search
 {
     TestAI::setup(AI_WEB_PROXY => "http://web-proxy:8080");

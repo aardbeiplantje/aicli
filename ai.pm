@@ -6519,10 +6519,11 @@ EOb
         available => sub {!ai::provider_is('flm')},
     },
     fetch => {
-        description => "get a web page or file by its URL (http or https). HTML comes back as text, with links as [text](url)",
-        syntax => "///FETCH_6e1b+EO_c93a\n{{url}}\nEO_c93a[LENGTH({{url}})]\nFETCH_6e1b",
+        description => "get a web page or file by its URL (http or https). HTML comes back as text, with links as [text](url). With output, the file is saved in the workspace instead (a PDF or a text, such as a data sheet), and the answer names it",
+        syntax => "///FETCH_6e1b+EO_c93a+EO_5f08\n{{url}}\nEO_c93a[LENGTH({{url}})]\n{{output}}\nEO_5f08[LENGTH({{output}})]\nFETCH_6e1b",
         properties  => {
-            "url" => {type => "string", description => "The URL"},
+            "url"    => {type => "string", description => "The URL"},
+            "output" => {type => "string", description => "A workspace file to save it to (a PDF or a text only; a name taken gets the next free one), e.g. slices/tds/NAME.pdf; empty to read the page as text"},
         },
         required => ["url"],
     },
@@ -6858,7 +6859,7 @@ EOb
     },
     slice_profile => {
         # not a job: its child has AI_TOOL_TIMEOUT, as bash has
-        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect",
+        description => "the printer and resin profiles of the slice tools: list them, show one, or make a new resin profile from a resin's datasheet (the values you read in it, as JSON, on top of a base resin). stl2goo checks every value against the printer's limits; an exposure from a datasheet is marked not printed yet, and plans with it say so until the calibration plate printed. New profiles are kept in slices/profiles of the workspace (or AI_STL2GOO_PROFILES); give the id as resin to slice_inspect. For a resin with no profile: search for its data sheet (TDS) PDF, fetch it with output slices/tds/NAME.pdf, read it with read_document, then make the profile with new from the values in it",
         syntax => "///SLICE_PROFILE_4d9a+EO_b13c+EO_7e52+EO_c08f+EO_2f6d+EO_91a4\n{{action}}\nEO_b13c[LENGTH({{action}})]\n{{id}}\nEO_7e52[LENGTH({{id}})]\n{{from}}\nEO_c08f[LENGTH({{from}})]\n{{data}}\nEO_2f6d[LENGTH({{data}})]\n{{replace}}\nEO_91a4[LENGTH({{replace}})]\nSLICE_PROFILE_4d9a",
         properties  => {
             "action"  => {type => "string", description => "list, printer (show a printer profile), resin (show a resin profile) or new (a new resin profile); empty for list"},
@@ -7200,8 +7201,10 @@ sub _http_check {
 sub fetch_6e1b {
     my ($t_args) = @_;
     my $url = utils::trim($t_args->[0] // '');
+    my $out = utils::trim($t_args->[1] // '');
     $url = "https://$url" if $url =~ m{^[\w.-]+\.[a-z]{2,}(?:[/:?]|$)}i and $url !~ m{^\w+://};
     die "need an http or https URL\n" unless $url =~ m{^https?://[^\s/]+}i and $url !~ m/\s/;
+    return _fetch_save($url, $out) if length $out;
     return _http(sub {
         my ($r) = @_;
         _http_check($r);
@@ -7223,6 +7226,41 @@ sub fetch_6e1b {
         return "URL: $r->{url_final}\n\n$body"
             .($r->{too_big} ? "\n[... cut here, there is more than $r->{max_size} bytes ...]\n" : "");
     }, url => $url);
+}
+
+# fetch with output: the file saved whole in the workspace, a PDF or a text only (application/pdf, text/*, and
+# application/octet-stream for a URL whose path ends in .pdf: some CDNs serve PDFs so). AI_WEB_SAVE_MAX (20 MB) is its
+# limit: a body cut there is an error, never a partial file. The name is checked before the request; a name taken by the
+# end gets the next free one (free_name), the old content of a file it replaces would go to the undo journal (_write_whole)
+sub _fetch_save {
+    my ($url, $out) = @_;
+    my $dest = _path($out);
+    die "can not write $dest: it is a link or a directory\n" if -l $dest or -d $dest;
+    my $max = $::ORIG_ENV{AI_WEB_SAVE_MAX} // 20_000_000;
+    die "AI_WEB_SAVE_MAX is a number of bytes: $max\n" unless $max =~ m/\A\d+\z/ and $max > 0;
+    return _http(sub {
+        my ($r) = @_;
+        die "the file is larger than AI_WEB_SAVE_MAX ($max bytes), nothing saved: $url\n" if $r->{too_big};
+        _http_check($r);
+        my $type = $r->{headers}{'content-type'} // '';
+        my ($mime) = lc($type) =~ m{\A\s*([^;\s]+)};
+        $mime //= '';
+        my ($path) = ($r->{url_final} // $url) =~ m{\A\w+://[^/?#]*([^?#]*)};
+        my $pdf = $mime eq 'application/pdf' || ($mime eq 'application/octet-stream' && ($path // '') =~ m/\.pdf\z/i);
+        die "not a PDF or a text, nothing saved: ".(length $type ? $type : 'no content type')."\n" unless $pdf or $mime =~ m{\Atext/};
+        my $body = $r->{body} // '';
+        die "the answer is no PDF (it does not start with %PDF-), nothing saved\n" if $pdf and substr($body, 0, 5) ne '%PDF-';
+        my $to = _path(free_name($out));
+        die "can not write $to: it is a link or a directory\n" if -l $to or -d $to;
+        my ($dir) = $to =~ m{\A(.*)/[^/]*\z}s;
+        if(length($dir // '') and !-d $dir){
+            utils::load_cpan("File::Path");
+            File::Path::make_path($dir, {error => \my $e});
+            die "cannot make the folder $dir\n" unless -d $dir;
+        }
+        _write_whole($to, $body, 'fetch', $to);
+        return "wrote $to: ".($pdf ? 'a PDF' : $mime).", ".length($body)." bytes from $r->{url_final}\n";
+    }, url => $url, max_size => $max);
 }
 
 # search: ask a SearXNG instance (AI_SEARXNG_URL), it must allow format=json.
@@ -7288,13 +7326,13 @@ sub model3d_output {
 }
 
 # the tools that write a file as a whole, and the argument that names it
-our %WRITES = (write => 'path', convert => 'output', generate_image => 'output', speech => 'output', generate_audio => 'output', qr_encode => 'output', generate_3d => 'output');
+our %WRITES = (write => 'path', fetch => 'output', convert => 'output', generate_image => 'output', speech => 'output', generate_audio => 'output', qr_encode => 'output', generate_3d => 'output');
 
 # The workspace file a call of these tools wrote, relative to the workspace $base. undef when the call
 # names no file, or the file is not there (outside the workspace, or gone). What the page offers for
 # download (and shows, for a picture). A generated file's name is the one its result gives ("wrote
 # NAME: ..."), since a name already taken gets another (see free_name); the others are the arguments.
-our %NAMED_BY_RESULT = (generate_image => 1, speech => 1, generate_audio => 1, convert => 1, qr_encode => 1, generate_3d => 1);
+our %NAMED_BY_RESULT = (fetch => 1, generate_image => 1, speech => 1, generate_audio => 1, convert => 1, qr_encode => 1, generate_3d => 1);
 
 # the version of a workspace file, for the page's address of it: a changed file gets a new address, so
 # the browser does not keep showing the old picture
