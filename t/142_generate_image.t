@@ -162,6 +162,40 @@ ok(tools::available('generate_image'), "available: the image service is set");
     $REPLY = $saved;
 }
 
+# the service goes away while the job runs (it restarts): no connection, then 502 of the web server in front, on the state and on the
+# content: the job is asked for again until its picture is there. A job the service no longer has (404) ends at once; a service that
+# stays away ends with the job's limit
+{
+    my $saved = $REPLY;
+    my (@away, $content_away, $gets, $state);
+    $REPLY = sub {
+        my ($r) = @_;
+        my $answer = sub { {code => $_[0], error => ($_[0] == 200 ? undef : $_[0] ? "HTTP $_[0]" : 'Connection refused'), headers => {}, body => $_[1] // ''} };
+        return {code => 202, error => undef, headers => {}, body => $J->encode({id => 'img_1_9', status => 'queued'})} if $r->{method} eq 'post';
+        return $answer->(200, '{}') if $r->{method} eq 'delete';
+        if ($r->{url} =~ m{/content\z}) { return $content_away-- > 0 ? $answer->(502, '<html>') : $answer->(200, $PNG) }
+        $gets++;
+        return $answer->(shift @away, '<html>') if @away;
+        return $state ? $answer->(200, $J->encode($state)) : $answer->(404, $J->encode({error => {message => "no image job 'img_1_9'"}}));
+    };
+    local $::ORIG_ENV{AI_IMAGE_POLL} = 0.01;
+    ($state, $content_away, $gets, @away) = ({id => 'img_1_9', status => 'completed'}, 1, 0, 0, 0, 502, 502, 503, 504, 502, 0);
+    my ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'back.png', '1024x1024', '', '7', 'flux2-dev']);
+    ok(!$err, "a service that is away for a while: the job is asked for again") or diag($err);
+    is($gets, 10, "  eight states without an answer, one before each try of the content");
+    is(slurp("$ws/back.png"), $PNG, "  and its picture is written");
+    ($state, $gets, @away) = (undef, 0, 502);
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'lost.png', '1024x1024', '', '7', 'flux2-dev']);
+    like($err // '', qr/no image job/, "a job the service no longer has ends at once");
+    is($gets, 2, "  it is not asked for again");
+    ok(!-e "$ws/lost.png", "  no file for it");
+    local $::ORIG_ENV{AI_IMAGE_TIMEOUT} = 0.2;
+    @away = (502) x 10000;
+    ($res, $err) = exec_tool('generate_image', 'GENERATE_IMAGE_3a7c', ['a red cube', 'gone.png', '1024x1024', '', '7', 'flux2-dev']);
+    like($err // '', qr/not done after 0\.2 seconds \(AI_IMAGE_TIMEOUT\): the service does not answer/, "a service that stays away: the job's limit ends it");
+    $REPLY = $saved;
+}
+
 # a job's start that the service does not answer in time (busy: a model's load, a text stage): the service may have the job anyway,
 # so its job list is asked for one of the request's model and seed made since then; found, it is followed to its picture. Not
 # listed: the start failed, and the error says so. The list not answered either: asked again

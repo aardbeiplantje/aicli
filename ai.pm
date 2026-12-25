@@ -7834,7 +7834,7 @@ sub _image_job {
                 ($jid) = @_;
                 $stop_watch = _watch_qi1(base => $base, id => $jid, common => \%common, every => $every, limit => $limit,
                                          poll_timeout => $poll_timeout, poll_retries => $poll_retries,
-                                         done => $done, note => $note, jobs => $jobs, accept => $accept, what => $what);
+                                         done => $done, note => $note, jobs => $jobs, accept => $accept, what => $what, env => $env);
             });
         },
         finish => $finish,
@@ -7868,6 +7868,8 @@ sub _image_progress {
 
 # the watch of a picture job (its id in the service): its state asked on a timer until it is done, then its content (the PNG) is
 # fetched. done gets the content's reply with the job's state, or the error. The job's cancel stops the watch at its next state.
+# A service that is away (the connection refused, or 502 to 504 of the web server in front: it restarts, for example) is asked again,
+# as _watch_3d does, with a progress note: the service keeps its jobs over a restart. Only the job's limit ends that.
 sub _watch_qi1 {
     my (%o) = @_;
     my ($base, $id, $common, $every, $limit, $done, $note) = @o{qw(base id common every limit done note)};
@@ -7890,24 +7892,39 @@ sub _watch_qi1 {
             $poll->();
         });
     };
+    # past the job's limit the chat gives up on it, and the service is asked to stop it too: true when it did
+    my $over = sub {
+        return 0 unless $limit and Time::HiRes::time() - $t0 > $limit;
+        loop::http(%$common, url => "$base$jobs/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
+            headers => [@H], on_done => sub {});
+        $end->({error => "not done after $limit seconds ($o{env}_TIMEOUT): $_[0]"});
+        return 1;
+    };
+    # the service is away (no connection, or the web server in front has none): the job is asked for again. True when it is
+    my $away = sub {
+        my ($r) = @_;
+        my $code = $r->{code} // 0;
+        return 0 if $r->{too_big} or !($code == 0 or $code == 502 or $code == 503 or $code == 504);
+        $note->(progress => 'the service did not answer: asking again');
+        $over->('the service does not answer') or $wait->();
+        return 1;
+    };
     $poll = sub {
         loop::http(%$common, url => "$base$jobs/$id", method => 'get', timeout => $poll_timeout, max_size => 1_000_000, keep_on_abort => 1,
             headers => [@H], on_done => sub {
             return $end->({error => "cancelled"}) if $stop;
             # no answer in time: the poll is asked again after the interval, up to poll_retries in a row; the job goes on
-            if (($_[0]{error} // '') =~ m/timed out|timeout was reached/i and ++$polls_missed <= $poll_retries) {
-                return $wait->();
+            if (($_[0]{error} // '') =~ m/timed out|timeout was reached/i) {
+                return $wait->() if ++$polls_missed <= $poll_retries;
+            } elsif ($away->($_[0])) {
+                return;
             }
             $polls_missed = 0;
             my ($state, $err) = _qi1_reply($_[0], "the state of the $what job");
             return $end->({error => $err}) if $err;
             my $status = $state->{status} // '';
             if ($status eq 'queued' or $status eq 'in_progress') {
-                if ($limit and Time::HiRes::time() - $t0 > $limit) { # the chat gives up on it: the service is asked to stop it too
-                    loop::http(%$common, url => "$base$jobs/$id", method => 'delete', timeout => 30, keep_on_abort => 1,
-                        headers => [@H], on_done => sub {});
-                    return $end->({error => "not done after $limit seconds (AI_IMAGE_TIMEOUT): cancelled in the service"});
-                }
+                return if $over->('cancelled in the service');
                 my ($text, $pct) = _image_progress($state->{progress});
                 $note->(progress => $text);
                 $note->(percent => $pct);
@@ -7917,6 +7934,8 @@ sub _watch_qi1 {
             loop::http(%$common, url => "$base$jobs/$id/content", method => 'get', timeout => 300, max_size => 64_000_000,
                 keep_on_abort => 1, headers => ["Accept: $accept", "User-Agent: aicli"], on_done => sub {
                 my ($r) = @_;
+                return $end->({error => "cancelled"}) if $stop;
+                return if $away->($r);  # (its state is asked again, then its content)
                 $end->({%$r, job => $state});
             });
         });

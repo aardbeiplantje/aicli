@@ -907,14 +907,14 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_STL2GOO` | the stl2goo program of the slice tools (stl-slicer's `bin/stl2goo`) | `stl2goo` on the PATH |
 | `AI_STL2GOO_PROFILES` | stl2goo's profile folder (`STL2GOO_PROFILES` in its child only) | stl2goo's own `profiles` |
 | `AI_IMAGE_URL` | base address of the image service for `generate_image`, as the agent reaches it (e.g. `http://host:8000`); empty: no tool | none |
-| `AI_IMAGE_TIMEOUT` | seconds to wait for a picture (the service makes one at a time; a qwen-image-1 job is given up on after this, and the service is asked to stop it) | 3600 |
+| `AI_IMAGE_TIMEOUT` | seconds to wait for a picture (the service makes one at a time; a qwen-image-1 job is given up on after this, and the service is asked to stop it; a service that is away, restarting for example, is asked again until then) | 3600 |
 | `AI_IMAGE_POLL` | seconds between the state polls of a qwen-image-1 job, which is followed until its PNG is written | 5 |
 | `AI_IMAGE_PROXY` | proxy for the image service; `none` or empty: none | none |
 | `AI_SPEECH_URL` | base address of the speech service for `speech`, as the agent reaches it (e.g. `http://host:8000`); empty: no tool | none |
 | `AI_SPEECH_TIMEOUT` | seconds to wait for speech | 3600 |
 | `AI_SPEECH_PROXY` | proxy for the speech service; `none` or empty: none | none |
 | `AI_AUDIO_URL` | base address of the audio service for `generate_audio`, as the agent reaches it (e.g. `http://host:8000`); empty: no tool | none |
-| `AI_AUDIO_TIMEOUT` | seconds to wait for a clip (about 50 seconds for 5 seconds of sound; the clip is a job of the service, and the service is asked to stop it after this) | 3600 |
+| `AI_AUDIO_TIMEOUT` | seconds to wait for a clip (about 50 seconds for 5 seconds of sound; the clip is a job of the service, and the service is asked to stop it after this; a service that is away is asked again until then) | 3600 |
 | `AI_AUDIO_POLL` | seconds between the state polls of a clip's job, which is followed until its WAV is written | 5 |
 | `AI_AUDIO_PROXY` | proxy for the audio service; `none` or empty: none | none |
 | `AI_3D` | offer `generate_3d` (with `AI_3D_URL`): `1` always, `0` never; unset, when the server's model list has a model with the capability `3d` | unset |
