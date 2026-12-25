@@ -6192,9 +6192,16 @@ sub start {
     my $rec = $JOB{$id} = {id => $id, tool => $tool, input => _input($tool, $o{args} // []), state => 'running',
         started => Time::HiRes::time(), pid => $$, finish => $job->{finish}, cancel => $job->{cancel}, wake => $o{wake} // 1,
         remote => $job->{remote} // 0, args => $o{args} // []};
+    # a child's job may read its output as it comes (progress: the tool's sub gives the line to show, or undef)
     my $go = $job->{start} // sub {
-        my ($done) = @_;
-        $rec->{child} = loop::spawn($job->{worker}, timeout => $job->{timeout}, on_done => $done);
+        my ($done, $note) = @_;
+        my $progress = $job->{progress};
+        $rec->{child} = loop::spawn($job->{worker}, timeout => $job->{timeout}, on_done => $done, ($progress ? (on_output => sub {
+            my $p = $progress->($_[0]);
+            return unless defined $p;
+            $p = ai::to_text($p);
+            $note->(progress => $p) if $p ne ($rec->{progress} // '');
+        }) : ()));
     };
     # a start that dies (no program, no connection) fails the job: it takes no slot of the parallel jobs any more. The start gets a
     # note callback (key, value) for the record: a 3D model's service id and its progress
@@ -6340,7 +6347,7 @@ sub _line {
     my $rec = $JOB{$id};
     my $secs = ($rec->{ended} // Time::HiRes::time()) - $rec->{started};
     my $line = sprintf("job %s (%s): %s, %.0f s", $id, $rec->{tool}, $rec->{state}, $secs);
-    $line .= ", $rec->{progress}" if $rec->{state} eq 'running' and length($rec->{progress} // ''); # a 3D model: its stage and step
+    $line .= ", $rec->{progress}" if $rec->{state} eq 'running' and length($rec->{progress} // ''); # a 3D model: its stage and step; a slice job: its stage
     return $line;
 }
 
@@ -7167,7 +7174,7 @@ sub tool_timeout {
 
 # Run a worker in a fork, give back its output. Dies with the reason and the
 # output so far when it did not end well. Options: cleanup (a sub, called when
-# the child is gone), exit_ok (exit codes besides 0 that are fine), timeout
+# the child is gone), filter (a sub: the output as the tool keeps it), exit_ok (exit codes besides 0 that are fine), timeout
 # (seconds, 0 for no limit; else tool_timeout() of the tool that runs).
 # With $ASYNC nothing is started: the job comes back, see execute_tool_async.
 sub _run {
@@ -7176,6 +7183,7 @@ sub _run {
     my $finish = sub {
         my ($out, $exit, $sig, $why) = @_;
         $o{cleanup}->() if $o{cleanup};
+        $out = $o{filter}->($out) if $o{filter};
         return $out unless $why or $sig or ($exit and !grep {$exit == $_} @{$o{exit_ok} // []});
         $out =~ s/\n\z//;
         die "$why, output: $out\n" if $why;
@@ -9805,12 +9813,16 @@ sub _stl2goo_run {
     # the profiles: AI_STL2GOO_PROFILES, else slices/profiles of the workspace (new resins go there), then stl2goo's own
     my $profiles = $::ORIG_ENV{AI_STL2GOO_PROFILES};
     $profiles = _slice_path("slices/profiles") unless length($profiles // '');
+    # --progress: a "progress: ..." line on stderr per stage, the job's progress while it runs (stdout is the JSON all the same);
+    # the lines are left out of the result, stl2goo's other lines (its warnings) stay
+    my $staged = $args[0] =~ m/\A(?:inspect|plan|export)\z/;
+    push @args, '--progress' if $staged;
     my $run = _run(sub {
         chdir($ws) if length($ws // '');
         $ENV{STL2GOO_PROFILES} = $profiles;
         exec {$program} $program, @args
             or die "cannot exec $program: $!\n";
-    }, exit_ok => [2]);
+    }, exit_ok => [2], filter => \&_stl2goo_filter);
     my $read = sub {
         my ($out) = @_;
         my ($json) = $out =~ m/(\{.*\})/s;
@@ -9829,7 +9841,18 @@ sub _stl2goo_run {
     return $read->($run) unless ref($run) eq 'tools::job';
     my $inner = $run->{finish};
     $run->{finish} = sub { return $read->($inner->(@_)) };
+    $run->{progress} = \&_progress_line if $staged;
     return $run;
+}
+
+# stl2goo's output without its progress lines (its warnings and its JSON stay)
+sub _stl2goo_filter { return $_[0] =~ s/^progress: [^\n]*(?:\n|\z)//mgr }
+
+# the last whole "progress: " line of a child's output so far, without its prefix (undef: none yet)
+sub _progress_line {
+    my ($buf) = @_;
+    my ($line) = $buf =~ m/.*^progress: ([^\n]*)\n/ms;
+    return $line;
 }
 
 # slice_inspect: the job folder with the orientations of each part

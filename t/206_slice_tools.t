@@ -24,6 +24,11 @@ my $STUB = <<'SH';
 #!/bin/sh
 printf '%s\n' "$@" > ./stub.log
 env | sed 's/^/ENV /' >> ./stub.log
+case "$*" in *slowprogress*)
+  for s in 'part 1/2: mesh check' 'part 1/2: orientation' 'part 2/2: supports (c3)'; do
+    printf 'progress: %s\n' "$s" >&2; sleep 0.4; done
+  printf 'stl2goo: warning: a thin wall\n' >&2; printf 'progress: verify 1/2\n' >&2
+  printf '{"ok":true,"plan_hash":"0123456789abcdef"}\n'; exit 0 ;; esac
 case "$*" in *refuse*) printf '{"error":{"reason":"no such orientation c9","options":["c0","c1"]}}\n'; exit 2 ;; esac
 case "$1" in
 inspect) mkdir -p slices/cube/renders; printf x > slices/cube/renders/part0_c0.png; printf '{}' > slices/cube/job.json
@@ -71,7 +76,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     fresh(AI_STL2GOO_PROFILES => '/some/profiles');
     my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ["cube.stl\nb.stl", '', 'cube', '', '', '0.05', '']);
     is($err, undef, "inspect ran") or diag $err;
-    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--stl', "$ws/b.stl", '--dir', "$ws/slices", '--name', 'cube', '--layer', '0.05'],
+    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--stl', "$ws/b.stl", '--dir', "$ws/slices", '--name', 'cube', '--layer', '0.05', '--progress'],
         "stl2goo's arguments: absolute paths in the workspace");
     like(slurp("$ws/stub.log"), qr/^ENV STL2GOO_PROFILES=\/some\/profiles$/m, "the profile folder in the child");
     unlike(slurp("$ws/stub.log"), qr/^ENV AI_/m, "no AI_ variable in the child");
@@ -89,6 +94,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     is_deeply([@$a[0 .. 2]], ['plan', '--job', "$ws/slices/cube"], "the job folder");
     is_deeply($::JSON->decode($a->[4]), {parts => [{orient => 'c1', cosmetic => ['+z', '-x']}], supports => 'none', notes => 'flat base <b>'},
         "the choices");
+    is($a->[-1], '--progress', "plan: --progress");
     like($res, qr/"plan_hash":"0123456789abcdef"/, "the hash in the result");
     is_deeply([tools::offered_files('slice_plan', [], $ws, $res)], ['slices/cube/report.html'], "the report is offered");
 
@@ -121,7 +127,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     my $res;
     ($res, $err) = exec_tool('slice_export', 'SLICE_EXPORT_e5b1', ['slices/cube', '0123456789abcdef']);
     is($err, undef, "export ran") or diag $err;
-    is_deeply(args_of(), ['export', '--job', "$ws/slices/cube", '--plan-hash', '0123456789abcdef'], "export's arguments");
+    is_deeply(args_of(), ['export', '--job', "$ws/slices/cube", '--plan-hash', '0123456789abcdef', '--progress'], "export's arguments");
     is_deeply([tools::offered_files('slice_export', [], $ws, $res)], ['slices/cube/cube.goo'], "the .goo is offered");
 }
 
@@ -130,7 +136,38 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     fresh();
     my (undef, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ['cube.stl', '', '', '', '', '', '25.4']);
     is($err, undef, "inspect with a scale ran") or diag $err;
-    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--dir', "$ws/slices", '--scale', '25.4'], "the scale goes as --scale");
+    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--dir', "$ws/slices", '--scale', '25.4', '--progress'], "the scale goes as --scale");
+}
+
+# 4c. progress: the newest "progress: " line is the running job's progress (its record, the list, the job tool), the lines are
+# left out of the result and stl2goo's other lines stay; a refusal's error has no progress lines either
+{
+    fresh();
+    mkdir "$ws/slices"; mkdir "$ws/slices/cube"; write_file("$ws/slices/cube/job.json", '{}');
+    my ($res, $err) = ai::execute_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', '', '', '', '', 'slowprogress', '']);
+    my ($id) = ($res // '') =~ m/\Ajob (J\d+) started/;
+    ok($id, "plan started as a job") or diag $err;
+    my (%seen, @order);
+    my $t = Time::HiRes::time();
+    loop::run(sub {
+        my $p = $jobs::JOB{$id}{progress};
+        push @order, $p if defined $p and !$seen{$p}++;
+        $jobs::JOB{$id}{state} ne 'running' or Time::HiRes::time() - $t > 20;
+    });
+    is_deeply([@order[0 .. 2]], ['part 1/2: mesh check', 'part 1/2: orientation', 'part 2/2: supports (c3)'],
+        "the progress while it runs, stage by stage");
+    is($jobs::JOB{$id}{state}, 'done', "the job is done");
+    unlike($jobs::JOB{$id}{text}, qr/progress:/, "no progress lines in the result");
+    is(tools::_stl2goo_filter("progress: a\nstl2goo: warning: x\nprogress: b"), "stl2goo: warning: x\n", "the filter keeps the other lines");
+    ok(!exists jobs::_summary($id)->{progress}, "no progress in the list once it is done");
+    is(tools::_progress_line("progress: a\nstl2goo: warning: x\nprogress: b\nprogress: c"), 'b', "the last whole line, not a cut one");
+    is(tools::_progress_line("stl2goo: warning: x\n"), undef, "no progress line: none");
+
+    # a running job's progress in its summary and in the job tool
+    my $rec = {id => 'J99', tool => 'slice_plan', state => 'running', started => time, progress => 'layer 300/1963'};
+    local $jobs::JOB{J99} = $rec;
+    is(jobs::_summary('J99')->{progress}, 'layer 300/1963', "the list has the running job's progress");
+    like(jobs::_line('J99'), qr/, layer 300\/1963/, "the job tool's line has it");
 }
 
 # 5. inspect's own checks
@@ -275,7 +312,7 @@ SKIP: {
     like($err // '', qr/stl2goo refused: .*exists/, "an existing id is refused");
     ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'my-abs', '0.05', ('') x 6]);
     is($err, undef, "a calibration plate") or diag $err;
-    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', 'ok', '']);
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', '30', '36', '0.4', 'ok', '']);
     is($err, undef, "what survived") or diag $err;
     like(slurp("$ws/slices/profiles/resins/my-abs.json"), qr/"cantilever_max_mm" : 5/, "the constants in the workspace's profile");
 }

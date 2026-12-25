@@ -572,6 +572,8 @@ sub http_abort {
 
 # Run $worker_sub in a forked child (see utils::fork_child). timeout in
 # seconds, on_done is called with ($output, $exit_code, $signal, $why).
+# on_output (optional) is called with the output so far after each read, from
+# the loop: it must not block (a job's progress, see jobs::start).
 sub spawn {
     my ($worker_sub, %o) = @_;
     my ($pid, $fh) = utils::fork_child($worker_sub);
@@ -584,6 +586,7 @@ sub spawn {
         timeout  => $o{timeout} // 0,
         deadline => $o{timeout} ? Time::HiRes::time() + $o{timeout} : 0,
         on_done  => $o{on_done},
+        on_output => $o{on_output},
     };
     return $child{$pid} = $job;
 }
@@ -717,6 +720,9 @@ sub step {
             if(!$got){ # EOF or error
                 _child_done($job);
                 next;
+            }
+            if($job->{on_output}){
+                eval {$job->{on_output}->($job->{buf}); 1} or log::error("output callback of $job->{pid}: $@");
             }
         }
         if(!$job->{why}){
