@@ -130,7 +130,7 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
 # XS glue built in /opt/stl-slicer, which keeps its profiles next to its lib (stl2goo finds them there), and a link on the
 # PATH. No make install: the profiles would not be found. Update STL_SLICER_COMMIT to a newer commit of its main branch.
 # The check: a 10 mm cube through inspect and plan, with the progress lines the slice tools read
-ARG STL_SLICER_COMMIT=f42d279aae5e6fbe78dcd616a2262ba7753b605b
+ARG STL_SLICER_COMMIT=c3906083914baebed6601117bc69ead909b76d02
 RUN set -e; \
     git init -q /opt/stl-slicer; \
     cd /opt/stl-slicer; \

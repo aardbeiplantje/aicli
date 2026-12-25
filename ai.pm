@@ -6864,8 +6864,8 @@ EOb
     slice_calibrate => {
         job => 1,
         timeout => 900, # AI_SLICE_CALIBRATE_TIMEOUT
-        description => "first the exposure matrix (matrix yes) to bracket the exposure, then the calibration plate to confirm it. the calibration plate of a resin (once per resin and layer height): without job, stl2goo makes slices/calib-RESIN-LAYER with the plate's .goo and a report with a labelled drawing (arms 1-10 mm, pins 0.3-1.5 mm, holes 0.5-2.5 mm; a v2 plate also ramps 10-45 deg and islands 4-144 mm2, a v3 plate also walls 0.2-1.2 mm). The user prints it and sends one photo from above. Look at it (the image tool), then call again with job and what survived: the longest arm that is whole (and every shorter one), the thinnest pin that stands (and every thicker one), the smallest open hole (and every bigger one), on a v2 plate also the shallowest whole ramp (and every steeper one) and the largest island still on its tip (and every smaller one), on a v3 plate also the thinnest whole wall (and every thicker one), each a size from the report or none, and how the plate printed: ok, under (soft or missing features), over (closed holes, bloated edges) or adhesion (the base came off the build plate). Tell the user what you read and let them confirm before you give it. stl2goo writes the constants into the resin profile (or, for a plate that printed wrong, changes the exposure for a new plate). A matrix's job takes only tile, plate and notes (the plate's sizes are refused, with the keys it takes as the options)",
-        syntax => "///SLICE_CALIBRATE_6b2e+EO_d41a+EO_3c97+EO_a58e+EO_17f0+EO_e2c3+EO_5d84+EO_9a1b+EO_7b3d+EO_e81f+EO_4c19+EO_c6e7+EO_40fd+EO_8e27+EO_b5d0\n{{printer}}\nEO_d41a[LENGTH({{printer}})]\n{{resin}}\nEO_3c97[LENGTH({{resin}})]\n{{layer}}\nEO_a58e[LENGTH({{layer}})]\n{{job}}\nEO_17f0[LENGTH({{job}})]\n{{cantilever_mm}}\nEO_e2c3[LENGTH({{cantilever_mm}})]\n{{pin_d_mm}}\nEO_5d84[LENGTH({{pin_d_mm}})]\n{{hole_d_mm}}\nEO_9a1b[LENGTH({{hole_d_mm}})]\n{{slope_deg}}\nEO_7b3d[LENGTH({{slope_deg}})]\n{{island_mm2}}\nEO_e81f[LENGTH({{island_mm2}})]\n{{wall_mm}}\nEO_4c19[LENGTH({{wall_mm}})]\n{{plate}}\nEO_c6e7[LENGTH({{plate}})]\n{{notes}}\nEO_40fd[LENGTH({{notes}})]\n{{matrix}}\nEO_8e27[LENGTH({{matrix}})]\n{{tile}}\nEO_b5d0[LENGTH({{tile}})]\nSLICE_CALIBRATE_6b2e",
+        description => "first the exposure matrix (matrix yes) to bracket the exposure, then the calibration plate to confirm it. the calibration plate of a resin (once per resin and layer height): without job, stl2goo makes slices/calib-RESIN-LAYER with the plate's .goo and a report with a labelled drawing (arms 1-10 mm, pins 0.3-1.5 mm, holes 0.5-2.5 mm; a v2 plate also ramps 10-45 deg and islands 4-144 mm2, a v3 plate also walls 0.2-1.2 mm). The user prints it and sends one photo from above. Look at it (the image tool), then call again with job and what survived: the longest arm that is whole (and every shorter one), the thinnest pin that stands (and every thicker one), the smallest open hole (and every bigger one), on a v2 plate also the shallowest whole ramp (and every steeper one) and the largest island still on its tip (and every smaller one), on a v3 plate also the thinnest whole wall (and every thicker one), each a size from the report or none, and how the plate printed: ok, under (soft or missing features), over (closed holes, bloated edges) or adhesion (the base came off the build plate). Tell the user what you read and let them confirm before you give it. stl2goo writes the constants into the resin profile (or, for a plate that printed wrong, changes the exposure for a new plate). A matrix's job takes only tile, plate and notes (the plate's sizes are refused, with the keys it takes as the options). When the user measured a hole of row C (a caliper or a pin gauge), give it as hole_measured_d_mm and hole_measured_mm with plate ok: stl2goo then grows every enclosed hole up to 10 mm by half the difference. Ask for such a measurement, but never give one you estimated from the photo",
+        syntax => "///SLICE_CALIBRATE_6b2e+EO_d41a+EO_3c97+EO_a58e+EO_17f0+EO_e2c3+EO_5d84+EO_9a1b+EO_7b3d+EO_e81f+EO_4c19+EO_c6e7+EO_40fd+EO_8e27+EO_b5d0+EO_2d7c+EO_f3a1\n{{printer}}\nEO_d41a[LENGTH({{printer}})]\n{{resin}}\nEO_3c97[LENGTH({{resin}})]\n{{layer}}\nEO_a58e[LENGTH({{layer}})]\n{{job}}\nEO_17f0[LENGTH({{job}})]\n{{cantilever_mm}}\nEO_e2c3[LENGTH({{cantilever_mm}})]\n{{pin_d_mm}}\nEO_5d84[LENGTH({{pin_d_mm}})]\n{{hole_d_mm}}\nEO_9a1b[LENGTH({{hole_d_mm}})]\n{{slope_deg}}\nEO_7b3d[LENGTH({{slope_deg}})]\n{{island_mm2}}\nEO_e81f[LENGTH({{island_mm2}})]\n{{wall_mm}}\nEO_4c19[LENGTH({{wall_mm}})]\n{{plate}}\nEO_c6e7[LENGTH({{plate}})]\n{{notes}}\nEO_40fd[LENGTH({{notes}})]\n{{matrix}}\nEO_8e27[LENGTH({{matrix}})]\n{{tile}}\nEO_b5d0[LENGTH({{tile}})]\n{{hole_measured_d_mm}}\nEO_2d7c[LENGTH({{hole_measured_d_mm}})]\n{{hole_measured_mm}}\nEO_f3a1[LENGTH({{hole_measured_mm}})]\nSLICE_CALIBRATE_6b2e",
         properties  => {
             "printer"       => {type => "string", description => "To make a plate: the printer profile; empty for elegoo-saturn-4"},
             "resin"         => {type => "string", description => "To make a plate: the resin profile; empty for default"},
@@ -6881,6 +6881,8 @@ EOb
             "notes"         => {type => "string", description => "After the photo: what you saw, in a few sentences, for the report"},
             "matrix"        => {type => "string", description => "To make: yes for the exposure matrix (tiles T1-T8, the pixels dimmed from 100% to 58%) instead of the calibration plate; empty for the plate"},
             "tile"          => {type => "string", description => "After the photo of a matrix: the best tile, T1 to T8, only with plate ok"},
+            "hole_measured_d_mm" => {type => "string", description => "Only when the user measured a hole of row C with a caliper or a pin gauge, never estimated from the photo: that hole's size on the plate, 0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0 or 2.5; with hole_measured_mm, plate ok; empty otherwise"},
+            "hole_measured_mm"   => {type => "string", description => "The diameter the user measured of that hole, in mm (above 0, below twice its size); with hole_measured_d_mm"},
         },
         required => [],
         available => sub {tools::_stl2goo() ? 1 : 0},
@@ -9958,7 +9960,9 @@ sub slice_profile_4d9a {
 # slice_calibrate: make the plate, or (with job) give what survived on the photo
 sub slice_calibrate_6b2e {
     my ($t_args) = @_;
-    my ($printer, $resin, $layer, $job, $cant, $pin, $hole, $slope, $island, $wall, $plate, $notes, $matrix, $tile) = map {utils::trim($t_args->[$_] // '')} 0 .. 13;
+    my ($printer, $resin, $layer, $job, $cant, $pin, $hole, $slope, $island, $wall, $plate, $notes, $matrix, $tile, $hm_d, $hm) =
+        map {utils::trim($t_args->[$_] // '')} 0 .. 15;
+    die "hole_measured_d_mm and hole_measured_mm go together\n" if !length($hm_d) != !length($hm);
     die "matrix is yes or empty: $matrix\n" if length $matrix and $matrix !~ m/\A(?:yes|no)\z/i;
     die "tile is T1 to T8: $tile\n" if length $tile and $tile !~ m/\AT[1-8]\z/;
     if(length $job){
@@ -9976,10 +9980,20 @@ sub slice_calibrate_6b2e {
             die "$k is a size from the report (a number) or none: $v\n" unless $v =~ m/\A(?:none|\d+(?:\.\d+)?)\z/;
             $s{$k} = $v eq 'none' ? 'none' : 0 + $v;
         }
+        if(length $hm_d){
+            # a hole the user measured: its size on the plate (row C) and the measure; stl2goo sets the hole compensation from them
+            die "a measured hole goes with plate ok\n" unless $plate eq 'ok';
+            die "hole_measured_d_mm is a hole of row C: 0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0 or 2.5: $hm_d\n"
+                unless $hm_d =~ m/\A\d+(?:\.\d+)?\z/ and grep {$hm_d == $_} 0.5, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0, 2.5;
+            die "hole_measured_mm is the measured diameter in mm, above 0 and below twice the hole's size: $hm\n"
+                unless $hm =~ m/\A\d*\.?\d+\z/ and $hm > 0 and $hm < 2 * $hm_d;
+            $s{hole_measured} = {d_mm => 0 + $hm_d, measured_mm => 0 + $hm};
+        }
         $s{notes} = $notes if length $notes;
         return _stl2goo_run('calibrate', '--job', $dir, '--survived', $::JSON->encode(\%s));
     }
-    die "cantilever_mm, pin_d_mm, hole_d_mm, slope_deg, island_mm2, wall_mm, tile and plate go with job (after the photo)\n" if grep {length} $cant, $pin, $hole, $slope, $island, $wall, $tile, $plate;
+    die "cantilever_mm, pin_d_mm, hole_d_mm, slope_deg, island_mm2, wall_mm, tile, plate and the measured hole go with job (after the photo)\n"
+        if grep {length} $cant, $pin, $hole, $slope, $island, $wall, $tile, $plate, $hm_d;
     die "the printer must be a profile id such as elegoo-saturn-4: $printer\n" if length $printer and $printer !~ m/\A[a-z0-9._-]{1,64}\z/;
     die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
     die "the layer must be from 0.01 to 0.2 mm: $layer\n" if length $layer and ($layer !~ m/\A\d*\.?\d+\z/ or $layer < 0.01 or $layer > 0.2);

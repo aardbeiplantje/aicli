@@ -262,8 +262,21 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"notes":"T4 is sharp","plate":"ok","tile":"T4"}'], "apply a matrix: tile and plate");
     ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', ('') x 6, 'all_same', '', '', '']);
     is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"plate":"all_same"}'], "apply a matrix: all_same, no tile");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-x', '4', '0.5', '0.8', '', '', '', 'ok', '', '', '', '2.0', '1.84']);
+    is($err, undef, "a measured hole") or diag $err;
+    is_deeply(args_of(), ['calibrate', '--job', "$ws/slices/calib-x", '--survived', '{"cantilever_mm":4,"hole_d_mm":0.8,"hole_measured":{"d_mm":2,"measured_mm":1.84},"pin_d_mm":0.5,"plate":"ok"}'],
+        "a measured hole: hole_measured in survived, as numbers");
     for my $bad (
         [['', '', '', 'calib-x', ('') x 6, 'under', '', '', 'T4'], qr/tile goes with plate ok/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', '2.0', ''], qr/hole_measured_d_mm and hole_measured_mm go together/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', '', '1.84'], qr/hole_measured_d_mm and hole_measured_mm go together/],
+        [['', '', '', 'calib-x', ('') x 6, 'over', '', '', '', '2.0', '1.84'], qr/a measured hole goes with plate ok/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', '1.1', '1.0'], qr/hole_measured_d_mm is a hole of row C/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', 'big', '1.0'], qr/hole_measured_d_mm is a hole of row C/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', '2.0', '0'], qr/hole_measured_mm is the measured diameter/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', '2.0', '4'], qr/hole_measured_mm is the measured diameter/],
+        [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', '', '2.0', 'about 2'], qr/hole_measured_mm is the measured diameter/],
+        [['', '', '', '', ('') x 10, '2.0', '1.84'], qr/the measured hole go with job/],
         [['', '', '', 'calib-x', ('') x 6, 'ok', '', '', 'T9'], qr/tile is T1 to T8/],
         [['', '', '', 'calib-x', ('') x 6, 'ok', '', 'yes', ''], qr/matrix goes with making/],
         [['', '', '', '', ('') x 8, 'maybe', ''], qr/matrix is yes or empty/],
@@ -315,6 +328,9 @@ SKIP: {
     ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', '30', '36', '0.4', 'ok', '']);
     is($err, undef, "what survived") or diag $err;
     like(slurp("$ws/slices/profiles/resins/my-abs.json"), qr/"cantilever_max_mm" : 5/, "the constants in the workspace's profile");
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', '30', '36', '0.4', 'ok', '', '', '', '2.0', '1.84']);
+    is($err, undef, "a measured hole") or diag $err;
+    like(slurp("$ws/slices/profiles/resins/my-abs.json"), qr/0\.08\b/, "its compensation (2.0 - 1.84) / 2 in the profile");
 }
 
 done_testing();
