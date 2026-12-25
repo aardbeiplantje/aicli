@@ -126,6 +126,35 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
         rm /tmp/t.scad /tmp/t.png /tmp/t.stl; \
     fi
 
+# stl2goo (the slice tools: .stl to .goo for a resin printer), from stl-slicer (MIT), pinned to a commit: its C engine and
+# XS glue built in /opt/stl-slicer, which keeps its profiles next to its lib (stl2goo finds them there), and a link on the
+# PATH. No make install: the profiles would not be found. Update STL_SLICER_COMMIT to a newer commit of its main branch.
+# The check: a 10 mm cube through inspect and plan, with the progress lines the slice tools read
+ARG STL_SLICER_COMMIT=f42d279aae5e6fbe78dcd616a2262ba7753b605b
+RUN set -e; \
+    git init -q /opt/stl-slicer; \
+    cd /opt/stl-slicer; \
+    git fetch -q --depth 1 https://github.com/aardbeiplantje/stl-slicer.git "${STL_SLICER_COMMIT}"; \
+    git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "${STL_SLICER_COMMIT}"; \
+    rm -rf .git; \
+    perl Makefile.PL > /dev/null; \
+    make > /dev/null; \
+    rm -f src/*.o; \
+    chmod -R a+rX /opt/stl-slicer; \
+    ln -s /opt/stl-slicer/bin/stl2goo /usr/local/bin/stl2goo; \
+    mkdir -p /tmp/s/slices; \
+    cd /tmp/s; \
+    perl -e 'my @v = map {[map {$_ * 10} @$_]} ([0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]); \
+        my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]); \
+        print "\0" x 80, pack("V", scalar @f), map {pack("f<12 v", 0, 0, 0, map(@{$v[$_]}, @$_), 0)} @f' > cube.stl; \
+    stl2goo inspect --stl /tmp/s/cube.stl --dir /tmp/s/slices --name t --progress 2> err.txt > out.json; \
+    grep -q '^progress: part 1/1: orientation$' err.txt; \
+    stl2goo plan --job /tmp/s/slices/t --choices '{"parts":[{"orient":"c0"}]}' --progress > out.json; \
+    grep -q '"plan_hash"' out.json; \
+    cd /; \
+    rm -rf /tmp/s
+
 COPY ai.pl ai.pm highlight.pm live_speech.pm md.pm remote_agent.pm remote_hub.pm remote_tools.pm tui.pm utils.pm ui.pm worker.pm /
 COPY ai /ai
 RUN perl -cw /ai.pl

@@ -121,7 +121,7 @@ Checked, and how:
 - The login: the RFC vectors of HOTP and TOTP, the live `auth.pl` with the login page in headless Firefox through a node
   proxy (its PAM refusing: the waits, their text, the code field), a restart keeping a wait, the QR login with its code
   (`t/194`, and the phone's page in Firefox). Google and GitHub with stubbed endpoints and a stand-in curl.
-- The slice tools with the real `stl2goo` (a 10 mm cube through inspect, plan and export, `t/206`).
+- The slice tools with the real `stl2goo` (a 10 mm cube through inspect, plan and export, `t/206`), also built as the Dockerfile builds it (its step run in a shell here, 2026-12-26); the image's build itself not yet.
 
 Not checked yet:
 
@@ -273,7 +273,7 @@ Lessons:
   **docker-bake.hcl** builds that image (`docker buildx bake`).
   The Dockerfile has three stages: `system` (the apt installs both images
   share), `base` (ai.pl and the basic unix tools) and `dev` (the default
-  target: python3 with numpy, scipy, matplotlib and trimesh (the python tool; trimesh and manifold3d by pip, pinned with their hashes), the C/C++ toolchain, ImageMagick, ffmpeg, PDL, lame, the devel lists;
+  target: stl2goo of the slice tools (stl-slicer built in `/opt/stl-slicer` at `STL_SLICER_COMMIT`, a whole commit id, its profiles beside it, linked into `/usr/local/bin`; checked with a cube through inspect and plan), python3 with numpy, scipy, matplotlib and trimesh (the python tool; trimesh and manifold3d by pip, pinned with their hashes), the C/C++ toolchain, ImageMagick, ffmpeg, PDL, lame, the devel lists;
   no hardware tools, those are device images in their own repository). The
   package installs come before the `COPY` of the code in each stage, so a code
   change keeps the build cache; keep it that way when adding a package.
@@ -1007,7 +1007,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/111_auth.t` | `auth.pl`: the RSA key and the JWT (create, verify, refusals), request and form parsing, roles, login refusals, the verify answers (401, 403, 200 with the user and roles), the HTTP service over a socket |
 | `t/110_deploy_env.t` | `deploy.sh`'s writing of `.env` and `.agent.env`: the secrets are made once and kept, a required value is refused when missing, a stale broker address is dropped |
 | `t/107_broker.t` | the broker without sockets (its dispatch): not JSON and unknown operations refused (the pod ones are gone), a job's checks (tags, argv, timeout, project names), a job for an agent that is not connected or of another account refused, the user's enrollment token and agents |
-| `t/106_image_files.t` | the image gets every program file of the repository: each module in the root is in the Dockerfile's `COPY` lines (a missing one only shows at run time) |
+| `t/106_image_files.t` | the image gets every program file of the repository: each module in the root is in the Dockerfile's `COPY` lines (a missing one only shows at run time); stl-slicer pinned to a whole commit, checked after its fetch, stl2goo on the PATH, built before the code's `COPY` |
 | `t/104_projects.t` | the projects under the root (hidden and files left out), a session made in one with its AGENTS.md and its workspace in its prompt, the switch to a project (the newest session, or a new one), the root |
 | `t/105_wrapper.t` | `aicli.sh --root`: the root mounted, the container started in the current project and named for the root; a directory outside the root refused; `--broker` mounts the broker's socket volume with no root needed and no pod root; without `--root` as before (a fake docker records the arguments) |
 | `t/102_sessions.t` | `ai.pl --ui` with two sessions: a worker each, two turns at the same time, a switch while one is busy, the abort of the active one only, ctrl-C ends the interface and its workers |
