@@ -3287,7 +3287,8 @@ sub geo_answer {
 sub prompt_context {
     my $r = project_instructions();
     # the web page draws markdown (ui.pm, ai/ui/index.html): the answers are written so
-    $r .= "\n\nWrite your answers in Markdown: headings, lists, code blocks and links are shown as such.\n" if defined $::UI;
+    # it draws no LaTeX: a formula is written in plain text with Unicode symbols, which the page shows as they are
+    $r .= "\n\nWrite your answers in Markdown: headings, lists, code blocks and links are shown as such. The page does not draw LaTeX: never write \$...\$, \$\$...\$\$, \\frac or \\sqrt. Write formulas in plain text with Unicode symbols (\x{00d7} \x{00f7} \x{221a} \x{00b2} \x{00b3} \x{2264} \x{2265} \x{2248} \x{00b1} \x{03c0} \x{2211} \x{222b} \x{2202} \x{2192}), such as A = \x{03c0}r\x{00b2} or (a + b)/(c \x{2212} d), and a long derivation in a code block.\n" if defined $::UI;
     # the date is not in the prompt (the datetime tool has it): a constant line, so the start of the prompt stays the same
     $r .= "\n\nThe current date and time are not in this prompt. When an answer depends on them (news, 'latest', prices, opening hours, anything 'today' or 'now'), call the datetime tool first; do not guess a date from your training. For current facts (weather, news, prices, opening hours) use the web search tool when you have one, with the user's location from the locale line when the question needs a place; do not say you cannot check when a tool can.\n";
     if(defined $WORKSPACE and $WORKSPACE ne '/'){

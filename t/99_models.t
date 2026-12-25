@@ -259,6 +259,11 @@ sub mock_models {
     unlike(ai::prompt_context(), qr/Markdown/, "prompt: no markdown line in the terminal");
     local $::UI = 8080;
     like(ai::prompt_context(), qr/Write your answers in Markdown/, "prompt: the markdown line in the web interface");
+    my $p = ai::prompt_context();
+    like($p, qr/The page does not draw LaTeX: never write \$\.\.\.\$, \$\$\.\.\.\$\$, \\frac or \\sqrt\./, "prompt: no LaTeX on the page");
+    like($p, qr/A = \x{03c0}r\x{00b2}/, "prompt: formulas in Unicode symbols, an example");
+    local $::UI = undef;
+    unlike(ai::prompt_context(), qr/LaTeX/, "prompt: no LaTeX line in the terminal");
 }
 
 done_testing();

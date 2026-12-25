@@ -31,7 +31,9 @@ framework.
   that same loop, with VT100 escapes and no extra module. On a terminal too
   small for it, or with `AI_STATUS=line`, it is one line at the cursor
 - **Markdown**: the answer is drawn with headings, bold, code, lists and tables
-  on a terminal (`AI_MARKDOWN`)
+  on a terminal (`AI_MARKDOWN`) and on the web page. The page draws no LaTeX: its
+  prompt asks for formulas in plain text with Unicode symbols (A = πr², x ≤ 2,
+  ∑, ∫), which it shows as they are
 - **Readable tool runs**: one line per tool call and the first lines of its
   result instead of the raw call; file changes are shown as a diff, and
   `/undo` takes them back
