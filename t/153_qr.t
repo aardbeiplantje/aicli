@@ -66,7 +66,7 @@ my $empty = File::Temp::tempdir(CLEANUP => 1);
 
 # a turn in a workspace with the stand-ins on the PATH
 sub setup_ws {
-    my $tmp = TestAI::setup(AI_TOOL_CALLS => 'native', PATH => "$bin:$ENV{PATH}");
+    my $tmp = TestAI::setup(AI_TOOL_CALLS => 'native', PATH => "$bin:$ENV{PATH}", AI_SANDBOX_WRITE => $bin); # the stand-ins log there
     my $ws = "$tmp/work";
     mkdir $ws or die "work: $!";
     ai::set_workspace($ws);

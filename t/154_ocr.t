@@ -35,7 +35,7 @@ sub args_of { open(my $fh, '<', "$bin/tesseract.args") or die $!; my @a = map {c
 sub leftovers { my @l = glob(ai::tmpdir()."/aicli-ocr-*"); return scalar(@l) }
 sub put { my ($f, $d) = @_; open(my $h, '>:raw', $f) or die "$f: $!"; print {$h} $d; close $h; return }
 
-my $tmp = TestAI::setup(PATH => "$bin:$ENV{PATH}");
+my $tmp = TestAI::setup(PATH => "$bin:$ENV{PATH}", AI_SANDBOX_WRITE => $bin); # the stand-in logs there
 my $ws = "$tmp/work";
 mkdir $ws or die "work: $!";
 ai::set_workspace($ws);

@@ -71,7 +71,9 @@ sub sys_prompt {
     cmd("/clear");
     my $p = sys_prompt();
     like($p, qr/\n\n\*\*PROJECT INSTRUCTIONS\*\* \(from AGENTS\.md in the working directory\)\n\n# Rules\n- never use threads\n/, "project: AGENTS.md of the working directory is in the prompt");
-    like($p, qr/\AYou are a master developer.*LIST OF TOOLS.*PROJECT INSTRUCTIONS.*never use threads\n\z/s, "project: template, tools, project - the stable parts first");
+    # after the project only the constant lines (the date's note, the workspace): nothing that changes, the prefix stays
+    like($p, qr/\AYou are a master developer.*LIST OF TOOLS.*PROJECT INSTRUCTIONS.*never use threads\n\n+The current date and time are not in this prompt\./s, "project: template, tools, project - the stable parts first");
+    unlike($p =~ s/\A.*never use threads\n//sr, qr/\d{4}-\d\d-\d\d|\d\d:\d\d/, "project: and no date or clock after it");
     like(ai::subagent_prompt(), qr/You are a sub-agent.*PROJECT INSTRUCTIONS.*never use threads/s, "project: sub-agents get it too");
 
     {

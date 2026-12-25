@@ -38,7 +38,8 @@ is_deeply([map {$_->{role}} @m], ['user', 'tool', 'assistant', 'tool'],
     "what was said, the call with its result, the answer, and a call still without its result, in order");
 is($m[0]{text}, 'show the greeting', "what the user said");
 like($m[1]{text}, qr/bash echo hi/, "the call's line: its name and its first argument line, as the live line");
-is($m[1]{result}, "  hi\n", "and its result, indented and clipped as the live one is");
+is($m[1]{result}, "  output: 1 line, 3 bytes", "and its result's line, as the live one is (t/157_tool_output.t)");
+is($m[1]{result_full}, "hi\n", "with the whole output, for a click");
 is($m[2]{text}, 'It says hi.', "the answer after it");
 like($m[3]{text}, qr/bash sleep 1/, "a call that has not answered yet");
 ok(!exists $m[3]{result}, "and it has no result line");
@@ -77,8 +78,8 @@ is($m[1]{full}, "BASH\n  code: echo hi", "the whole call of a bash call: its nam
     );
     close $fh3;
     my @t = grep {$_->{role} eq 'tool'} @{ui::_history_data($name3)->{messages}};
-    is($t[0]{result}, "  first\n", "a call gets the result of its own answer, though a later answer has the same id");
-    is($t[1]{result}, "  second\n", "and the later call gets its own result");
+    is($t[0]{result_full}, "first\n", "a call gets the result of its own answer, though a later answer has the same id");
+    is($t[1]{result_full}, "second\n", "and the later call gets its own result");
 }
 
 done_testing();

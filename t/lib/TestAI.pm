@@ -36,6 +36,9 @@ sub setup {
         AI_PROJECT_FILE => '', # the project file in the prompt
         AI_GLYPHS       => "unicode", # the status glyphs, whatever the locale of the test run
         AI_TOOL_CALLS   => "text", # the text syntax, the tests script it; native calls have t/86
+        # the tools' temp files, each test its own: a count of them is not another test's. Not in $TMP: the prompt names
+        # the temp directory, and a test may check that it does not name the test's directories
+        TMPDIR          => File::Temp::tempdir("aicli_tmp_XXXXXX", TMPDIR => 1, CLEANUP => 1),
         %env,
     );
     $FindBin::Bin = $ROOT; # where ai.pm looks for the prompt templates

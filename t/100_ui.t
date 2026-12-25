@@ -649,7 +649,7 @@ ok(scalar(grep {$_ eq 'text'} @seen), "the answer streams as text events");
 like($text, qr/\S/, "the answer has text");
 ok(length($thought), "the thinking comes as think events");
 unlike($text.$thought, qr/\x1b/, "no terminal colours in what the page gets");
-like($usage, qr/^\[tokens: /, "the token statistics come to the page too");
+like($usage, qr/^model \S+ \| \[tokens: /, "the token statistics come to the page too, after the model that answered");
 is(scalar(grep {$_ eq 'failed'} @seen), 0, "no failure event");
 
 my $state = do {

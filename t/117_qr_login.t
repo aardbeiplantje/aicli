@@ -6,6 +6,8 @@
 use strict; use warnings;
 
 use Test::More;
+# auth.pl keeps the two-step secrets encrypted with Crypt::Rijndael (its image has libcrypt-rijndael-perl)
+plan skip_all => "Crypt::Rijndael is not installed (the Debian package libcrypt-rijndael-perl)" unless eval {require Crypt::Rijndael; 1};
 use FindBin;
 use File::Temp ();
 

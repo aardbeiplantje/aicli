@@ -109,17 +109,19 @@ my $tmp = TestAI::setup(AI_TOOL_CALLS => 'native');
     is_deeply(tools::native_args('replace', '{"path":"a","old":"b","new":"c"}'), ['a', 'b', 'c'], "args: replace gets all three in order");
     is_deeply(tools::native_args('find', '{"path":".","name":""}'), ['.', ''], "args: find with an empty name is every entry");
     # a JSON boolean where the schema asks for a string: the words it names, so that false is not dropped to the default
-    # generate_image's ten arguments: prompt, output, size, steps, seed, model, image, expand, fast, lora
+    # generate_image's eleven arguments: prompt, output, size, steps, seed, model, image, expand, fast, lora, expand_seed
     my @gi = ('a cat', ('') x 8);  # the first nine (prompt .. fast)
-    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","fast":false}'), [@gi[0 .. 7], 'false', ''],
+    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","fast":false}'), [@gi[0 .. 7], 'false', '', ''],
         "args: a JSON false for fast is the word false");
-    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","fast":true,"expand":false}'), [@gi[0 .. 6], 'false', 'true', ''],
+    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","fast":true,"expand":false}'), [@gi[0 .. 6], 'false', 'true', '', ''],
         "args: JSON booleans for expand and fast are the words true and false");
-    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","fast":"false"}'), [@gi[0 .. 7], 'false', ''],
+    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","fast":"false"}'), [@gi[0 .. 7], 'false', '', ''],
         "args: a string false stays a string");
-    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat"}'), [@gi, ''], "args: an absent fast is empty");
-    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","lora":"turbo-comfyui"}'), [@gi, 'turbo-comfyui'],
-        "args: a LoRA name is the last argument");
+    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat"}'), [@gi, '', ''], "args: an absent fast is empty");
+    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","lora":"turbo-comfyui"}'), [@gi, 'turbo-comfyui', ''],
+        "args: a LoRA name is the tenth argument");
+    is_deeply(tools::native_args('generate_image', '{"prompt":"a cat","expand_seed":"7"}'), [@gi, '', '7'],
+        "args: expand_seed is the last argument");
 }
 
 # the text syntax still works when the model writes it (AI_TOOL_CALLS=text keeps the prompt)

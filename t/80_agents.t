@@ -179,8 +179,13 @@ sub run_calls {
 
 # an agent watches its own context window, and counts its tokens
 {
-    my $tmp = TestAI::setup(AI_CONTEXT_TOKENS => 6000, AI_MAX_TURNS => 20);
+    my $tmp = TestAI::setup(AI_MAX_TURNS => 20);
     chdir($tmp) or die $!;
+    # the window: room for about two of the results (seq 1 600) above the agent's system prompt at the threshold
+    # (80%), so that it must cut; measured, as the prompt grows with the tool list
+    my $prompt = ai::estimate_tokens({role => 'system', content => ai::subagent_prompt()});
+    my $window = int(($prompt + 1600) / 0.8);
+    $::ORIG_ENV{AI_CONTEXT_TOKENS} = $window;
     my (@sizes, @status, $spent);
     TestAI::mock_agent_http(sub {
         my ($msgs) = @_;
@@ -194,7 +199,7 @@ sub run_calls {
     my ($r) = run_calls($agent->("read a lot"));
     is($r->[0]{content}, "[AGENT_f2a8 RESULT_d170\nall read\nRESULT_d170]", "context: the agent gets to the end");
     is(scalar(@sizes), 9, "context: 9 requests");
-    ok(!grep({$_ > 6000 * 0.8} @sizes), "context: no request over the threshold (biggest: ".(sort {$b <=> $a} @sizes)[0]." of 6000)");
+    ok(!grep({$_ > $window * 0.8} @sizes), "context: no request over the threshold (biggest: ".(sort {$b <=> $a} @sizes)[0]." of $window)");
     my $last = $TestAI::AGENT_REQUESTS[-1]{messages};
     is($last->[0]{role}, "system", "context: the system prompt stays");
     is($last->[1]{content}, "read a lot", "context: the task stays");
