@@ -324,7 +324,7 @@ The slow tools (`convert`, `slice_inspect`, `slice_plan`, `slice_export`, `slice
 | `find` | entries under a directory whose name matches a regex (opendir/readdir, links not followed) | Perl |
 | `grep` | search files | `exec grep -rn` in a forked child, no shell |
 | `bash` | a shell script | temp file, `exec bash` in a forked child |
-| `python` | a Python 3 script for numeric work and statistics, with numpy, scipy and matplotlib (the dev image has them): fits, tests, distributions, ODEs, linear algebra, data files in the workspace; a plot saved as a PNG in the workspace is shown on the page. Offered where `python3` is on the PATH | temp file, `exec python3 -I` in a forked child (the sandbox, `AI_TOOL_TIMEOUT`, no `AI_` variables) |
+| `python` | a Python 3 script for numeric work and statistics, with numpy, scipy, matplotlib and trimesh (the dev image has them): fits, tests, distributions, ODEs, linear algebra, data files in the workspace; 3D meshes (load and save STL, OBJ, PLY, GLB, repair, check, scale, booleans with manifold3d); a plot saved as a PNG in the workspace is shown on the page. Offered where `python3` is on the PATH | temp file, `exec python3 -I` in a forked child (the sandbox, `AI_TOOL_TIMEOUT`, no `AI_` variables) |
 | `perl` | Perl code, with the modules of the image (PDL, Audio::Wav) | `eval` in a forked child, or `Safe->reval` with `AI_PERL_SAFE` (no modules there) |
 | `fetch` | a web page as text, links as `[text](url)`; with `output`, a PDF or a text saved in the workspace instead (such as a resin's data sheet; a name taken gets the next free one, the file is offered on the page) | async HTTP in the event loop |
 | `search` | web search through your SearXNG instance | async HTTP, only offered with `AI_SEARXNG_URL` |

@@ -132,4 +132,22 @@ SKIP: {
     ok(-s "$ws/line.png", 'a plot saved in the workspace');
 }
 
+# with trimesh and manifold3d (the dev image, pip): a mesh made, cut, checked and saved in the workspace
+SKIP: {
+    my ($have) = py("import trimesh, manifold3d\nprint('yes')");
+    skip 'trimesh or manifold3d not installed', 4 unless ($have // '') =~ m/yes/;
+    my ($out, $err) = py(join("\n",
+        'import trimesh',
+        'part = trimesh.creation.box((20, 20, 10)).difference(trimesh.creation.cylinder(radius=4, height=30))',
+        'print("watertight", part.is_watertight)',
+        'print("volume %.0f" % part.volume)',
+        'part.export("part.stl"); part.export("part.glb")',
+        'print("back", trimesh.load("part.stl").is_watertight)'));
+    is($err, undef, 'trimesh runs') or diag $err;
+    like($out, qr/^watertight True$/m, 'a boolean cut gives a closed mesh');
+    my ($vol) = $out =~ m/^volume (\d+)$/m;
+    ok(defined $vol && $vol > 3480 && $vol < 3520, "its volume: 4000 mm3 less the hole's 503 (".($vol // 'none').")");
+    ok(-s "$ws/part.stl" && -s "$ws/part.glb", 'an STL and a GLB saved in the workspace');
+}
+
 done_testing();

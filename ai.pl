@@ -500,8 +500,8 @@ The script is written to a temp file, a forked child process exec()s bash on it.
 
 =item B<python>
 
-A Python 3 script for numeric work and statistics (numpy, scipy and
-matplotlib, in the image). It is written to a temp file, and a forked child
+A Python 3 script for numeric work, statistics and 3D meshes (numpy, scipy,
+matplotlib and trimesh, in the image). It is written to a temp file, and a forked child
 exec()s C<python3 -I> on it in the workspace; matplotlib draws without a screen,
 and a plot it saves there is shown on the web page. Only where python3 is on the
 PATH.

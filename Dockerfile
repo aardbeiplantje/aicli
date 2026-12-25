@@ -61,9 +61,21 @@ ENV DEBIAN_FRONTEND=noninteractive
 # the development tools: python3 (with numpy, scipy and matplotlib: the python tool's numeric work, statistics and
 # plots), and the C/C++ toolchain with make, cmake and pkg-config
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 python3-dev python3-numpy python3-scipy python3-matplotlib \
+        python3 python3-dev python3-numpy python3-scipy python3-matplotlib python3-pip \
         build-essential clang libssl-dev libperl-dev pkg-config make cmake \
     && rm -rf /var/lib/apt/lists/*
+
+# trimesh (the python tool's meshes: load, repair, check, convert, scale, booleans) and manifold3d (its booleans): not in
+# Ubuntu 24.04 (only from 25.04), so pip, pinned to a version and to the SHA-256 of each wheel (amd64 and arm64 for
+# manifold3d), wheels only, and --no-deps: numpy stays Ubuntu's. Update a version together with its hashes (PyPI's JSON)
+RUN printf '%s\n' \
+        'trimesh==5.2.6 --hash=sha256:157a7a72b69928e3664e308635e9ab70cd494fa49d6dbaab8882b6d1e65a7ae4' \
+        'manifold3d==4.0.0 --hash=sha256:a254da59383757433c932aada68a3b016495678eeb86d428f287189fefbc6db4 --hash=sha256:39c9e622ec774a602b51ee1d1ea5fe97a77b76e8b02b85f48c6ce357488be0fc' \
+        > /tmp/python-requirements.txt \
+    && pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: --break-system-packages \
+        -r /tmp/python-requirements.txt \
+    && rm /tmp/python-requirements.txt \
+    && python3 -c 'import trimesh, manifold3d; trimesh.creation.box().difference(trimesh.creation.icosphere(radius=0.6))'
 
 # image conversion and media: ImageMagick (the convert tool and the image tool), ffmpeg,
 # the perl tool's modules, PDL (arrays, FFT) and Audio::Wav (WAV files), lame (an MP3

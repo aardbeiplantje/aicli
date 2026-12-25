@@ -6392,13 +6392,13 @@ EOb
         required => ["code"],
     },
     python => {
-        description => "run a Python 3 script for numeric work and statistics, with numpy, scipy (stats: distributions, tests, linregress; optimize: curve_fit, roots, minimize; integrate: solve_ivp, quad; linalg; signal; fft) and matplotlib. It runs in the workspace (read data files there, such as CSV with numpy.loadtxt or genfromtxt); print what you want to see. A plot: plt.savefig('NAME.png') in the workspace, never plt.show(); the page shows the pictures it wrote. For plain arithmetic use calc",
+        description => "run a Python 3 script for numeric work and statistics, with numpy, scipy (stats: distributions, tests, linregress; optimize: curve_fit, roots, minimize; integrate: solve_ivp, quad; linalg; signal; fft), matplotlib and trimesh (3D meshes: load and save STL, OBJ, PLY, GLB; repair, is_watertight, volume, scale, booleans union/difference/intersection). It runs in the workspace (read data files there, such as CSV with numpy.loadtxt or genfromtxt); print what you want to see. A plot: plt.savefig('NAME.png') in the workspace, never plt.show(); the page shows the pictures it wrote. For plain arithmetic use calc",
         syntax => "///PYTHON_6c3f+EO_e4a8\n{{code}}\nEO_e4a8[LENGTH({{code}})]\nPYTHON_6c3f",
         properties  => {
             "code" => {type => "string", description => "The Python 3 script"},
         },
         required => ["code"],
-        # only where python3 is (the dev image has numpy, scipy and matplotlib with it)
+        # only where python3 is (the dev image has numpy, scipy, matplotlib and trimesh with it)
         available => sub {tools::_program('python3') ? 1 : 0},
     },
     read => {
