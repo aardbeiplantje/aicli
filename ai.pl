@@ -543,7 +543,8 @@ B<model>, B<look>, B<ask_medical>, B<translate>), pictures (B<image>,
 B<convert>, B<generate_image>, B<image_loras>, B<ocr>, B<qr_encode>,
 B<qr_decode>), sound and speech (B<speech>, B<voices>, B<create_voice>,
 B<generate_audio>, B<transcribe>), documents (B<read_document>), 3D and
-printing (B<generate_3d>, B<openscad>, B<openscad_fit>, the slice tools), B<random_number>, the
+printing (B<generate_3d>, B<openscad>, B<openscad_fit>, the slice tools), B<calc> (a
+scientific calculator), B<random_number>, the
 sessions of the web page, and the typed tools of remote agents.
 
 A slow tool is a job: the call answers the job's id at once, and the result

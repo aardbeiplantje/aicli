@@ -6999,6 +6999,15 @@ EOb
         },
         required => ["language"],
     },
+    calc => {
+        description => "a scientific calculator: work out arithmetic exactly instead of in your head. One expression, or several separated by ; or new lines, with name = expr to keep a value for the next ones. Operators + - * / % ^ (or **), brackets, n! for a factorial; functions sqrt cbrt exp ln log(x) (base 10) log(x, base) log2 log10 sin cos tan asin acos atan atan2(y, x) sinh cosh tanh asinh acosh atanh abs floor ceil round(x) round(x, digits) trunc sign min max sum mean median stdev (of a sample) var hypot pow fact ncr npr gcd lcm; constants pi e tau phi. No units: convert them in the expression. Each result has 15 significant digits",
+        syntax => "///CALC_3e9a+EO_a71c+EO_5d2b\n{{expression}}\nEO_a71c[LENGTH({{expression}})]\n{{angles}}\nEO_5d2b[LENGTH({{angles}})]\nCALC_3e9a",
+        properties  => {
+            "expression" => {type => "string", description => "What to work out, such as (2.5 * 1.08^3) / 7 or r = 12.5; pi * r^2"},
+            "angles"     => {type => "string", description => "deg for the trigonometric functions in degrees; empty for radians"},
+        },
+        required => ["expression"],
+    },
     datetime => {
         description => "the current date and time: the weekday, the date and the clock with its time zone, and the same in UTC. The clock is in the user's time zone when one is set, else this machine's. Give zone to see the time in another zone too. Give time (YYYY-MM-DD HH:MM) with from (the zone it is read in, the user's zone when empty) to convert a clock time: the answer is in zone, else the user's zone, and in UTC. Ask it for anything about today, the date or the time: the system prompt does not say them, and a date you know can be out of date",
         syntax => "///DATETIME_4b8e+EO_6d1a+EO_b842+EO_0f9c\n{{zone}}\nEO_6d1a[LENGTH({{zone}})]\n{{time}}\nEO_b842[LENGTH({{time}})]\n{{from}}\nEO_0f9c[LENGTH({{from}})]\nDATETIME_4b8e",
@@ -10175,6 +10184,282 @@ sub datetime_instant {
 sub datetime_label {
     my ($zone) = @_;
     return length($zone) ? $zone : "this machine's zone";
+}
+
+# calc: a scientific calculator, in this process: a tokenizer and a recursive descent parser that works the value out as
+# it reads (no eval of the model's text). Statements are separated by ; or new lines, name = expr keeps a value.
+# Precedence, low to high: + -, * / %, unary + -, ^ (right to left), n!, a number, a name, a call or brackets.
+our %CALC_CONST = (pi => 4 * atan2(1, 1), e => exp(1), tau => 8 * atan2(1, 1), phi => (1 + sqrt(5)) / 2);
+our $CALC_MAX = 4000;   # characters of an expression
+sub _calc_num {
+    my ($v, $what) = @_;
+    die "$what is out of range or not defined\n" if $v != $v or $v == 9**9**9 or $v == -9**9**9;
+    return $v;
+}
+sub _calc_whole {
+    my ($v, $f) = @_;
+    die "$f takes whole numbers: $v\n" unless $v == int($v);
+    die "$f takes numbers from 0: $v\n" if $v < 0;
+    return $v;
+}
+sub _calc_fact {
+    my ($n) = @_;
+    _calc_whole($n, 'factorial');
+    die "factorial is too large above 170: $n\n" if $n > 170;
+    my $r = 1;
+    $r *= $_ for 2 .. $n;
+    return $r;
+}
+sub _calc_gcd { my ($a, $b) = map {abs} @_; ($a, $b) = ($b, $a % $b) while $b; return $a }
+sub _calc_funcs {
+    my ($deg) = @_;
+    my $in  = $deg ? sub { $_[0] * $CALC_CONST{pi} / 180 } : sub { $_[0] };
+    my $out = $deg ? sub { $_[0] * 180 / $CALC_CONST{pi} } : sub { $_[0] };
+    my $dom = sub { my ($ok, $f, $x) = @_; die "$f is not defined for $x\n" unless $ok; };
+    # in degrees, a whole multiple of 90 has its exact sine and cosine (sin(180) is 0, not 1.2e-16)
+    my $exact = sub {
+        my ($x, $cos) = @_;
+        return undef unless $deg and $x == int($x) and $x % 90 == 0;
+        return (0, 1, 0, -1)[(($x / 90) + $cos) % 4];
+    };
+    my $stats = sub {
+        my ($f, $min, @x) = @_;
+        die "$f needs at least $min number".($min > 1 ? 's' : '')."\n" if @x < $min;
+        return @x;
+    };
+    my $mean = sub { my $s = 0; $s += $_ for @_; return $s / @_ };
+    my $var = sub {
+        my @x = $stats->('var', 2, @_);
+        my $m = $mean->(@x);
+        my $s = 0; $s += ($_ - $m) ** 2 for @x;
+        return $s / (@x - 1);
+    };
+    return {
+        sqrt  => [1, 1, sub { $dom->($_[0] >= 0, 'sqrt', $_[0]); sqrt($_[0]) }],
+        cbrt  => [1, 1, sub { my $x = shift; $x < 0 ? -((-$x) ** (1/3)) : $x ** (1/3) }],
+        exp   => [1, 1, sub { exp($_[0]) }],
+        ln    => [1, 1, sub { $dom->($_[0] > 0, 'ln', $_[0]); log($_[0]) }],
+        log   => [1, 2, sub {
+            my ($x, $b) = (@_, 10);
+            $dom->($x > 0, 'log', $x);
+            die "the base of log must be above 0 and not 1: $b\n" if $b <= 0 or $b == 1;
+            return log($x) / log($b);
+        }],
+        log2  => [1, 1, sub { $dom->($_[0] > 0, 'log2', $_[0]); log($_[0]) / log(2) }],
+        log10 => [1, 1, sub { $dom->($_[0] > 0, 'log10', $_[0]); log($_[0]) / log(10) }],
+        sin   => [1, 1, sub { $exact->($_[0], 0) // sin($in->($_[0])) }],
+        cos   => [1, 1, sub { $exact->($_[0], 1) // cos($in->($_[0])) }],
+        tan   => [1, 1, sub {
+            my $c = $exact->($_[0], 1) // cos($in->($_[0]));
+            $dom->(abs($c) > 1e-15, 'tan', $_[0]);
+            return ($exact->($_[0], 0) // sin($in->($_[0]))) / $c;
+        }],
+        asin  => [1, 1, sub { $dom->(abs($_[0]) <= 1, 'asin', $_[0]); $out->(atan2($_[0], sqrt(1 - $_[0] ** 2))) }],
+        acos  => [1, 1, sub { $dom->(abs($_[0]) <= 1, 'acos', $_[0]); $out->(atan2(sqrt(1 - $_[0] ** 2), $_[0])) }],
+        atan  => [1, 1, sub { $out->(atan2($_[0], 1)) }],
+        atan2 => [2, 2, sub { $out->(atan2($_[0], $_[1])) }],
+        sinh  => [1, 1, sub { (exp($_[0]) - exp(-$_[0])) / 2 }],
+        cosh  => [1, 1, sub { (exp($_[0]) + exp(-$_[0])) / 2 }],
+        tanh  => [1, 1, sub { my $x = shift; abs($x) > 20 ? ($x <=> 0) : (exp(2 * $x) - 1) / (exp(2 * $x) + 1) }],
+        asinh => [1, 1, sub { my $x = shift; ($x <=> 0) * log(abs($x) + sqrt($x ** 2 + 1)) }],
+        acosh => [1, 1, sub { $dom->($_[0] >= 1, 'acosh', $_[0]); log($_[0] + sqrt($_[0] ** 2 - 1)) }],
+        atanh => [1, 1, sub { $dom->(abs($_[0]) < 1, 'atanh', $_[0]); log((1 + $_[0]) / (1 - $_[0])) / 2 }],
+        abs   => [1, 1, sub { abs($_[0]) }],
+        floor => [1, 1, sub { my $x = shift; my $i = int($x); $i > $x ? $i - 1 : $i }],
+        ceil  => [1, 1, sub { my $x = shift; my $i = int($x); $i < $x ? $i + 1 : $i }],
+        round => [1, 2, sub {
+            my ($x, $d) = (@_, 0);
+            die "round's digits are a whole number from -15 to 15: $d\n" unless $d == int($d) and abs($d) <= 15;
+            my $m = 10 ** $d;
+            # half away from zero, from the decimal text (so 2.675 is 2.68 as written, not as stored)
+            my $r = sprintf("%.${\(15 - 1)}e", $x * $m);
+            my $n = int(abs($r) + 0.5) * ($r < 0 ? -1 : 1);
+            return $n / $m;
+        }],
+        trunc => [1, 1, sub { int($_[0]) }],
+        sign  => [1, 1, sub { $_[0] <=> 0 }],
+        min   => [1, -1, sub { my $m = shift; $_ < $m and $m = $_ for @_; $m }],
+        max   => [1, -1, sub { my $m = shift; $_ > $m and $m = $_ for @_; $m }],
+        sum   => [1, -1, sub { my $s = 0; $s += $_ for @_; $s }],
+        mean  => [1, -1, sub { $mean->(@_) }],
+        median => [1, -1, sub {
+            my @x = sort {$a <=> $b} @_;
+            return @x % 2 ? $x[$#x / 2] : ($x[@x / 2 - 1] + $x[@x / 2]) / 2;
+        }],
+        var   => [2, -1, sub { $var->(@_) }],
+        stdev => [2, -1, sub { sqrt($var->(@_)) }],
+        hypot => [2, -1, sub { my $s = 0; $s += $_ ** 2 for @_; sqrt($s) }],
+        pow   => [2, 2, sub { _calc_pow(@_) }],
+        fact  => [1, 1, sub { _calc_fact($_[0]) }],
+        ncr   => [2, 2, sub {
+            my ($n, $k) = map {_calc_whole($_, 'ncr')} @_;
+            return 0 if $k > $n;
+            $k = $n - $k if $k > $n - $k;
+            my $r = 1;
+            $r = $r * ($n - $k + $_) / $_ for 1 .. $k;
+            return sprintf("%.0f", $r) + 0;
+        }],
+        npr   => [2, 2, sub {
+            my ($n, $k) = map {_calc_whole($_, 'npr')} @_;
+            return 0 if $k > $n;
+            my $r = 1;
+            $r *= $n - $_ for 0 .. $k - 1;
+            return $r;
+        }],
+        gcd   => [2, -1, sub { my $g = _calc_whole(abs(shift), 'gcd'); $g = _calc_gcd($g, _calc_whole(abs($_), 'gcd')) for @_; $g }],
+        lcm   => [2, -1, sub {
+            my $l = _calc_whole(abs(shift), 'lcm');
+            for my $x (map {_calc_whole(abs($_), 'lcm')} @_) {
+                return 0 unless $l and $x;
+                $l = $l / _calc_gcd($l, $x) * $x;
+            }
+            return $l;
+        }],
+    };
+}
+sub _calc_pow {
+    my ($x, $y) = @_;
+    die "0 to a negative power is not defined\n" if $x == 0 and $y < 0;
+    die "a negative number to a power that is not whole is not a real number: $x ^ $y\n" if $x < 0 and $y != int($y);
+    return $x ** $y;
+}
+# the tokens of one statement: [type, text]; types num, name, op
+sub _calc_tokens {
+    my ($s) = @_;
+    my @t;
+    pos($s) = 0;
+    while (pos($s) < length $s) {
+        if ($s =~ m/\G\s+/gc) { next }
+        elsif ($s =~ m/\G((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)/gc) { push @t, ['num', $1] }
+        elsif ($s =~ m/\G([A-Za-z_][A-Za-z0-9_]*)/gc) { push @t, ['name', $1] }
+        elsif ($s =~ m/\G(\*\*|[-+*\/%^(),=!])/gc) { push @t, ['op', $1 eq '**' ? '^' : $1] }
+        else {
+            my ($c) = $s =~ m/\G(.)/gcs;
+            die "the calculator does not know '$c' (at ".(pos($s)).")\n";
+        }
+    }
+    return \@t;
+}
+sub _calc_eval {
+    my ($t, $vars, $f) = @_;
+    my $i = 0;
+    my $peek = sub { $i < @$t ? $t->[$i] : ['end', ''] };
+    my $is = sub { my $x = $peek->(); $x->[0] eq 'op' and $x->[1] eq $_[0] };
+    my $want = sub { die "expected '$_[0]', found ".(($peek->()->[1] // '') eq '' ? 'the end' : "'".$peek->()->[1]."'")."\n" unless $is->($_[0]); $i++ };
+    my ($expr, $term, $unary, $power, $postfix, $atom);
+    $expr = sub {
+        my $v = $term->();
+        while ($is->('+') or $is->('-')) {
+            my $op = $t->[$i++][1];
+            my $r = $term->();
+            $v = $op eq '+' ? $v + $r : $v - $r;
+        }
+        return $v;
+    };
+    $term = sub {
+        my $v = $unary->();
+        while ($is->('*') or $is->('/') or $is->('%')) {
+            my $op = $t->[$i++][1];
+            my $r = $unary->();
+            if ($op eq '*') { $v *= $r; next }
+            die "division by zero\n" if $r == 0;
+            if ($op eq '/') { $v /= $r; next }
+            $v = $v - $r * POSIX::floor($v / $r);   # the remainder has the divisor's sign, for numbers that are not whole too
+        }
+        return $v;
+    };
+    $unary = sub {
+        return -$unary->() if $is->('-') and ++$i;
+        return $unary->() if $is->('+') and ++$i;
+        return $power->();
+    };
+    $power = sub {
+        my $v = $postfix->();
+        return $v unless $is->('^');
+        $i++;
+        return _calc_pow($v, $unary->());   # right to left, and 2^-1 works
+    };
+    $postfix = sub {
+        my $v = $atom->();
+        while ($is->('!')) { $i++; $v = _calc_fact($v) }
+        return $v;
+    };
+    $atom = sub {
+        my $x = $peek->();
+        if ($x->[0] eq 'num') { $i++; return 0 + $x->[1] }
+        if ($is->('(')) { $i++; my $v = $expr->(); $want->(')'); return $v }
+        if ($x->[0] eq 'name') {
+            $i++;
+            my $n = lc $x->[1];
+            if ($is->('(')) {
+                my $fn = $f->{$n} or die "no function $x->[1]\n";
+                $i++;
+                my @a;
+                unless ($is->(')')) {
+                    push @a, $expr->();
+                    push @a, $expr->() while $is->(',') and ++$i;
+                }
+                $want->(')');
+                my ($min, $max, $code) = @$fn;
+                die "$n takes ".($max < 0 ? "at least $min" : $min == $max ? $min : "$min or $max")." argument".(($max < 0 ? $min : $max) == 1 ? '' : 's').", not ".scalar(@a)."\n"
+                    if @a < $min or ($max >= 0 and @a > $max);
+                return _calc_num($code->(@a), "$n(".join(', ', @a).")");
+            }
+            return $vars->{$x->[1]} if exists $vars->{$x->[1]};
+            return $CALC_CONST{$n} if exists $CALC_CONST{$n};
+            die $f->{$n} ? "$x->[1] is a function: give its arguments in brackets\n" : "no value named $x->[1] (give it one with $x->[1] = ...)\n";
+        }
+        die "expected a number, a name or '(', found ".($x->[1] eq '' ? 'the end' : "'$x->[1]'")."\n";
+    };
+    my $v = $expr->();
+    die "unexpected '".$peek->()->[1]."'\n" if $i < @$t;
+    return _calc_num($v, 'the result');
+}
+# a result as text: 15 significant digits, no exponent for ordinary sizes, no trailing zeros
+sub calc_format {
+    my ($v) = @_;
+    return '0' if $v == 0;
+    my $s = sprintf("%.15g", $v);
+    $s = '0' if $s eq '-0';
+    return $s;
+}
+sub calc_3e9a {
+    my ($t_args) = @_;
+    my $text = $t_args->[0] // '';
+    my $angles = lc utils::trim($t_args->[1] // '');
+    die "angles is deg or rad (empty for radians): $angles\n" unless $angles =~ m/\A(?:|deg|degrees|rad|radians)\z/;
+    die "nothing to work out\n" unless $text =~ m/\S/;
+    die "the expression is longer than $CALC_MAX characters\n" if length($text) > $CALC_MAX;
+    utils::load_cpan("POSIX");
+    my $f = _calc_funcs($angles =~ m/\Adeg/);
+    my (%vars, @out, $failed);
+    my @stmts = grep {m/\S/} split m/[;\n]/, $text;
+    die "at most 100 statements\n" if @stmts > 100;
+    for my $st (@stmts) {
+        my $show = utils::trim($st) =~ s/\s+/ /gr;
+        my $r = eval {
+            my $t = _calc_tokens($st);
+            my $name;
+            if (@$t >= 2 and $t->[0][0] eq 'name' and $t->[1][0] eq 'op' and $t->[1][1] eq '=') {
+                $name = $t->[0][1];
+                die "$name is a constant\n" if exists $CALC_CONST{lc $name};
+                die "$name is a function\n" if $f->{lc $name};
+                splice(@$t, 0, 2);
+            }
+            die "an = can only follow a name at the start\n" if grep {$_->[0] eq 'op' and $_->[1] eq '='} @$t;
+            die "nothing after =\n" unless @$t;
+            my $v = _calc_eval($t, \%vars, $f);
+            $vars{$name} = $v if defined $name;
+            return [$name, calc_format($v)];
+        };
+        if (defined $r) { push @out, defined $r->[0] ? "$r->[0] = $r->[1]" : "$show = $r->[1]"; next }
+        (my $e = $@) =~ s/\n\z//;
+        push @out, "$show: error: $e";
+        $failed = 1;
+    }
+    # a failed statement makes the call an error, with the results of the others in it
+    die join("\n", @out)."\n" if $failed;
+    return join("\n", @out)."\n";
 }
 
 sub datetime_4b8e {
