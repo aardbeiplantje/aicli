@@ -69,7 +69,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
 # 2. inspect: the files as absolute paths, the slices folder made, the files offered, one outside left out
 {
     fresh(AI_STL2GOO_PROFILES => '/some/profiles');
-    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ["cube.stl\nb.stl", '', 'cube', '', '', '0.05']);
+    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ["cube.stl\nb.stl", '', 'cube', '', '', '0.05', '']);
     is($err, undef, "inspect ran") or diag $err;
     is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--stl', "$ws/b.stl", '--dir', "$ws/slices", '--name', 'cube', '--layer', '0.05'],
         "stl2goo's arguments: absolute paths in the workspace");
@@ -125,6 +125,14 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
     is_deeply([tools::offered_files('slice_export', [], $ws, $res)], ['slices/cube/cube.goo'], "the .goo is offered");
 }
 
+# 4b. inspect with a scale: --scale for stl2goo
+{
+    fresh();
+    my (undef, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ['cube.stl', '', '', '', '', '', '25.4']);
+    is($err, undef, "inspect with a scale ran") or diag $err;
+    is_deeply(args_of(), ['inspect', '--stl', "$ws/cube.stl", '--dir', "$ws/slices", '--scale', '25.4'], "the scale goes as --scale");
+}
+
 # 5. inspect's own checks
 {
     for my $bad (
@@ -134,9 +142,13 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
         [['cube.stl', '', 'a b'], qr/the name must be/, "a bad name"],
         [['cube.stl', '', '', 'Saturn 4'], qr/the printer must be a profile id/, "a bad printer"],
         [['cube.stl', '', '', '', '', '1'], qr/the layer must be from 0.01 to 0.2 mm/, "a bad layer"],
+        [['cube.stl', '', '', '', '', '', '0'], qr/the scale is a number from 0.001 to 1000/, "a scale of 0"],
+        [['cube.stl', '', '', '', '', '', '2000'], qr/the scale is a number from 0.001 to 1000/, "a scale over 1000"],
+        [['cube.stl', '', '', '', '', '', 'big'], qr/the scale is a number from 0.001 to 1000/, "a scale that is no number"],
+        [['', 'scene.json', '', '', '', '', '10'], qr/scale goes with stl/, "a scale with a scene"],
     ){
         unlink "$ws/stub.log";
-        my (undef, $e) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', [@{$bad->[0]}, ('') x (6 - @{$bad->[0]})]);
+        my (undef, $e) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', [@{$bad->[0]}, ('') x (7 - @{$bad->[0]})]);
         like($e // '', $bad->[1], $bad->[2]);
         ok(!-e "$ws/stub.log", "$bad->[2]: stl2goo did not run");
     }
@@ -246,7 +258,7 @@ SKIP: {
     my @v = ([0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]);
     my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
     write_file("$ws/cube.stl", ("\0" x 80).pack('V', scalar @f).join('', map {pack('f<3', 0, 0, 0).join('', map {pack('f<3', @{$v[$_]})} @$_)."\0\0"} @f));
-    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ['cube.stl', '', '', '', '', '']);
+    my ($res, $err) = exec_tool('slice_inspect', 'SLICE_INSPECT_7a3e', ['cube.stl', '', '', '', '', '', '']);
     is($err, undef, "inspect") or diag $err;
     ok(scalar(tools::offered_files('slice_inspect', [], $ws, $res)) >= 1, "renders offered");
     ($res, $err) = exec_tool('slice_plan', 'SLICE_PLAN_2c8f', ['cube', 'auto', '', '', '', 'a cube prints flat', '']);

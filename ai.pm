@@ -6811,8 +6811,8 @@ EOb
     slice_inspect => {
         job => 1, # stl2goo runs in the background (package jobs)
         timeout => 900, # seconds for stl2goo's child (AI_SLICE_INSPECT_TIMEOUT)
-        description => "first step of making a resin print (.goo for an Elegoo Saturn 4) from .stl files of the workspace: stl2goo makes a job folder slices/NAME with the orientations it can print each part in, scored (lower is better), with numbers it measured (supports needed, trapped resin, suction cups, base contact, hours) and a picture per orientation. Look at the pictures (the image tool) and the numbers, then call slice_plan with your choice. Prefer an orientation that is printable_now (no supports); slice_plan adds supports (only where the part would fail) to one that needs them, and can lift a part on a raft. A part's holes are never closed",
-        syntax => "///SLICE_INSPECT_7a3e+EO_41c9+EO_8d2b+EO_c5f0+EO_19e7+EO_b2a4+EO_6e3d\n{{stl}}\nEO_41c9[LENGTH({{stl}})]\n{{scene}}\nEO_8d2b[LENGTH({{scene}})]\n{{name}}\nEO_c5f0[LENGTH({{name}})]\n{{printer}}\nEO_19e7[LENGTH({{printer}})]\n{{resin}}\nEO_b2a4[LENGTH({{resin}})]\n{{layer}}\nEO_6e3d[LENGTH({{layer}})]\nSLICE_INSPECT_7a3e",
+        description => "first step of making a resin print (.goo for an Elegoo Saturn 4) from .stl files of the workspace: stl2goo makes a job folder slices/NAME with the orientations it can print each part in, scored (lower is better), with numbers it measured (supports needed, trapped resin, suction cups, base contact, hours) and a picture per orientation. Look at the pictures (the image tool) and the numbers, then call slice_plan with your choice. Prefer an orientation that is printable_now (no supports); slice_plan adds supports (only where the part would fail) to one that needs them, and can lift a part on a raft. A part's holes are never closed. Each part has mesh: what stl2goo repaired and the problems left. When a part has mesh.units (its size looks like the wrong unit: under 5 mm or over 1 m), ask the user which unit the file is in, or pick the option that fits the plate, and inspect again with that scale",
+        syntax => "///SLICE_INSPECT_7a3e+EO_41c9+EO_8d2b+EO_c5f0+EO_19e7+EO_b2a4+EO_6e3d+EO_6b1f\n{{stl}}\nEO_41c9[LENGTH({{stl}})]\n{{scene}}\nEO_8d2b[LENGTH({{scene}})]\n{{name}}\nEO_c5f0[LENGTH({{name}})]\n{{printer}}\nEO_19e7[LENGTH({{printer}})]\n{{resin}}\nEO_b2a4[LENGTH({{resin}})]\n{{layer}}\nEO_6e3d[LENGTH({{layer}})]\n{{scale}}\nEO_6b1f[LENGTH({{scale}})]\nSLICE_INSPECT_7a3e",
         properties  => {
             "stl"     => {type => "string", description => "The .stl file of the part; several parts on one plate: one file per line"},
             "scene"   => {type => "string", description => "Instead of stl: a scene .json file (parts, copies, rotations); empty for none"},
@@ -6820,6 +6820,7 @@ EOb
             "printer" => {type => "string", description => "The printer profile; empty for elegoo-saturn-4 (or elegoo-saturn-4-ultra)"},
             "resin"   => {type => "string", description => "The resin profile; empty for default"},
             "layer"   => {type => "string", description => "The layer height in mm; empty for the resin's (0.05)"},
+            "scale"   => {type => "string", description => "A factor for every stl part, from 0.001 to 1000 (25.4: a file in inches, 10: in cm, 0.001: in µm); empty for 1. Not with a scene: give each part its own \"scale\" there"},
         },
         required => ["stl"],
         available => sub {tools::_stl2goo() ? 1 : 0},
@@ -9834,7 +9835,10 @@ sub _stl2goo_run {
 # slice_inspect: the job folder with the orientations of each part
 sub slice_inspect_7a3e {
     my ($t_args) = @_;
-    my ($stl, $scene, $name, $printer, $resin, $layer) = map {utils::trim($t_args->[$_] // '')} 0 .. 5;
+    my ($stl, $scene, $name, $printer, $resin, $layer, $scale) = map {utils::trim($t_args->[$_] // '')} 0 .. 6;
+    die "the scale is a number from 0.001 to 1000: $scale\n"
+        if length $scale and ($scale !~ m/\A(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\z/ or $scale < 0.001 or $scale > 1000);
+    die "scale goes with stl; in a scene give each part its own \"scale\"\n" if length $scale and length $scene;
     my @args = ('inspect');
     if(length $scene){
         die "give stl or scene, not both\n" if length $stl;
@@ -9864,6 +9868,7 @@ sub slice_inspect_7a3e {
     push @args, '--printer', $printer if length $printer;
     push @args, '--resin', $resin if length $resin;
     push @args, '--layer', $layer if length $layer;
+    push @args, '--scale', $scale if length $scale;
     return _stl2goo_run(@args);
 }
 
