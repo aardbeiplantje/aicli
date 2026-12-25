@@ -58,9 +58,10 @@ ENTRYPOINT ["/usr/bin/perl", "/ai.pl"]
 FROM system AS dev
 ENV DEBIAN_FRONTEND=noninteractive
 
-# the development tools: python3, and the C/C++ toolchain with make, cmake and pkg-config
+# the development tools: python3 (with numpy, scipy and matplotlib: the python tool's numeric work, statistics and
+# plots), and the C/C++ toolchain with make, cmake and pkg-config
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 python3-dev \
+        python3 python3-dev python3-numpy python3-scipy python3-matplotlib \
         build-essential clang libssl-dev libperl-dev pkg-config make cmake \
     && rm -rf /var/lib/apt/lists/*
 

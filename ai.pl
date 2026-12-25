@@ -498,6 +498,14 @@ A forked child exec()s C<grep -rn>, without a shell.
 
 The script is written to a temp file, a forked child process exec()s bash on it.
 
+=item B<python>
+
+A Python 3 script for numeric work and statistics (numpy, scipy and
+matplotlib, in the image). It is written to a temp file, and a forked child
+exec()s C<python3 -I> on it in the workspace; matplotlib draws without a screen,
+and a plot it saves there is shown on the web page. Only where python3 is on the
+PATH.
+
 =item B<perl>
 
 The code is eval()ed in a forked child process. With B<AI_PERL_SAFE> it runs

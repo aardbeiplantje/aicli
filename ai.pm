@@ -849,8 +849,8 @@ sub handle_llm_response {
             push @agents, [$i, $c, agent::launch($c->{args}[0], $c->{args}[1], $c->{args}[2])];
         } else {
             $TUI->set('tool', $c->{k});
-            # on the web page a bash call can make pictures: the workspace is looked at before and after
-            my $before = ($EVENT_SINK and $c->{k} eq 'bash') ? tools::workspace_pictures($WORKSPACE) : undef;
+            # on the web page a bash or python call can make pictures: the workspace is looked at before and after
+            my $before = ($EVENT_SINK and $c->{k} =~ m/\A(?:bash|python)\z/) ? tools::workspace_pictures($WORKSPACE) : undef;
             my $t0 = Time::HiRes::time();
             my ($result, $had_error) = execute_tool($c->{k}, $c->{tool}, $c->{args});
             my $whole = $LAST_OUTPUT;
@@ -6384,6 +6384,16 @@ EOb
         },
         required => ["code"],
     },
+    python => {
+        description => "run a Python 3 script for numeric work and statistics, with numpy, scipy (stats: distributions, tests, linregress; optimize: curve_fit, roots, minimize; integrate: solve_ivp, quad; linalg; signal; fft) and matplotlib. It runs in the workspace (read data files there, such as CSV with numpy.loadtxt or genfromtxt); print what you want to see. A plot: plt.savefig('NAME.png') in the workspace, never plt.show(); the page shows the pictures it wrote. For plain arithmetic use calc",
+        syntax => "///PYTHON_6c3f+EO_e4a8\n{{code}}\nEO_e4a8[LENGTH({{code}})]\nPYTHON_6c3f",
+        properties  => {
+            "code" => {type => "string", description => "The Python 3 script"},
+        },
+        required => ["code"],
+        # only where python3 is (the dev image has numpy, scipy and matplotlib with it)
+        available => sub {tools::_program('python3') ? 1 : 0},
+    },
     read => {
         description => "read a file contents",
         syntax => "///READ_c5a3+EO_d0f1\n{{path}}\nEO_d0f1[LENGTH({{path}})]\nREAD_c5a3",
@@ -8464,6 +8474,33 @@ sub bash_7c48 {
     }
     return _run(sub {exec {'bash'} 'bash', $fn or die "cannot exec bash: $!\n"},
         cleanup => sub {unlink $fn});
+}
+
+# python: the script in a temp file, run by python3 -I (no PYTHON* settings, no user site, not the script's folder on the
+# path) in a forked child in the workspace, like bash: the sandbox and AI_TOOL_TIMEOUT. matplotlib draws without a screen
+# (MPLBACKEND=Agg) and keeps its cache in a temp folder of the call (the home may not be writable). The pictures it saves
+# are offered on the page as a bash call's are (handle_llm_response)
+sub python_6c3f {
+    my ($t_args) = @_;
+    my $code = $t_args->[0] // '';
+    die "need a Python script, size=0\n" unless $code =~ m/\S/;
+    my $python = _program('python3') or die "python3 is not installed\n";
+    utils::load_cpan("File::Temp");
+    my $dir = File::Temp::tempdir("aicli_python_XXXXXXXX", DIR => ai::tmpdir());
+    my $fn = "$dir/script.py";
+    my $fh;
+    my $ok = open($fh, '>:raw', $fn) && print({$fh} $code) && close($fh);
+    unless($ok){
+        my $err = $!;
+        utils::load_cpan("File::Path");
+        File::Path::remove_tree($dir);
+        die "failed to write to temp file: $err\n";
+    }
+    return _run(sub {
+        $ENV{MPLBACKEND} = 'Agg';
+        $ENV{MPLCONFIGDIR} = $dir;
+        exec {$python} 'python3', '-I', $fn or die "cannot exec python3: $!\n";
+    }, cleanup => sub {utils::load_cpan("File::Path"); File::Path::remove_tree($dir)});
 }
 
 # code of the LLM gets its own package, and none of our lexicals
