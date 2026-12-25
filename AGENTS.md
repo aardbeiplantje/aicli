@@ -684,6 +684,12 @@ Result for the model: `[BASH_7c48 RESULT_d170\n...\nRESULT_d170]` or
 `[BASH_7c48 ERROR_9a78\n...\nERROR_9a78]`. The hex suffixes make accidental
 matches in normal text unlikely, keep them when adding tools.
 
+Every argument of `properties` must be in `syntax` too (a sentinel each, `t/60_tools.t`): the names a
+native call takes are read from the syntax (`arg_names`, `native_args`), so an argument that is only in
+`properties` is dropped. A new argument goes at the end: a header with the tool's first sentinels only,
+whose body has only those, leaves the later arguments empty (`parse_tool_args`), so a call written without
+it still parses; a short header whose body has all of them is read whole.
+
 How they run:
 
 | tool | execution |
@@ -1014,7 +1020,11 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 
 The tests are run by hand, twice: with the Debian packages (`prove -I. t`,
 `WWW::Curl`), and inside the image of the Dockerfile (Ubuntu 24.04, dev stage,
-`WWW::Curl`) as a normal user. There is no CI (no GitHub Actions workflow).
+`WWW::Curl`) as a normal user. There is no CI (no GitHub Actions workflow). The tests of
+`auth.pl`'s two-step login (`t/117`, `t/192`, `t/194`, `t/198`, `t/201`) skip without `Crypt::Rijndael`
+(`libcrypt-rijndael-perl`, in `Dockerfile.auth`); the other tests need nothing beyond the image. Each test
+has its own `TMPDIR` (`TestAI::setup`), so the suite runs in parallel too (`prove -I. -j4 t`); a stand-in
+program that writes outside the workspace and that folder needs `AI_SANDBOX_WRITE` for it.
 
 `TestAI::mock_http` scripts the main agent (`utils::http`),
 `TestAI::mock_agent_http` answers the sub-agents (`loop::http`).

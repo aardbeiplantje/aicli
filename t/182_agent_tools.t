@@ -84,4 +84,15 @@ $ai::SESSION_MODEL = 'chat-model';
     is(ai::model_setting('vision_model', 'AI_VISION_MODEL'), 'env-vision', 'an empty account setting: the environment');
 }
 
+# a call of the agent tool, native or in the text, hands tools and model on to the launch (the syntax names all three)
+{
+    is_deeply(tools::native_args('agent', '{"task":"look","tools":"read,grep","model":"chat-model"}'), ['look', 'read,grep', 'chat-model'],
+        'a native call: task, tools and model');
+    is_deeply(tools::native_args('agent', '{"task":"look"}'), ['look', '', ''], 'a native call with the task only: the others empty');
+    my ($c) = ai::parse_tool_calls("///AGENT_f2a8+EO_9d31+EO_4e6b+EO_a3c8\nlook\nEO_9d31\nread\nEO_4e6b\n\nEO_a3c8\nAGENT_f2a8\n");
+    is_deeply($c->{args}, ['look', 'read', ''], 'a text call: task, tools and model');
+    ($c) = ai::parse_tool_calls("///AGENT_f2a8+EO_9d31\nlook\nEO_9d31\nAGENT_f2a8\n");
+    is_deeply($c->{args}, ['look', '', ''], 'a text call in the older form (task only): the others empty');
+}
+
 done_testing();

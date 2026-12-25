@@ -504,6 +504,20 @@ RESULT_d170]',
 }
 
 
+# a header with only the tool's first sentinels: a body with only those leaves the arguments after them empty (an optional
+# argument added at the end of a tool, a call written before it); a body with all of them is read whole (the header was
+# cut); sentinels that are not the first ones, or not in order, are not a prefix
+{
+    my ($c) = ai::parse_tool_calls("///WRITE_edf5+EO_d068\nnotes.txt\nEO_d068\nWRITE_edf5\n");
+    is_deeply($c->{args}, ['notes.txt', ''], 'a prefix header, a short body: the missing argument is empty');
+    ($c) = ai::parse_tool_calls("///WRITE_edf5+EO_d068\nnotes.txt\nEO_d068\nhello\nEO_ecde\nWRITE_edf5\n");
+    is_deeply($c->{args}, ['notes.txt', 'hello'], 'a prefix header, the whole body: every argument is read');
+    ($c) = ai::parse_tool_calls("///WRITE_edf5+EO_ecde\nhello\nEO_ecde\nWRITE_edf5\n");
+    ok(!defined $c->{args}, 'a header with the second sentinel only is not a prefix: malformed');
+    ($c) = ai::parse_tool_calls("///WRITE_edf5+EO_d068\nnotes.txt\nWRITE_edf5\n");
+    ok(!defined $c->{args}, 'a body without even the first sentinel: malformed');
+}
+
 done_testing();
 
 END {

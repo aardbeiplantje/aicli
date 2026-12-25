@@ -594,14 +594,19 @@ sub strip_thinking {
 # Parse one tool call at pos($$msg_r), which is just after the "///TOOL_hex"
 # header line. The arguments are each closed by their own sentinel line, the
 # sentinels come from the header, or from the tool definition when the model
-# messed up the header.
+# messed up the header. A header with the tool's first sentinels only, in order,
+# whose body has only those, leaves the arguments after them empty: an optional
+# argument added at the end of a tool does not break a call written without it.
 sub parse_tool_args {
     my ($msg_r, $t, $declared) = @_;
     my @canonical = @{$t->{sentinels}};
     my @declared  = grep {length} split m/\+/, $declared // '';
+    my $prefix = (@declared and @declared < @canonical
+        and !grep {$declared[$_] ne $canonical[$_]} 0 .. $#declared);
     my $start = pos($$msg_r);
     SENTINELS:
-    foreach my $sentinels (@declared == @canonical ? (\@declared, \@canonical) : (\@canonical)){
+    # a short header: the body may still have all the sentinels (the header was cut), so they are tried first
+    foreach my $sentinels (@declared == @canonical ? (\@declared, \@canonical) : $prefix ? (\@canonical, \@declared) : (\@canonical)){
         pos($$msg_r) = $start;
         my @t_args;
         foreach my $s (@$sentinels){
@@ -613,6 +618,7 @@ sub parse_tool_args {
         }
         # the closing tag is nice to have
         $$msg_r =~ m/\G\s*\Q$t->{tag}\E[ \t]*(?:\n|\z)/gc;
+        push @t_args, ('') x (@canonical - @t_args);
         return \@t_args;
     }
     pos($$msg_r) = $start;
@@ -6519,7 +6525,7 @@ EOb
     },
     agent => {
         description => "give a task to a sub-agent and get its final answer. It has the same tools (or only the ones named in tools) but knows nothing of this conversation: put everything it needs in the task (goal, paths, what to report). Several agent calls in one answer work in parallel, use that for independent tasks like exploring different parts of a project",
-        syntax => "///AGENT_f2a8+EO_9d31\n{{task}}\nEO_9d31[LENGTH({{task}})]\nAGENT_f2a8",
+        syntax => "///AGENT_f2a8+EO_9d31+EO_4e6b+EO_a3c8\n{{task}}\nEO_9d31[LENGTH({{task}})]\n{{tools}}\nEO_4e6b[LENGTH({{tools}})]\n{{model}}\nEO_a3c8[LENGTH({{model}})]\nAGENT_f2a8",
         properties  => {
             "task" => {type => "string", description => "The complete, self-contained task"},
             "tools" => {type => "string", description => "The tools the sub-agent may use, by name, comma separated (e.g. read,grep,list): it gets only those. Empty: all tools but agent"},
