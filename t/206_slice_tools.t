@@ -14,6 +14,8 @@ $::DEBUG = 0;
 use ai;
 use TestAI;
 use File::Temp ();
+use File::Basename ();
+use Cwd ();
 
 sub exec_tool { return TestAI::finish_job(ai::execute_tool(@_)) }
 sub write_file { my ($p, $b) = @_; open(my $h, '>:raw', $p) or die "$p: $!"; print {$h} $b; close $h; return $p }
@@ -303,7 +305,7 @@ sub args_of { return [grep {!/\AENV /} split m/\n/, slurp("$ws/stub.log")] }
 # 6. the real stl2goo: a 10 mm cube through inspect, plan and export
 SKIP: {
     my $real = $ENV{STL2GOO};
-    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 12 unless $real and -x $real;
+    skip "STL2GOO is not set to stl-slicer's bin/stl2goo", 18 unless $real and -x $real;
     fresh(PATH => $ENV{PATH}, AI_STL2GOO => $real);
     my @v = ([0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]);
     my @f = ([0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]);
@@ -331,6 +333,17 @@ SKIP: {
     ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-my-abs-0.05', '5', '0.4', '0.8', '30', '36', '0.4', 'ok', '', '', '', '2.0', '1.84']);
     is($err, undef, "a measured hole") or diag $err;
     like(slurp("$ws/slices/profiles/resins/my-abs.json"), qr/0\.08\b/, "its compensation (2.0 - 1.84) / 2 in the profile");
+
+    # a shipped resin calibrated: its calibrated copy goes into the workspace's profiles (STL2GOO_PROFILES' first folder), the
+    # shipped profile is left as it is (in the image it is /opt/stl-slicer/profiles, rebuilt with the image)
+    my $shipped = File::Basename::dirname(Cwd::abs_path($real))."/../profiles/resins/default.json";
+    my $before = slurp($shipped);
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', 'default', '0.03', ('') x 6]);
+    is($err, undef, "a plate of the shipped resin") or diag $err;
+    ($res, $err) = exec_tool('slice_calibrate', 'SLICE_CALIBRATE_6b2e', ['', '', '', 'calib-default-0.03', '4', '0.5', '1.0', '30', '36', '0.4', 'ok', '']);
+    is($err, undef, "what survived on it") or diag $err;
+    like(slurp("$ws/slices/profiles/resins/default.json"), qr/"cantilever_max_mm" : 4/, "its calibrated copy is in the workspace");
+    ok(length($before) && slurp($shipped) eq $before, "the shipped profile is unchanged");
 }
 
 done_testing();
