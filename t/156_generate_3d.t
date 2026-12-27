@@ -118,9 +118,9 @@ ok(!tools::available('generate_3d_status'), "no status tool: the job tool shows 
     is(scalar(@REQ), 4, "four requests: the start, two states (in progress, then completed), the model");
     is($REQ[0]{url}, 'http://3d.test:8000/rocm/v1/3d/generations', "the start: the base (its slash taken off) and the path");
     is_deeply($J->decode($REQ[0]{data}),
-        {model => 'trellis-2', image => MIME::Base64::encode_base64($PNG, ''), resolution => 512, seed => 3,
+        {image => MIME::Base64::encode_base64($PNG, ''), resolution => 512, seed => 3,
          remove_background => 'true', faces => 200000, texture_size => 2048},
-        "the start's body: the model, the picture in base64, and the options as the service names them");
+        "the start's body: no model is named, the picture in base64, and the options as the service names them");
     is($REQ[1]{url}, 'http://3d.test:8000/rocm/v1/3d/generations/3d_000000000000000000000000000000ff', "the state is asked by the job's id");
     is($REQ[3]{url}, 'http://3d.test:8000/rocm/v1/3d/generations/3d_000000000000000000000000000000ff/content', "the model is the job's content");
     ok(!glob("$ws/.aicli-*"), "no temp file is left");
@@ -139,7 +139,7 @@ ok(!tools::available('generate_3d_status'), "no status tool: the job tool shows 
     ok(!$err, "a picture alone is enough") or diag($err);
     my ($n) = ($notes // '') =~ m/wrote vase\.glb: .*\(resolution 1024, seed (\d+), 800 seconds in the service\)/;
     ok(defined $n, "no output: the picture's name with .glb, a random seed named") or diag($notes);
-    is_deeply($J->decode($REQ[0]{data}), {model => 'trellis-2', image => MIME::Base64::encode_base64($PNG, ''), seed => $n // -1},
+    is_deeply($J->decode($REQ[0]{data}), {image => MIME::Base64::encode_base64($PNG, ''), seed => $n // -1},
         "the start leaves out what is not given");
     reset_service(); @REQ = ();
     call3d('generate_3d', 'GENERATE_3D_4c9a', ['vase.png', 'kept.glb', '', '', 'keep']);

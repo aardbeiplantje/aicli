@@ -8193,7 +8193,8 @@ sub generate_3d_4c9a {
     my $name = model3d_output($out, $input, $ext);
     die "the output must be a .$ext file\n" unless $name =~ m/\.\Q$ext\E\z/i;
     _path($name); # refused here, before anything is asked, when it is outside the workspace
-    my %body = (model => 'trellis-2', image => MIME::Base64::encode_base64($picture, ''), seed => $seed);
+    # no model is named: the service's own default (its fast one, where it has one; an older service uses trellis-2)
+    my %body = (image => MIME::Base64::encode_base64($picture, ''), seed => $seed);
     $body{resolution} = $res + 0 if length $res;
     $body{remove_background} = {auto => 'auto', remove => 'true', keep => 'false'}->{$bg} if length $bg;
     $body{faces} = $faces + 0 if length $faces;
