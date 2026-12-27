@@ -6903,6 +6903,31 @@ EOb
         required => [],
         available => sub {tools::_stl2goo() ? 1 : 0},
     },
+    strength_check => {
+        job => 1,
+        timeout => 3600, # AI_STRENGTH_CHECK_TIMEOUT: the default cell size takes minutes, as slice_export
+        description => "how strong a printed part is in use: linear static stress and safety factors of a part under the loads it will carry (a hook with a bag on it), not during the print. Give the .stl, where the part is held (fix: a side -x +x -y +y -z +z, or box:x0,y0,z0,x1,y1,z1 in the model's mm) and each load (load: WHERE=FX,FY,FZ in newtons, the total for that place; 1 kg hanging is about 9.81 N; -z is down only when the part is used in the orientation of the file). Give the resin's profile id or strength_mpa from its datasheet; never invent a material value: without a strength there is no safety factor, and then say it is unknown and ask for the resin or its datasheet. Show the user report.html and setup.png first: orange is held, purple is loaded; ask whether that is right before you trust a number. Then safety.ok: true, false or null (null means cannot tell, not ok); quote safety.checked when it is not null, else safety.governing; pass on safety.note and risks. Static loads only: no impact, fatigue, creep, heat or air pressure; about 30 % at best. Never tell the user a part is safe for people or for lifting. It changes nothing in the model",
+        syntax => "///STRENGTH_CHECK_af7e+EO_41d1+EO_d373+EO_b729+EO_ac0e+EO_634f+EO_7084+EO_2359+EO_044d+EO_e86a+EO_1efe+EO_8a83+EO_586a+EO_a779+EO_ace4+EO_eafd\n{{stl}}\nEO_41d1[LENGTH({{stl}})]\n{{fix}}\nEO_d373[LENGTH({{fix}})]\n{{load}}\nEO_b729[LENGTH({{load}})]\n{{name}}\nEO_ac0e[LENGTH({{name}})]\n{{notes}}\nEO_634f[LENGTH({{notes}})]\n{{resin}}\nEO_7084[LENGTH({{resin}})]\n{{strength_mpa}}\nEO_2359[LENGTH({{strength_mpa}})]\n{{elongation_pct}}\nEO_044d[LENGTH({{elongation_pct}})]\n{{modulus_mpa}}\nEO_e86a[LENGTH({{modulus_mpa}})]\n{{nu}}\nEO_1efe[LENGTH({{nu}})]\n{{safety}}\nEO_8a83[LENGTH({{safety}})]\n{{layer_dir}}\nEO_586a[LENGTH({{layer_dir}})]\n{{interlayer}}\nEO_a779[LENGTH({{interlayer}})]\n{{cell}}\nEO_ace4[LENGTH({{cell}})]\n{{scale}}\nEO_eafd[LENGTH({{scale}})]\nSTRENGTH_CHECK_af7e",
+        properties  => {
+            "stl"            => {type => "string", description => "The .stl file of the part, in the workspace"},
+            "fix"            => {type => "string", description => "Where the part is held, one per line: a side (-x +x -y +y -z +z) or box:x0,y0,z0,x1,y1,z1 in the model's mm"},
+            "load"           => {type => "string", description => "The loads, one per line: WHERE=FX,FY,FZ in newtons, the total for that place (WHERE as for fix). 1 kg hanging is about 9.81 N; -z is down only when the part is used in the file's orientation"},
+            "name"           => {type => "string", description => "The folder under strength/ (letters, digits, . _ -, up to 64); empty for the file's name. Each part its own name"},
+            "notes"          => {type => "string", description => "Your reading of the request, in a few sentences, shown in the report as your words (at most 2000 characters)"},
+            "resin"          => {type => "string", description => "The resin profile id, such as default: its strength and elongation are used; empty for none"},
+            "strength_mpa"   => {type => "string", description => "The tensile strength of the material in MPa, from its datasheet; empty when the resin gives it. Never guess it"},
+            "elongation_pct" => {type => "string", description => "The elongation at break in %, from the datasheet; empty when the resin gives it"},
+            "modulus_mpa"    => {type => "string", description => "The tensile modulus in MPa, from the datasheet; empty when the resin gives it"},
+            "nu"             => {type => "string", description => "Poisson's ratio; empty for 0.35"},
+            "safety"         => {type => "string", description => "The safety factor wanted; empty for 2.5"},
+            "layer_dir"      => {type => "string", description => "The print's layer direction in the model's axes, X,Y,Z; empty for 0,0,1"},
+            "interlayer"     => {type => "string", description => "The strength between layers as a fraction of the strength within a layer; empty for 0.7"},
+            "cell"           => {type => "string", description => "The cell size in mm, 0.05 to 5; empty for the default (minutes for a large part)"},
+            "scale"          => {type => "string", description => "A factor from the file's units to mm, 0.001 to 1000 (25.4 for inches); empty for 1"},
+        },
+        required => ["stl", "fix", "load"],
+        available => sub {tools::_strength() ? 1 : 0},
+    },
     qr_decode => {
         description => "read the QR codes in a picture of the workspace (PNG, JPEG, GIF, BMP or TIFF): the text each code holds, one per line. A picture with no QR code is an error. A small or blurred one can be read after a convert to a bigger size, or to gray",
         syntax => "///QR_DECODE_3b1e+EO_5a0c\n{{input}}\nEO_5a0c[LENGTH({{input}})]\nQR_DECODE_3b1e",
@@ -9811,20 +9836,29 @@ sub _slice_job {
 sub _stl2goo_run {
     my (@args) = @_;
     my $program = _stl2goo() or die "stl2goo is not installed (AI_STL2GOO or the PATH)\n";
+    # --progress: a "progress: ..." line on stderr per stage, the job's progress while it runs (stdout is the JSON all the same)
+    my $staged = $args[0] =~ m/\A(?:inspect|plan|export)\z/;
+    return _slice_run($program, $staged, @args);
+}
+
+# the slice programs' runner (stl2goo, stl-strength): the program in the workspace with its arguments, the child's
+# profiles set, --progress when $progress, the lines left out of the result; its JSON as the tool's result and the
+# "[aicli file]" lines of its files
+sub _slice_run {
+    my ($program, $progress, @args) = @_;
     my $ws = $ai::WORKSPACE;
     # the profiles: AI_STL2GOO_PROFILES, else slices/profiles of the workspace (new resins go there), then stl2goo's own
     my $profiles = $::ORIG_ENV{AI_STL2GOO_PROFILES};
     $profiles = _slice_path("slices/profiles") unless length($profiles // '');
-    # --progress: a "progress: ..." line on stderr per stage, the job's progress while it runs (stdout is the JSON all the same);
-    # the lines are left out of the result, stl2goo's other lines (its warnings) stay
-    my $staged = $args[0] =~ m/\A(?:inspect|plan|export)\z/;
-    push @args, '--progress' if $staged;
+    # the lines are left out of the result, the program's other lines (its warnings) stay
+    push @args, '--progress' if $progress;
     my $run = _run(sub {
         chdir($ws) if length($ws // '');
         $ENV{STL2GOO_PROFILES} = $profiles;
         exec {$program} $program, @args
             or die "cannot exec $program: $!\n";
     }, exit_ok => [2], filter => \&_stl2goo_filter);
+    my ($what) = $program =~ m{([^/]+)\z};
     my $read = sub {
         my ($out) = @_;
         my ($json) = $out =~ m/(\{.*\})/s;
@@ -9833,7 +9867,7 @@ sub _stl2goo_run {
         if(my $e = $r->{error}){
             my $opts = $e->{options};
             $opts = join(', ', map {ref $_ ? $::JSON->encode($_) : $_} @$opts) if ref $opts eq 'ARRAY';
-            die "stl2goo refused: $e->{reason}".(defined $opts ? "; options: ".(ref $opts ? $::JSON->encode($opts) : $opts) : '')."\n";
+            die "$what refused: $e->{reason}".(defined $opts ? "; options: ".(ref $opts ? $::JSON->encode($opts) : $opts) : '')."\n";
         }
         my @files = @{delete $r->{files} // []};
         my $text = $::JSON->encode($r);
@@ -9843,7 +9877,7 @@ sub _stl2goo_run {
     return $read->($run) unless ref($run) eq 'tools::job';
     my $inner = $run->{finish};
     $run->{finish} = sub { return $read->($inner->(@_)) };
-    $run->{progress} = \&_progress_line if $staged;
+    $run->{progress} = \&_progress_line if $progress;
     return $run;
 }
 
@@ -10011,6 +10045,98 @@ sub slice_export_e5b1 {
     my $dir = _slice_job($job);
     die "the plan_hash is the 16 hex digits slice_plan gave: $hash\n" unless $hash =~ m/\A[0-9a-f]{16}\z/;
     return _stl2goo_run('export', '--job', $dir, '--plan-hash', $hash);
+}
+
+# strength_check: stl-strength (the same stl-slicer repository) for a part in use: its gate is its own, AI_STL_STRENGTH
+# or stl-strength on the PATH, not AI_STL2GOO
+sub _strength {
+    my $p = $::ORIG_ENV{AI_STL_STRENGTH};
+    return (-f $p and -x _) ? $p : undef if defined $p and length $p;
+    return _program('stl-strength');
+}
+
+# a where of a fix or load: a side, or a box of the model's mm
+my $STRENGTH_NUM = qr/[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?/;
+sub _strength_where_ok {
+    my ($w) = @_;
+    return 1 if $w =~ m/\A[-+][xyz]\z/;
+    return 1 if $w =~ m/\Abox:$STRENGTH_NUM(?:,$STRENGTH_NUM){5}\z/;
+    return 0;
+}
+
+# a non-negative number (empty: not given)
+sub _strength_num {
+    my ($v, $what, $lo, $hi) = @_;
+    return undef unless length $v;
+    die "$what must be a number".(defined $lo ? " from $lo to $hi" : '').": $v\n"
+        unless $v =~ m/\A(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\z/
+            and (!defined $lo or ($v >= $lo and $v <= $hi));
+    return $v;
+}
+
+# stl-strength: linear static stress of a part in use, as a job; the report and the pictures are offered
+sub strength_check_af7e {
+    my ($t_args) = @_;
+    my ($stl, $fix, $load, $name, $notes, $resin, $strength, $elong, $modulus, $nu, $safety, $layer_dir, $interlayer, $cell, $scale)
+        = map {utils::trim($t_args->[$_] // '')} 0 .. 14;
+    my @stl = grep {length} map {utils::trim($_)} split m/\n/, $stl;
+    die "give one .stl file\n" unless @stl == 1;
+    my $f = _slice_path($stl[0]);
+    die "not a file: $f\n" unless -f $f;
+    my @fix = grep {length} map {utils::trim($_)} split m/\n/, $fix;
+    die "give where the part is held (fix): a side (-x +x -y +y -z +z) or box:x0,y0,z0,x1,y1,z1\n" unless @fix;
+    for my $w (@fix){
+        die "fix is a side (-x +x -y +y -z +z) or box:x0,y0,z0,x1,y1,z1 in mm: $w\n" unless _strength_where_ok($w);
+    }
+    my @load = grep {length} map {utils::trim($_)} split m/\n/, $load;
+    die "give at least one load: WHERE=FX,FY,FZ in newtons\n" unless @load;
+    for my $l (@load){
+        my ($w, $v) = split m/=/, $l, 2;
+        die "a load is WHERE=FX,FY,FZ in newtons, WHERE as for fix: $l\n"
+            unless defined $v and _strength_where_ok($w) and $v =~ m/\A$STRENGTH_NUM,$STRENGTH_NUM,$STRENGTH_NUM\z/;
+    }
+    if(length $name){
+        die "the name must be 1-64 letters, digits, '.', '_' or '-': $name\n"
+            unless $name =~ m/\A[A-Za-z0-9._-]{1,64}\z/ and $name !~ m/\A\./;
+    } else {
+        # the file's name, cleaned: two parts never share a folder by default
+        ($name) = $stl[0] =~ m{([^/\\]+?)(?:\.stl)?\z}i;
+        $name = '' unless defined $name;
+        $name =~ s/[^A-Za-z0-9._-]+/_/g;
+        $name =~ s/\A[._-]+//;
+        $name = substr($name, 0, 64);
+        $name = 'part' unless length $name;
+    }
+    $notes = ai::to_text($notes);
+    die "the notes are at most 2000 characters\n" if length($notes) > 2000;
+    die "the resin must be a profile id such as default: $resin\n" if length $resin and $resin !~ m/\A[a-z0-9._-]{1,64}\z/;
+    _strength_num($strength, 'strength_mpa');
+    _strength_num($elong, 'elongation_pct');
+    _strength_num($modulus, 'modulus_mpa');
+    _strength_num($nu, 'nu', 0.001, 0.499);
+    _strength_num($safety, 'safety');
+    if(length $layer_dir){
+        my @d = split m/,/, $layer_dir, -1;
+        die "layer_dir is X,Y,Z: $layer_dir\n" unless @d == 3 and !grep {!m/\A$STRENGTH_NUM\z/} @d;
+    }
+    _strength_num($interlayer, 'interlayer', 0.001, 1);
+    _strength_num($cell, 'cell (mm)', 0.05, 5);
+    _strength_num($scale, 'scale', 0.001, 1000);
+    my $dir = _slice_path("strength");
+    die "strength is not a folder: $dir\n" if -e $dir and !-d $dir;
+    mkdir($dir) or die "cannot make $dir: $!\n" unless -d $dir;
+    my @args = ('--stl', $f);
+    push @args, '--fix', $_ for @fix;
+    push @args, '--load', $_ for @load;
+    push @args, '--dir', $dir, '--name', $name;
+    push @args, '--notes', $notes if length $notes;
+    for my $o (['--resin', $resin], ['--strength-mpa', $strength], ['--elongation-pct', $elong], ['--modulus-mpa', $modulus],
+               ['--nu', $nu], ['--safety', $safety], ['--layer-dir', $layer_dir], ['--interlayer', $interlayer],
+               ['--cell', $cell], ['--scale', $scale]) {
+        push @args, @$o if length $o->[1];
+    }
+    my $program = _strength() or die "stl-strength is not installed (AI_STL_STRENGTH or the PATH)\n";
+    return _slice_run($program, 1, @args);
 }
 
 # devel: what a development language has installed, with versions, for the model

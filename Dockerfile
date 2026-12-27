@@ -128,9 +128,9 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
 
 # stl2goo (the slice tools: .stl to .goo for a resin printer), from stl-slicer (MIT), pinned to a commit: its C engine and
 # XS glue built in /opt/stl-slicer, which keeps its profiles next to its lib (stl2goo finds them there), and a link on the
-# PATH. No make install: the profiles would not be found. Update STL_SLICER_COMMIT to a newer commit of its main branch.
+# PATH (stl2goo, and stl-strength for strength_check). No make install: the profiles would not be found. Update STL_SLICER_COMMIT to a newer commit of its main branch.
 # The check: a 10 mm cube through inspect and plan, with the progress lines the slice tools read
-ARG STL_SLICER_COMMIT=4490391630a9177b655119599a6fcfe02ebdee02
+ARG STL_SLICER_COMMIT=88e78a9fae45de1fedd808d89cb206d64febcce9
 RUN set -e; \
     git init -q /opt/stl-slicer; \
     cd /opt/stl-slicer; \
@@ -143,6 +143,7 @@ RUN set -e; \
     rm -f src/*.o; \
     chmod -R a+rX /opt/stl-slicer; \
     ln -s /opt/stl-slicer/bin/stl2goo /usr/local/bin/stl2goo; \
+    ln -s /opt/stl-slicer/bin/stl-strength /usr/local/bin/stl-strength; \
     mkdir -p /tmp/s/slices; \
     cd /tmp/s; \
     perl -e 'my @v = map {[map {$_ * 10} @$_]} ([0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]); \
