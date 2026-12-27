@@ -129,7 +129,8 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then set -e; \
 # stl2goo (the slice tools: .stl to .goo for a resin printer), from stl-slicer (MIT), pinned to a commit: its C engine and
 # XS glue built in /opt/stl-slicer, which keeps its profiles next to its lib (stl2goo finds them there), and a link on the
 # PATH (stl2goo, and stl-strength for strength_check). No make install: the profiles would not be found. Update STL_SLICER_COMMIT to a newer commit of its main branch.
-# The check: a 10 mm cube through inspect and plan, with the progress lines the slice tools read
+# The check: a 10 mm cube through inspect and plan, with the progress lines the slice tools read, and through
+# stl-strength (a load on a fixed face, its report written)
 ARG STL_SLICER_COMMIT=88e78a9fae45de1fedd808d89cb206d64febcce9
 RUN set -e; \
     git init -q /opt/stl-slicer; \
@@ -153,6 +154,9 @@ RUN set -e; \
     grep -q '^progress: part 1/1: orientation$' err.txt; \
     stl2goo plan --job /tmp/s/slices/t --choices '{"parts":[{"orient":"c0"}]}' --progress > out.json; \
     grep -q '"plan_hash"' out.json; \
+    mkdir /tmp/s/strength; \
+    stl-strength --stl /tmp/s/cube.stl --fix -z --load +z=5,0,0 --strength-mpa 40 --cell 1 --dir /tmp/s/strength --name check > strength.json; \
+    test -f /tmp/s/strength/check/report.html; \
     cd /; \
     rm -rf /tmp/s
 
