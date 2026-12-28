@@ -54,6 +54,8 @@ our $TUNNEL_MAX  = 16 * 1024 * 1024;   # the answer of one request, in bytes
 our $TUNNEL_BODY = 8 * 1024 * 1024;    # the body an agent sends with a request (a chat's whole conversation)
 our $TUNNEL_CHUNK = 256 * 1024;        # a host posts its answer in pieces of this size, at most
 our %TUNNEL_HEADER = map {($_ => 1)} qw(content-type accept anthropic-version);
+our $MAIL_MAX  = 8 * 1024 * 1024;      # the bytes of a mailbox not read yet, at most (see "The mailboxes")
+our $MAIL_IDLE = 600;                  # seconds an empty mailbox nobody reads is kept
 
 # agents: name => {tags => [...], token_sha256 => hex} (from the config and the state file)
 sub new {
@@ -108,6 +110,7 @@ sub new {
         tqueue  => [],     # request ids waiting for a host, in order
         tpollers => [],    # {name, account, send, deadline}: the hosts' held polls
         tcancel  => {},    # host name => ids of its requests the agent cancelled, for its next poll
+        mail     => {},    # "agent/session/dir" => mailbox (see "The mailboxes")
     }, $class;
 }
 
@@ -240,6 +243,7 @@ sub http {
     return $send->(403, _err('forbidden')) unless defined $name;
     $self->{seen}{$name} = $now;
     return $self->_tunnel_http($name, $req, $send, $now) if $path =~ m{\A/agents/tunnel(?:[/?]|\z)};
+    return $self->_mail_http($name, $req, $send, $now) if $path =~ m{\A/agents/mail/};
     if ($method eq 'GET' and $path eq '/agents/poll') {
         return $send->(409, _err('the agent has a job already')) if $self->{busy}{$name};
         # an earlier poll of the same agent is answered as done
@@ -549,6 +553,91 @@ sub _tunnel_http {
     return $send->(404, _err('no such path'));
 }
 
+# ---------------------------------------------------------------------------------------------
+# The mailboxes. A chat on a device (its agent) talks to the page through two byte streams per
+# session: "down" (the chat's output, written by the agent) and "up" (the page's input, written by a
+# host of the agent's account). A reader asks from its byte offset: the offset tells the hub what it
+# has read, so the bytes before it are dropped. A writer may close its stream (the end).
+#
+#   POST /agents/mail/<agent>/<session>/<dir>        {"data": base64} or {"close": 1}  -> {"next"}
+#   GET  /agents/mail/<agent>/<session>/<dir>?from=N held; 200 {"data", "next", "closed"}, 204 when
+#                                                    nothing came; 410 when N is before what is kept
+#
+# dir "down": the agent writes, a host of its account reads. dir "up": a host writes, the agent reads.
+# ---------------------------------------------------------------------------------------------
+
+sub _mail_http {
+    my ($self, $name, $req, $send, $now) = @_;
+    my $method = $req->{method} // '';
+    my ($bare, $query) = split /\?/, ($req->{path} // ''), 2;
+    return $send->(404, _err('no such path'))
+        unless $bare =~ m{\A/agents/mail/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/([A-Za-z0-9_][A-Za-z0-9_.-]{0,63})/(up|down)\z};
+    my ($agent, $session, $dir) = ($1, $2, $3);
+    my $a = $self->{agents}{$agent};
+    return $send->(404, _err('no such agent')) unless $a and defined $a->{user};
+    my $account = $a->{user};
+    my $me_agent = $name eq $agent;
+    my $me_host = $self->_is_host($name) && defined $self->{agents}{$name}{user} && $self->{agents}{$name}{user} eq $account;
+    my $writer_ok = $dir eq 'down' ? $me_agent : $me_host;
+    my $reader_ok = $dir eq 'down' ? $me_host : $me_agent;
+    my $key = "$agent/$session/$dir";
+    return $send->(403, _err('not a writer of this mailbox')) if $method eq 'POST' and !$writer_ok;
+    return $send->(403, _err('not a reader of this mailbox')) if $method eq 'GET' and !$reader_ok;
+    my $m = $self->{mail}{$key} //= {base => 0, buf => '', closed => 0, readers => [], last => $now};
+    $m->{last} = $now;
+    if ($method eq 'POST') {
+        return $send->(410, _err('the mailbox is closed')) if $m->{closed};
+        my $r = eval {$JSON->decode($req->{body} // '')};
+        return $send->(400, _err('a write is {"data": base64} or {"close": 1}')) unless ref($r) eq 'HASH';
+        if ($r->{close}) {
+            $m->{closed} = 1;
+        } else {
+            return $send->(400, _err('the data is base64'))
+                unless !ref($r->{data}) and defined $r->{data} and $r->{data} =~ m{\A[A-Za-z0-9+/]*=*\z};
+            my $piece = MIME::Base64::decode_base64($r->{data});
+            return $send->(413, _err('the mailbox is full'))
+                if length($m->{buf}) + length($piece) > $MAIL_MAX;
+            $m->{buf} .= $piece;
+        }
+        $self->_mail_readers($key, $m);
+        return $send->(200, $JSON->encode({ok => JSON::XS::true(), next => $m->{base} + length($m->{buf})}));
+    }
+    if ($method eq 'GET') {
+        my $from = ($query // '') =~ m/(?:\A|&)from=(\d{1,12})(?:&|\z)/ ? $1 + 0 : 0;
+        return $send->(410, _err('the bytes before that are read and gone')) if $from < $m->{base};
+        # the bytes before the offset are read: dropped
+        my $drop = $from - $m->{base};
+        if ($drop > 0) {
+            $drop = length($m->{buf}) if $drop > length($m->{buf});
+            substr($m->{buf}, 0, $drop, '');
+            $m->{base} += $drop;
+        }
+        push @{$m->{readers}}, {from => $from, send => $send, deadline => $now + $POLL_WAIT};
+        $self->_mail_readers($key, $m);
+        return;
+    }
+    return $send->(404, _err('no such path'));
+}
+
+# answer the readers that have something (bytes past their offset, or the close)
+sub _mail_readers {
+    my ($self, $key, $m) = @_;
+    my $total = $m->{base} + length($m->{buf});
+    my @left;
+    for my $r (@{$m->{readers}}) {
+        if ($m->{closed} or $total > $r->{from}) {
+            my $from = $r->{from} < $m->{base} ? $m->{base} : $r->{from};
+            my $piece = $from < $total ? substr($m->{buf}, $from - $m->{base}) : '';
+            $r->{send}->(200, $JSON->encode({ok => JSON::XS::true(), data => MIME::Base64::encode_base64($piece, ''),
+                next => $total, closed => ($m->{closed} ? JSON::XS::true() : JSON::XS::false())}));
+        } else {
+            push @left, $r;
+        }
+    }
+    $m->{readers} = \@left;
+    return;
+}
+
 # a host takes the queued requests of its account, one per held poll
 sub _tmatch {
     my ($self, $now) = @_;
@@ -621,6 +710,14 @@ sub _treaders {
 # a host that goes silent ends its request, an ended request nobody read is dropped
 sub _tunnel_tick {
     my ($self, $now) = @_;
+    for my $key (sort keys %{$self->{mail}}) {
+        my $m = $self->{mail}{$key};
+        for my $r (grep {$_->{deadline} <= $now} @{$m->{readers}}) {
+            $r->{send}->(204, '');
+        }
+        $m->{readers} = [grep {$_->{deadline} > $now} @{$m->{readers}}];
+        delete $self->{mail}{$key} if !@{$m->{readers}} and !length($m->{buf}) and $now - $m->{last} >= $MAIL_IDLE;
+    }
     for my $p (grep {$_->{deadline} <= $now} @{$self->{tpollers}}) {
         $p->{send}->(204, '');
     }

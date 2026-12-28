@@ -703,8 +703,20 @@ ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name host1 --tags tunnel 
 ai.pl --tunnel-host                                                                # the host
 ```
 
-The agent's own token is its credential, and the broker keeps only its hash. (The chat of an agent
-that uses the tunnel is the next step; until then the tunnel is reached from the client code only.)
+The agent's own token is its credential, and the broker keeps only its hash.
+
+The chat of an agent runs on the agent: `ai.pl --agent --chat` runs each session the page opens on it
+as a worker (the session's directory, its project under `--work`, its tools on the device), and its
+model requests go to the tunnel. The page's side is the master (`remote_chat.pm`): it opens a session
+on the agent through the broker's mailboxes and bridges the page's socket to it. Nothing of the chat
+needs the master's key, and the agent needs no provider.
+
+```
+ai.pl --agent --chat --broker https://PUBLIC_DOMAIN/ --name strix --programs bash --work /srv/work
+```
+
+Still open: the page does not yet choose an agent for a project by itself (the binding of a project to
+an agent is made by hand for now), and a session's files and jobs on the page come from the agent.
 
 ### Typed tools
 

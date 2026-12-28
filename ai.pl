@@ -28,7 +28,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 {
     no warnings 'once';
     require Getopt::Long;
-    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host);
+    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat);
     my $ok = Getopt::Long::GetOptions(
         'help|h|?'    => \$help,
         'man'         => \$man,
@@ -42,6 +42,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         'tls-key=s'  => \$tls_key,
         'agent'      => \$agent,
         'tunnel-host' => \$tunnel_host,
+        'chat'       => \$chat,
         'broker=s'   => \$broker,
         'name=s'     => \$agent_name,
         'programs=s' => \$programs,
@@ -114,8 +115,9 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
             $tools = eval { JSON::XS->new->utf8->decode($text) };
             die "--tools: $tools_file is a JSON list of tools ($@)\n" unless ref($tools) eq 'ARRAY';
         }
+        die "--chat needs --agent (the chat of a device is an agent's)\n" if $chat and !$agent;
         $::AGENT = {url => $broker, name => $agent_name, programs => [split /,/, $programs], work => $work,
-            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools};
+            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools, chat => $chat};
     } elsif(defined $broker or defined $agent_name or defined $programs or defined $work or defined $token or defined $pin
             or defined $tools_file) {
         die "--broker, --name, --programs, --work, --token, --pin and --tools are for --agent, --tunnel-host or --enroll\n"
@@ -248,10 +250,24 @@ if($::AGENT){
     my $agent = remote_agent->new(url => $url, name => $name,
         programs => $::AGENT->{programs}, work => $::AGENT->{work} // "$BASE_DIR/work", token => $token,
         pin => $::AGENT->{pin}, tools => $::AGENT->{tools});
+    my $chat_home;
+    if ($::AGENT->{chat}) {
+        # the chat of this device: its model is the tunnel's (the host of the account has the key), and
+        # each session is a worker in its project (remote_chat.pm); the page's chats reach it through the broker
+        $::ORIG_ENV{AI_LOCAL_SERVER} = 'tunnel:';
+        ai::chat_setup($BASE_DIR);
+        ai::setup_commands();
+        require remote_tunnel;
+        require remote_chat;
+        remote_tunnel::client->new(url => $url, token => $token, pin => $::AGENT->{pin})->install;
+        $chat_home = remote_chat->new(url => $url, name => $name, token => $token, pin => $::AGENT->{pin},
+            work => $::AGENT->{work} // "$BASE_DIR/work");
+    }
     local $SIG{INT}  = sub { $::LOOP = 0 };
     local $SIG{TERM} = sub { $::LOOP = 0 };
     $::LOOP = 1;
     $agent->start();
+    $chat_home->start() if $chat_home;
     loop::run(sub { !$::LOOP });
     exit 0;
 }
@@ -441,6 +457,14 @@ C<sha256//BASE64> of the broker's public key: the request fails for another key,
 of the normal check of the certificate. C<--tools FILE> (optional) is a JSON list of typed tools the
 chat of the agent's account may call: a program of C<--programs> with fixed arguments and typed
 parameters (see README.md, "Typed tools"). No model and no key: only the broker is talked to.
+
+=item B<--chat>
+
+With C<--agent>: the agent also runs the chats of its account. Each session the master of the web
+interface opens on the agent (a project of the account, C<account/project>) is a chat in a worker of
+its own, on the agent's machine: its files, its bash and its jobs are the agent's. The chat's model
+requests go through the broker to a tunnel host of the same account (C<--tunnel-host>), so the agent
+holds no key. See remote_chat.pm and README.md, "The tunnel".
 
 =item B<--tunnel-host>
 

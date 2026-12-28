@@ -16,6 +16,8 @@ use strict; use warnings;
 use JSON::XS ();
 use MIME::Base64 ();
 use utils ();
+use POSIX ();
+use IO::Handle ();
 
 my $JSON = JSON::XS->new->canonical(1)->utf8;
 
@@ -140,6 +142,192 @@ sub _cancel {
     loop::http(method => 'DELETE', url => "$self->{url}/agents/tunnel/$st->{id}", data => '',
         headers => $self->_auth(), timeout => 30, pin => $self->{pin}, on_done => sub {});
     return;
+}
+
+package remote_tunnel::mail;
+# A mailbox of the hub (remote_hub.pm, "The mailboxes"): bytes written to one direction and read from
+# the other, by the held reads and the posts of the event loop. write => "down" or "up" is what this
+# side writes, read => the other one is what it reads. on_data gets the bytes that come, in order;
+# on_close is called once when the other side closed its stream (or the mailbox is gone).
+use strict; use warnings;
+use JSON::XS ();
+use MIME::Base64 ();
+use utils ();
+
+our $POLL_WAIT = 20;        # seconds a read is held by the hub before its 204
+our $RETRY     = 2;         # seconds before a post or a read is tried again after an error
+our $CHUNK     = 256 * 1024;
+
+sub new {
+    my ($class, %a) = @_;
+    my $url = $a{url} // die "mailbox: the hub's URL is needed\n";
+    $url =~ s{/+\z}{};
+    my $key = $a{key} // die "mailbox: a key (agent/session) is needed\n";
+    die "mailbox: the key is agent/session, '$key'\n"
+        unless $key =~ m{\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z};
+    for my $d (grep {defined} $a{write}, $a{read}) {
+        die "mailbox: a direction is up or down, '$d'\n" unless $d eq 'up' or $d eq 'down';
+    }
+    return bless {url => $url, token => $a{token} // die("mailbox: the token is needed\n"), pin => $a{pin},
+        key => $key, write => $a{write}, read => $a{read}, on_data => $a{on_data}, on_close => $a{on_close},
+        poll_wait => $a{poll_wait} // $POLL_WAIT, wq => [], sending => undef, posting => 0, closing => 0,
+        closed_sent => 0, from => 0, errors => 0, ended => 0, stopped => 0, cur => undef}, $class;
+}
+
+sub _auth { my ($self, @more) = @_; return ["Authorization: Bearer $self->{token}", "Accept: application/json", @more] }
+
+sub start { my ($self) = @_; $self->_read if $self->{read}; return $self }
+
+# bytes to the other side, in order (a post at a time, pieces of at most CHUNK)
+sub write {
+    my ($self, $bytes) = @_;
+    return if $self->{closing} or $self->{stopped} or !length($bytes // '');
+    push @{$self->{wq}}, $bytes;
+    $self->_pump;
+    return;
+}
+
+# the end of what this side writes
+sub close_write {
+    my ($self) = @_;
+    $self->{closing} = 1;
+    $self->_pump;
+    return;
+}
+
+# stop: no more reads or posts, and a read in progress is ended
+sub stop {
+    my ($self) = @_;
+    $self->{stopped} = 1;
+    loop::http_abort($self->{cur}, 'stopped') if $self->{cur};
+    $self->{cur} = undef;
+    return;
+}
+
+sub _pump {
+    my ($self) = @_;
+    return if $self->{posting} or $self->{stopped} or !$self->{write};
+    my $body;
+    if (@{$self->{wq}}) {
+        my $all = join '', @{$self->{wq}};
+        my $piece = substr($all, 0, $CHUNK, '');
+        $self->{wq} = length($all) ? [$all] : [];
+        $self->{sending} = $piece;
+        $body = {data => MIME::Base64::encode_base64($piece, '')};
+    } elsif ($self->{closing} and !$self->{closed_sent}) {
+        $self->{closed_sent} = 1;
+        $body = {close => 1};
+    } else {
+        return;
+    }
+    $self->{posting} = 1;
+    $self->{cur} = loop::http(method => 'POST', url => "$self->{url}/agents/mail/$self->{key}/$self->{write}",
+        data => $JSON->encode($body), headers => $self->_auth("Content-Type: application/json"), timeout => 60,
+        pin => $self->{pin}, on_done => sub {
+            my ($q) = @_;
+            $self->{posting} = 0;
+            $self->{cur} = undef;
+            return if $self->{stopped};
+            if (defined $q->{error} or $q->{code} != 200) {
+                # the piece goes back to the front and is posted again
+                if (defined $self->{sending}) { unshift @{$self->{wq}}, $self->{sending}; $self->{sending} = undef }
+                $self->{closed_sent} = 0 if $body->{close};
+                log::error("mailbox $self->{key}/$self->{write}: the hub did not take it: ".($q->{error} // $q->{code}));
+                return loop::timer($RETRY, sub { $self->_pump });
+            }
+            $self->{sending} = undef;
+            $self->_pump;
+        });
+    return;
+}
+
+sub _read {
+    my ($self) = @_;
+    return if $self->{stopped} or $self->{ended};
+    $self->{cur} = loop::http(method => 'GET', url => "$self->{url}/agents/mail/$self->{key}/$self->{read}?from=$self->{from}",
+        data => '', headers => $self->_auth(), timeout => $self->{poll_wait} + 10, pin => $self->{pin}, on_done => sub {
+            my ($q) = @_;
+            $self->{cur} = undef;
+            return if $self->{stopped};
+            return $self->_read if $q->{code} == 204;
+            if ($q->{code} == 410) { return $self->_end_read }
+            if (defined $q->{error} or $q->{code} != 200) {
+                return loop::timer($RETRY, sub { $self->_read }) if ++$self->{errors} < 5;
+                log::error("mailbox $self->{key}/$self->{read}: the hub does not answer the read: ".($q->{error} // $q->{code}));
+                return $self->_end_read;
+            }
+            $self->{errors} = 0;
+            my $j = eval {$JSON->decode($q->{body} // '')};
+            return $self->_end_read unless ref($j) eq 'HASH';
+            my $piece = MIME::Base64::decode_base64($j->{data} // '');
+            $self->{from} = $j->{next} + 0 if defined $j->{next};
+            $self->{on_data}->($piece) if length($piece) and ref($self->{on_data}) eq 'CODE';
+            return $self->_end_read if $j->{closed};
+            return $self->_read;
+        });
+    return;
+}
+
+sub _end_read {
+    my ($self) = @_;
+    return if $self->{ended};
+    $self->{ended} = 1;
+    $self->{on_close}->() if ref($self->{on_close}) eq 'CODE';
+    return;
+}
+
+package remote_tunnel;
+
+# a local socket (a worker's end of a socket pair) and a mailbox, both ways: what the socket writes goes
+# to the mailbox, what the mailbox has comes out of the socket. The socket's end ends the stream (close),
+# the other side's end closes the socket. %a: url, token, pin, key, write, read, on_close (optional).
+sub attach {
+    my ($fh, %a) = @_;
+    $fh->blocking(0);
+    $fh->autoflush(1);
+    my $st = {out => '', retry => 0};
+    my $mail;
+    my $flush;
+    $flush = sub {
+        $st->{retry} = 0;
+        while (length $st->{out}) {
+            my $n = syswrite($fh, $st->{out});
+            if (!defined $n) {
+                last if $! == POSIX::EAGAIN() or $! == POSIX::EWOULDBLOCK();
+                $st->{out} = '';   # the socket is gone: what is left is lost
+                last;
+            }
+            substr($st->{out}, 0, $n, '');
+        }
+        if (length $st->{out} and !$st->{retry}) {
+            $st->{retry} = 1;
+            loop::timer(0.05, sub { $flush->() });
+        }
+        return;
+    };
+    $mail = remote_tunnel::mail->new(%a, on_data => sub {
+        $st->{out} .= $_[0];
+        $flush->();
+    }, on_close => sub {
+        # the peer of this socket sees its end of the stream: EOF (its owner closes it then)
+        loop::unwatch($fh);
+        shutdown($fh, 2);
+        close($fh);
+        $a{on_close}->() if ref($a{on_close}) eq 'CODE';
+    });
+    loop::watch($fh, sub {
+        my $n = sysread($fh, my $buf, 65536);
+        return if !defined $n and ($! == POSIX::EAGAIN() or $! == POSIX::EWOULDBLOCK());
+        if (!$n) {
+            # the socket's end: the stream ends (its writing side)
+            loop::unwatch($fh);
+            $mail->close_write if defined $a{write};
+            return;
+        }
+        $mail->write($buf);
+    });
+    $mail->start;
+    return $mail;
 }
 
 package remote_tunnel::host;
