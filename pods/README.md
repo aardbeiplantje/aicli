@@ -42,7 +42,7 @@ be pinned.
 ## Build
 
 ```
-docker buildx bake                       # base, into the local image store
+docker buildx bake                       # bash (the default group), into the local image store
 docker buildx bake --print               # the resolved settings
 AGENT_UID=$(id -u) AGENT_GID=$(id -g) docker buildx bake   # files written into a workspace stay yours
 ```

@@ -2,7 +2,7 @@
 # the toolchains, and ai.pl fetched from GitHub at AICLI_REF), and the device images built on it:
 # rocm, arduino and android. bash is the base image under its own name (see README.md).
 #
-#   docker buildx bake                 build every image into the local image store
+#   docker buildx bake                 build the bash image only (the default group)
 #   docker buildx bake local           build every image into the local image store
 #   docker buildx bake arduino         build one image (also rocm, android, bash)
 #   docker buildx bake --print         show the resolved configuration
@@ -121,9 +121,9 @@ variable "GRADLE_VERSION" {
   default = "8.14.6"
 }
 
-# docker buildx bake: every image, into the local image store
+# docker buildx bake: the bash image only, into the local image store
 group "default" {
-  targets = ["base", "bash", "rocm", "arduino", "android"]
+  targets = ["bash"]
 }
 
 # the same as default, by name
