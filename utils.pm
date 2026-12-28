@@ -459,8 +459,14 @@ sub _multi {
 #   follow:  follow that many redirects
 #   max_size: stop when the body gets bigger ({too_big} is set, {body} has
 #            what came until then)
+our $TUNNEL;           # a chat on a device: the requests to "tunnel:/PATH" go through it (remote_tunnel.pm)
+
 sub http {
     my (%r) = @_;
+    # a request to tunnel:/PATH is answered by the tunnel of the device, if it has one
+    if (ref($TUNNEL) eq 'CODE' and ($r{url} // '') =~ m{\Atunnel:(/.*)\z}) {
+        return $TUNNEL->(%r, path => $1);
+    }
     my $req = {%r, code => 0, error => undef, headers => {}, body => ''};
     $req->{data} //= '';
     my $ch = $req->{ch} = curl->new();
@@ -565,6 +571,8 @@ sub _http_done {
 # on_done is called with the reason. A request that is over, or none, is left alone (returns false).
 sub http_abort {
     my ($req, $why) = @_;
+    # a tunnel request has its own abort (it ends its reads and tells the host)
+    return $req->{abort}->($why // 'cancelled') ? 1 : 0 if $req and ref($req->{abort}) eq 'CODE';
     return 0 unless $req and defined $req->{key} and $http{$req->{key}} and $http{$req->{key}} == $req;
     _http_done($req, $why // 'cancelled');
     return 1;

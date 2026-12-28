@@ -47,6 +47,7 @@ sub start {
 sub stop {
     return unless $pid;
     kill('TERM', -$pid, $pid);
+    local $?;   # the exit status of the server is not the test's (END blocks run after Test::Builder's)
     waitpid($pid, 0);
     $pid = undef;
     return;

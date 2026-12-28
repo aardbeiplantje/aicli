@@ -1,0 +1,329 @@
+package remote_tunnel;
+# The tunnel of a remote agent (see remote_hub.pm, "The tunnel"; PLAN.md, "remote agents"): a chat
+# that runs on a device (its agent) has no key. Its model requests go "tunnel:/v1/..." (utils.pm's
+# loop::http hands them to $loop::TUNNEL), and they reach the provider through a host of the same
+# account: an enrolled agent with the tag "tunnel", the machine that has the key.
+#
+#   remote_tunnel::client   the agent's side: a request is posted to the hub, its answer is read
+#                           back in pieces (on_data), then on_done gets it as loop::http does
+#   remote_tunnel::host     the host's side: it takes a request on a held poll, makes it to the
+#                           provider (its endpoint and key) and posts the answer in pieces
+#
+# Everything waits in the event loop: a request is never a blocking read.
+
+package remote_tunnel::client;
+use strict; use warnings;
+use JSON::XS ();
+use MIME::Base64 ();
+use utils ();
+
+my $JSON = JSON::XS->new->canonical(1)->utf8;
+
+our $POLL_WAIT = 20;   # seconds a read is held by the hub before its 204
+our $RETRY     = 2;    # seconds before a read is asked again after an error
+our $RETRIES   = 3;    # errors in a row before the request fails
+
+# the request headers the hub takes (remote_hub.pm, %TUNNEL_HEADER): never an authorization
+my %KEEP = map {($_ => 1)} qw(content-type accept anthropic-version);
+
+sub new {
+    my ($class, %a) = @_;
+    my $url = $a{url} // die "tunnel: the hub's URL is needed\n";
+    $url =~ s{/+\z}{};
+    my $token = $a{token} // die "tunnel: the agent's token is needed\n";
+    return bless {url => $url, token => $token, pin => $a{pin}, poll_wait => $a{poll_wait} // $POLL_WAIT}, $class;
+}
+
+# the chat's requests to tunnel:/... go through this client from now on
+sub install {
+    my ($self) = @_;
+    $loop::TUNNEL = sub { $self->request(@_) };
+    return $self;
+}
+
+sub _auth { my ($self, @more) = @_; return ["Authorization: Bearer $self->{token}", "Accept: application/json", @more] }
+
+# the hub's own answer for a refusal: its error text, else the status
+sub _hub_error {
+    my ($q) = @_;
+    return $q->{error} if defined $q->{error} and $q->{code} == 0;
+    my $j = eval {$JSON->decode($q->{body} // '')};
+    return $j->{error} if ref($j) eq 'HASH' and defined $j->{error} and !ref($j->{error});
+    return "HTTP $q->{code}";
+}
+
+# one request as loop::http takes it (%r: method, url "tunnel:/path", data, headers, on_data, on_done)
+# returns the request hash, whose {abort} ends it (loop::http_abort)
+sub request {
+    my ($self, %r) = @_;
+    my $path = $r{path} // '';
+    my $req = {code => 0, error => undef, headers => {}, body => '', url => $r{url}, method => uc($r{method} // 'get'),
+        on_data => $r{on_data}, on_done => $r{on_done}, data => $r{data} // ''};
+    my $st = {req => $req, id => undef, from => 0, errors => 0, cur => undef, finished => 0, client => $self};
+    $req->{st} = $st;
+    my @h = map {/\A([^:\s]+):\s*(.*?)\s*\z/ ? [lc $1, $2] : ()} @{$r{headers} // []};
+    my %hh = map {($_->[0] => $_->[1])} grep {$KEEP{$_->[0]}} @h;
+    my $body = $JSON->encode({method => $req->{method}, path => $path, headers => \%hh, body => $req->{data}});
+    $req->{abort} = sub {
+        my ($why) = @_;
+        return 0 if $st->{finished};
+        $self->_end($st, 0, $why // 'cancelled', undef);
+        loop::http_abort($st->{cur}, 'cancelled') if $st->{cur};
+        $self->_cancel($st);
+        return 1;
+    };
+    $st->{cur} = loop::http(method => 'POST', url => "$self->{url}/agents/tunnel", data => $body,
+        headers => $self->_auth("Content-Type: application/json"), timeout => 60, pin => $self->{pin},
+        on_done => sub {
+            my ($q) = @_;
+            return if $st->{finished};
+            if (defined $q->{error} or $q->{code} != 200) {
+                # the hub's own status (503: no host of the account, 403: not an agent of it) is the request's
+                return $self->_end($st, ($q->{code} || 0), "the hub did not take the request: "._hub_error($q), undef);
+            }
+            my $j = eval {$JSON->decode($q->{body} // '')};
+            return $self->_end($st, 0, "the hub's answer has no request", undef)
+                unless ref($j) eq 'HASH' and defined $j->{id} and $j->{id} =~ m/\A[0-9a-f]{24}\z/;
+            $st->{id} = $j->{id};
+            $self->_read($st);
+        });
+    return $req;
+}
+
+# the next piece of the answer: a held read from the byte offset we have
+sub _read {
+    my ($self, $st) = @_;
+    return if $st->{finished};
+    $st->{cur} = loop::http(method => 'GET', url => "$self->{url}/agents/tunnel/$st->{id}?from=$st->{from}",
+        data => '', headers => $self->_auth(), timeout => $self->{poll_wait} + 10, pin => $self->{pin},
+        on_done => sub {
+            my ($q) = @_;
+            return if $st->{finished};
+            return $self->_read($st) if $q->{code} == 204;
+            if (defined $q->{error} or $q->{code} != 200) {
+                return loop::timer($RETRY, sub { $self->_read($st) }) if ++$st->{errors} < $RETRIES;
+                return $self->_end($st, 0, "the hub did not answer the read: "._hub_error($q), undef);
+            }
+            $st->{errors} = 0;
+            my $j = eval {$JSON->decode($q->{body} // '')};
+            return $self->_end($st, 0, "the hub's answer to the read is not JSON", undef) unless ref($j) eq 'HASH';
+            my $piece = MIME::Base64::decode_base64($j->{data} // '');
+            $st->{from} = $j->{next} + 0 if defined $j->{next};
+            if (length $piece) {
+                if (ref($st->{req}{on_data}) eq 'CODE') { $st->{req}{on_data}->($piece) }
+                else { $st->{req}{body} .= $piece }
+            }
+            return $self->_end($st, $j->{status}, $j->{error}, $j->{headers}) if $j->{done};
+            return $self->_read($st);
+        });
+    return;
+}
+
+# the request is over: loop::http's shape (code, error, headers, body), then on_done
+sub _end {
+    my ($self, $st, $status, $error, $headers) = @_;
+    return if $st->{finished};
+    $st->{finished} = 1;
+    my $req = $st->{req};
+    $req->{code} = ($status // 0) + 0;
+    $req->{headers} = ref($headers) eq 'HASH' ? $headers : {};
+    $req->{error} = defined $error ? $error : (($req->{code} != 200) ? "HTTP status $req->{code}" : undef);
+    delete $req->{abort};
+    $req->{on_done}->($req) if ref($req->{on_done}) eq 'CODE';
+    return;
+}
+
+# a request the agent no longer wants: the hub ends it and the host stops the provider's request
+sub _cancel {
+    my ($self, $st) = @_;
+    return unless defined $st->{id};
+    loop::http(method => 'DELETE', url => "$self->{url}/agents/tunnel/$st->{id}", data => '',
+        headers => $self->_auth(), timeout => 30, pin => $self->{pin}, on_done => sub {});
+    return;
+}
+
+package remote_tunnel::host;
+use strict; use warnings;
+use JSON::XS ();
+use MIME::Base64 ();
+use utils ();
+
+our $POLL_WAIT = 20;      # seconds a poll is held by the hub before its 204
+our $RETRY     = 5;       # seconds before the next poll after an error
+our $TIMEOUT   = 600;     # seconds a provider's request may take
+our $CHUNK     = 256 * 1024;
+
+# endpoint: the provider's base URL (http://host:port, no /v1); key: its API key (may be empty)
+sub new {
+    my ($class, %a) = @_;
+    my $url = $a{url} // die "tunnel host: the hub's URL is needed\n";
+    $url =~ s{/+\z}{};
+    my $endpoint = $a{endpoint} // die "tunnel host: the provider's endpoint is needed\n";
+    $endpoint =~ s{/+\z}{};
+    return bless {url => $url, token => $a{token} // die("tunnel host: the token is needed\n"), pin => $a{pin},
+        endpoint => $endpoint, key => $a{key} // '', active => {}, served => 0}, $class;
+}
+
+sub start { my ($self) = @_; $self->_poll; return $self }
+
+sub _auth { my ($self, @more) = @_; return ["Authorization: Bearer $self->{token}", "Accept: application/json", @more] }
+
+sub _poll {
+    my ($self) = @_;
+    loop::http(method => 'GET', url => "$self->{url}/agents/tunnel/poll", data => '', headers => $self->_auth(),
+        timeout => $POLL_WAIT + 10, pin => $self->{pin}, on_done => sub {
+            my ($q) = @_;
+            return $self->_poll if $q->{code} == 204;
+            if (defined $q->{error} or $q->{code} != 200) {
+                log::error("tunnel host: the hub did not answer the poll: ".($q->{error} // $q->{code}));
+                return loop::timer($RETRY, sub { $self->_poll });
+            }
+            my $job = eval {$JSON->decode($q->{body} // '')};
+            if (ref($job) eq 'HASH' and ref($job->{cancel}) eq 'ARRAY') {
+                # the agent cancelled these requests: their provider calls stop
+                for my $id (@{$job->{cancel}}) {
+                    my $st = $self->{active}{$id} or next;
+                    log::info("tunnel host: request $id cancelled by its agent");
+                    $self->_forget($st);
+                }
+                return $self->_poll;
+            }
+            if (ref($job) ne 'HASH' or !defined $job->{id}) {
+                log::error("tunnel host: a request the hub sent is not one");
+                return loop::timer($RETRY, sub { $self->_poll });
+            }
+            $self->_serve($job);
+            $self->_poll;
+        });
+    return;
+}
+
+# a request of an agent: the provider's answer, posted back in pieces as it comes
+sub _serve {
+    my ($self, $job) = @_;
+    my $id = $job->{id};
+    my $method = uc($job->{method} // '');
+    my $path = $job->{path} // '';
+    if ($id !~ m/\A[0-9a-f]{24}\z/ or ($method ne 'GET' and $method ne 'POST')
+        or $path !~ m{\A/v1/[A-Za-z0-9._~/-]{1,200}\z} or $path =~ m{\.\.}) {
+        log::error("tunnel host: request refused (not a model request)");
+        return $self->_post_end($id, 400, undef, "the request is refused by the host");
+    }
+    my $st = {id => $id, queue => [], posting => 0, ended => 0, gone => 0, done_sent => 0, status => undef,
+        headers => {}, error => undef};
+    my @h = ("Accept: application/json", "Content-Type: application/json");
+    my $hd = ref($job->{headers}) eq 'HASH' ? $job->{headers} : {};
+    for my $k (sort keys %$hd) {
+        my $lk = lc $k;
+        push @h, "$lk: $hd->{$k}" if $KEEP{$lk} and !ref($hd->{$k}) and $lk ne 'content-type' and $lk ne 'accept';
+    }
+    if (length $self->{key}) {
+        # the key of the provider: the header its API takes (Anthropic's x-api-key, else a bearer token)
+        if ($path =~ m{/messages\z}) { push @h, "x-api-key: $self->{key}" }
+        else { push @h, "Authorization: Bearer $self->{key}" }
+    }
+    $self->{active}{$id} = $st;
+    $self->{served}++;
+    log::info("tunnel host: request $id $method $path");
+    $st->{req} = loop::http(method => $method, url => $self->{endpoint}.$path, data => $job->{body} // '',
+        headers => \@h, timeout => $TIMEOUT,
+        on_data => sub {
+            # WWW::Curl::Easy: <data>; Net::Curl::Easy: <handle>, <data> (utils::http's convention)
+            my ($ch, $chunk) = @_;
+            $chunk //= $ch;
+            # curl takes the return value as the bytes written: all of them, or the transfer fails
+            return length($chunk) if $st->{gone};
+            push @{$st->{queue}}, $chunk;
+            $self->_pump_later($st);
+            return length($chunk);
+        },
+        on_done => sub {
+            my ($q) = @_;
+            return if $st->{gone};
+            $st->{ended} = 1;
+            $st->{status} = $q->{code};
+            $st->{headers} = _keep_headers($q->{headers});
+            $st->{error} = ($q->{code} == 0) ? ($q->{error} // 'the provider did not answer') : undef;
+            $self->_pump_later($st);
+        });
+    return;
+}
+
+# the headers the agent needs back (rate limits, retry hints): lower-case names, short values
+sub _keep_headers {
+    my ($h) = @_;
+    my %k;
+    for my $n (keys %{$h // {}}) {
+        next unless $n =~ m/\A(?:retry-after|x-ratelimit-[a-z-]+|anthropic-ratelimit-[a-z-]+|content-type)\z/;
+        my $v = $h->{$n};
+        $k{$n} = $v if defined $v and length($v) <= 256;
+    }
+    return \%k;
+}
+
+# the next pieces are posted from a timer, not from the provider's own callback: a transfer started
+# inside a curl write callback never runs (checked with Net::Curl: the POST is added and not performed)
+sub _pump_later {
+    my ($self, $st) = @_;
+    return if $st->{scheduled};
+    $st->{scheduled} = 1;
+    loop::timer(0, sub { $st->{scheduled} = 0; $self->_pump($st) });
+    return;
+}
+
+# post the next piece (all that waits, in pieces of at most $CHUNK), or the end; one post at a time
+sub _pump {
+    my ($self, $st) = @_;
+    return if $st->{posting} or $st->{gone} or $st->{done_sent};
+    if (@{$st->{queue}}) {
+        my $all = join '', @{$st->{queue}};
+        my $piece = substr($all, 0, $CHUNK, '');
+        $st->{queue} = length($all) ? [$all] : [];
+        $st->{posting} = 1;
+        return $self->_post($st, {data => MIME::Base64::encode_base64($piece, '')});
+    }
+    return unless $st->{ended};
+    $st->{done_sent} = 1;
+    my $status = $st->{status} || 502;
+    $st->{posting} = 1;
+    return $self->_post($st, {done => 1, status => $status + 0, headers => $st->{headers},
+        (defined $st->{error} ? (error => $st->{error}) : ())});
+}
+
+sub _post {
+    my ($self, $st, $body) = @_;
+    my $id = $st->{id};
+    loop::http(method => 'POST', url => "$self->{url}/agents/tunnel/$id/data", data => $JSON->encode($body),
+        headers => $self->_auth("Content-Type: application/json"), timeout => 60, pin => $self->{pin}, on_done => sub {
+            my ($q) = @_;
+            $st->{posting} = 0;
+            if (defined $q->{error} or $q->{code} != 200) {
+                # 410: the agent cancelled it; anything else: the hub does not take it any more
+                log::error("tunnel host: request $id ends: ".($q->{error} // $q->{code}));
+                $self->_forget($st);
+                return;
+            }
+            if ($st->{done_sent}) { $self->_forget($st); return }
+            $self->_pump($st);
+        });
+    return;
+}
+
+# an answer the host never starts, with an error to the agent
+sub _post_end {
+    my ($self, $id, $status, $headers, $error) = @_;
+    my $st = {id => $id, queue => [], posting => 1, done_sent => 1, gone => 0};
+    $self->_post($st, {done => 1, status => $status, error => $error});
+    return;
+}
+
+# the request is over (or the agent cancelled it): the provider's request is stopped, if it runs
+sub _forget {
+    my ($self, $st) = @_;
+    $st->{gone} = 1;
+    loop::http_abort($st->{req}, 'the agent cancelled it') if $st->{req};
+    delete $self->{active}{$st->{id}};
+    return;
+}
+
+1;

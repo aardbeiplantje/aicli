@@ -46,6 +46,14 @@ our $GRACE     = 10;        # seconds an agent has to answer beyond the job's ti
 our $ONLINE    = 60;        # an agent polled this recently counts as connected
 our $MAX_OUT   = 1024 * 1024;
 our $MAX_BODY  = 64 * 1024;
+# the tunnel (see the section "The tunnel" below)
+our $TUNNEL_WAIT = 60;                 # seconds a request waits for a host of its account
+our $TUNNEL_IDLE = 120;                # seconds a host may be silent before its request is ended
+our $TUNNEL_KEEP = 300;                # seconds an ended request is kept for its agent to read it
+our $TUNNEL_MAX  = 16 * 1024 * 1024;   # the answer of one request, in bytes
+our $TUNNEL_BODY = 8 * 1024 * 1024;    # the body an agent sends with a request (a chat's whole conversation)
+our $TUNNEL_CHUNK = 256 * 1024;        # a host posts its answer in pieces of this size, at most
+our %TUNNEL_HEADER = map {($_ => 1)} qw(content-type accept anthropic-version);
 
 # agents: name => {tags => [...], token_sha256 => hex} (from the config and the state file)
 sub new {
@@ -96,6 +104,10 @@ sub new {
         pollers => [],     # {name, send, deadline} of the held polls, in order
         queue   => [],     # job ids waiting for an agent, in order
         jobs    => {},     # job id => job (queued or assigned)
+        tunnels => {},     # request id => tunnel (see "The tunnel")
+        tqueue  => [],     # request ids waiting for a host, in order
+        tpollers => [],    # {name, account, send, deadline}: the hosts' held polls
+        tcancel  => {},    # host name => ids of its requests the agent cancelled, for its next poll
     }, $class;
 }
 
@@ -227,6 +239,7 @@ sub http {
     my $name = $self->agent_of_token($token);
     return $send->(403, _err('forbidden')) unless defined $name;
     $self->{seen}{$name} = $now;
+    return $self->_tunnel_http($name, $req, $send, $now) if $path =~ m{\A/agents/tunnel(?:[/?]|\z)};
     if ($method eq 'GET' and $path eq '/agents/poll') {
         return $send->(409, _err('the agent has a job already')) if $self->{busy}{$name};
         # an earlier poll of the same agent is answered as done
@@ -373,6 +386,7 @@ sub _finish {
 sub tick {
     my ($self, $now) = @_;
     $now //= time;
+    $self->_tunnel_tick($now);
     for my $p (grep {$_->{deadline} <= $now} @{$self->{pollers}}) {
         $p->{send}->(204, '');
     }
@@ -392,5 +406,240 @@ sub tick {
 }
 
 sub _err { my ($msg) = @_; return $JSON->encode({ok => JSON::XS::false(), error => $msg}) }
+
+# ---------------------------------------------------------------------------------------------
+# The tunnel. An agent (a chat on a device) makes a model request to /v1/... ; a host of the same
+# account (an enrolled agent with the tag "tunnel", the machine with the key) takes it on its held
+# poll, calls the provider and streams the answer back in pieces. The agent reads the answer by
+# byte offset on a held GET. Nothing is kept of a request once its agent has read the end.
+#
+#   POST   /agents/tunnel               (agent) {"method", "path", "headers": {...}, "body"} -> {"id"}
+#   GET    /agents/tunnel/poll          (host)  held; 200 with the request, 204 when none came
+#   POST   /agents/tunnel/<id>/data     (host)  {"data": base64} the next piece of the answer,
+#                                               or {"done": 1, "status": N, "headers": {...}, "error"}
+#                                               410 when the request is gone (its agent cancelled it)
+#   GET    /agents/tunnel/<id>?from=N   (agent) held; 200 {"data": base64 from N, "next", "done",
+#                                               "status", "headers", "error"}, 204 when nothing came
+#   DELETE /agents/tunnel/<id>          (agent) cancel: the host is told on its poll, {"cancel": [ids]},
+#                                               and stops the provider's request
+# ---------------------------------------------------------------------------------------------
+
+sub _is_host {
+    my ($self, $name) = @_;
+    return 0 unless $self->{agents}{$name};
+    return _has_tags($self->{agents}{$name}{tags}, ['tunnel']);
+}
+
+sub _host_online {
+    my ($self, $account, $now) = @_;
+    for my $n (sort keys %{$self->{agents}}) {
+        next unless $self->_is_host($n) and defined $self->{agents}{$n}{user} and $self->{agents}{$n}{user} eq $account;
+        return 1 if grep {$_->{name} eq $n} @{$self->{tpollers}};
+        return 1 if ($self->{seen}{$n} // 0) >= $now - $ONLINE;
+    }
+    return 0;
+}
+
+sub _tunnel_http {
+    my ($self, $name, $req, $send, $now) = @_;
+    my $method = $req->{method} // '';
+    my $path = $req->{path} // '';
+    my $account = $self->{agents}{$name}{user};
+    my ($query) = $path =~ m/\?(.*)\z/;
+    my $bare = $path =~ s/\?.*\z//r;
+    if ($method eq 'POST' and $bare eq '/agents/tunnel') {
+        return $send->(403, _err('the agent has no account')) unless defined $account;
+        my $r = eval {$JSON->decode($req->{body} // '')};
+        return $send->(400, _err('a request is {"method", "path", "headers", "body"}')) unless ref($r) eq 'HASH';
+        my $m = $r->{method} // '';
+        return $send->(400, _err('the method is GET or POST')) unless $m eq 'GET' or $m eq 'POST';
+        my $p = $r->{path} // '';
+        return $send->(400, _err('the path is /v1/...'))
+            unless !ref($p) and $p =~ m{\A/v1/[A-Za-z0-9._~/-]{1,200}\z} and $p !~ m{\.\.};
+        my $body = $r->{body} // '';
+        return $send->(400, _err('the body is a string')) if ref($body);
+        return $send->(413, _err('the body is too big')) if length($body) > $TUNNEL_BODY;
+        my %h;
+        my $hs = ref($r->{headers}) eq 'HASH' ? $r->{headers} : {};
+        for my $k (keys %$hs) {
+            my $lk = lc $k;
+            next unless $TUNNEL_HEADER{$lk} and defined $hs->{$k} and !ref($hs->{$k}) and length($hs->{$k}) <= 256;
+            $h{$lk} = $hs->{$k};
+        }
+        return $send->(503, _err("no host of your account is connected")) unless $self->_host_online($account, $now);
+        my $id = join('', map {sprintf('%02x', int(rand(256)))} 1 .. 12);
+        $self->{tunnels}{$id} = {id => $id, owner => $name, account => $account, state => 'queued',
+            method => $m, path => $p, headers => \%h, body => $body, buf => '', readers => [],
+            created => $now, last => $now};
+        push @{$self->{tqueue}}, $id;
+        $send->(200, $JSON->encode({ok => JSON::XS::true(), id => $id}));
+        $self->_tmatch($now);
+        return;
+    }
+    if ($method eq 'GET' and $bare eq '/agents/tunnel/poll') {
+        return $send->(403, _err('this agent is not a host (its tags have no tunnel)')) unless $self->_is_host($name);
+        return $send->(403, _err('the host has no account')) unless defined $account;
+        if (@{$self->{tcancel}{$name} // []}) {
+            my $ids = delete $self->{tcancel}{$name};
+            return $send->(200, $JSON->encode({cancel => $ids}));
+        }
+        @{$self->{tpollers}} = grep {$_->{name} ne $name ? 1 : do {$_->{send}->(204, ''); 0}} @{$self->{tpollers}};
+        push @{$self->{tpollers}}, {name => $name, account => $account, send => $send, deadline => $now + $POLL_WAIT};
+        $self->_tmatch($now);
+        return;
+    }
+    if ($bare =~ m{\A/agents/tunnel/([0-9a-f]{24})(/data)?\z}) {
+        my ($id, $data) = ($1, $2);
+        my $t = $self->{tunnels}{$id};
+        if ($method eq 'DELETE' and !$data) {
+            return $send->(404, _err('no such request')) unless $t and $t->{owner} eq $name;
+            my $host = ($t->{state} // '') eq 'taken' ? $t->{host} : undef;
+            $self->_tend($t, 499, 'cancelled by the agent', $now);
+            if (defined $host) {
+                push @{$self->{tcancel}{$host}}, $id;
+                $self->_tcancels($host);
+            }
+            return $send->(200, $JSON->encode({ok => JSON::XS::true()}));
+        }
+        if ($method eq 'POST' and $data) {
+            return $send->(410, _err('the request is gone')) unless $t and ($t->{state} // '') eq 'taken'
+                and defined $t->{host} and $t->{host} eq $name;
+            my $r = eval {$JSON->decode($req->{body} // '')};
+            return $send->(400, _err('a piece is {"data": base64} and the end {"done": 1, "status": N}'))
+                unless ref($r) eq 'HASH';
+            $t->{last} = $now;
+            if (defined $r->{data}) {
+                return $send->(400, _err('the piece is base64'))
+                    unless !ref($r->{data}) and $r->{data} =~ m{\A[A-Za-z0-9+/]*=*\z};
+                my $piece = MIME::Base64::decode_base64($r->{data});
+                if (length($t->{buf}) + length($piece) > $TUNNEL_MAX) {
+                    $self->_tend($t, 502, 'the answer is too big', $now);
+                    return $send->(413, _err('the answer is too big'));
+                }
+                $t->{buf} .= $piece;
+                $self->_treaders($t, $now);
+                return $send->(200, $JSON->encode({ok => JSON::XS::true()}));
+            }
+            if ($r->{done}) {
+                my $status = $r->{status} // 200;
+                return $send->(400, _err('the status is a number')) unless $status =~ m/\A\d{3}\z/;
+                my %rh;
+                my $hh = ref($r->{headers}) eq 'HASH' ? $r->{headers} : {};
+                for my $k (keys %$hh) {
+                    my $v = $hh->{$k};
+                    # the headers an agent uses: rate limits and retry hints, nothing else
+                    next unless lc($k) =~ m/\A(?:retry-after|x-ratelimit-[a-z-]+|anthropic-ratelimit-[a-z-]+)\z/;
+                    $rh{lc $k} = $v if !ref($v) and defined $v and length($v) <= 256;
+                }
+                my $error = ref($r->{error}) ? undef : $r->{error};
+                $t->{headers} = \%rh;
+                $self->_tend($t, $status + 0, $error, $now);
+                return $send->(200, $JSON->encode({ok => JSON::XS::true()}));
+            }
+            return $send->(400, _err('a piece is {"data": base64} and the end {"done": 1, "status": N}'));
+        }
+        if ($method eq 'GET' and !$data) {
+            return $send->(404, _err('no such request')) unless $t and $t->{owner} eq $name;
+            my $from = ($query // '') =~ m/(?:\A|&)from=(\d{1,12})(?:&|\z)/ ? $1 + 0 : 0;
+            push @{$t->{readers}}, {from => $from, send => $send, deadline => $now + $POLL_WAIT};
+            $self->_treaders($t, $now);
+            return;
+        }
+    }
+    return $send->(404, _err('no such path'));
+}
+
+# a host takes the queued requests of its account, one per held poll
+sub _tmatch {
+    my ($self, $now) = @_;
+    for my $id (@{[@{$self->{tqueue}}]}) {
+        my $t = $self->{tunnels}{$id} or next;
+        my ($p) = grep {$_->{account} eq $t->{account}} @{$self->{tpollers}};
+        next unless $p;
+        @{$self->{tqueue}} = grep {$_ ne $id} @{$self->{tqueue}};
+        @{$self->{tpollers}} = grep {$_ != $p} @{$self->{tpollers}};
+        $t->{state} = 'taken';
+        $t->{host} = $p->{name};
+        $t->{last} = $now;
+        $p->{send}->(200, $JSON->encode({id => $id, method => $t->{method}, path => $t->{path},
+            headers => $t->{headers}, body => $t->{body}}));
+    }
+    return;
+}
+
+# the cancels of a host's requests go out on its held poll (or on its next one)
+sub _tcancels {
+    my ($self, $host) = @_;
+    my $ids = $self->{tcancel}{$host};
+    return unless $ids and @$ids;
+    my ($p) = grep {$_->{name} eq $host} @{$self->{tpollers}};
+    return unless $p;
+    @{$self->{tpollers}} = grep {$_ != $p} @{$self->{tpollers}};
+    delete $self->{tcancel}{$host};
+    $p->{send}->(200, $JSON->encode({cancel => [@$ids]}));
+    return;
+}
+
+# the request is over: its status, headers and error; its readers are answered at once
+sub _tend {
+    my ($self, $t, $status, $error, $now) = @_;
+    return if ($t->{state} // '') eq 'done';
+    @{$self->{tqueue}} = grep {$_ ne $t->{id}} @{$self->{tqueue}};
+    $t->{state} = 'done';
+    $t->{status} = $status;
+    $t->{error} = $error;
+    $t->{ended} = $now;
+    $t->{headers} //= {};
+    $t->{body} = '';
+    $self->_treaders($t, $now);
+    return;
+}
+
+# answer the readers that have something: a piece past their offset, or the end
+sub _treaders {
+    my ($self, $t, $now) = @_;
+    my $total = length($t->{buf});
+    my @left;
+    for my $r (@{$t->{readers}}) {
+        if (($t->{state} // '') eq 'done' or $total > $r->{from}) {
+            my $piece = $r->{from} < $total ? substr($t->{buf}, $r->{from}) : '';
+            my $done = ($t->{state} // '') eq 'done';
+            $r->{send}->(200, $JSON->encode({ok => JSON::XS::true(), data => MIME::Base64::encode_base64($piece, ''),
+                next => $total, done => ($done ? JSON::XS::true() : JSON::XS::false()),
+                ($done ? (status => $t->{status}, headers => $t->{headers}, error => $t->{error}) : ())}));
+            $t->{handed} = 1 if $done;
+        } else {
+            push @left, $r;
+        }
+    }
+    $t->{readers} = \@left;
+    delete $self->{tunnels}{$t->{id}} if $t->{handed} and !@left;
+    return;
+}
+
+# the time passes for the tunnel: held polls and reads end (204), a request no host took is ended,
+# a host that goes silent ends its request, an ended request nobody read is dropped
+sub _tunnel_tick {
+    my ($self, $now) = @_;
+    for my $p (grep {$_->{deadline} <= $now} @{$self->{tpollers}}) {
+        $p->{send}->(204, '');
+    }
+    @{$self->{tpollers}} = grep {$_->{deadline} > $now} @{$self->{tpollers}};
+    for my $t (values %{$self->{tunnels}}) {
+        for my $r (grep {$_->{deadline} <= $now} @{$t->{readers}}) {
+            $r->{send}->(204, '');
+        }
+        $t->{readers} = [grep {$_->{deadline} > $now} @{$t->{readers}}];
+        if (($t->{state} // '') eq 'queued' and $now - $t->{created} >= $TUNNEL_WAIT) {
+            $self->_tend($t, 504, "no host took the request in $TUNNEL_WAIT s", $now);
+        } elsif (($t->{state} // '') eq 'taken' and $now - $t->{last} >= $TUNNEL_IDLE) {
+            $self->_tend($t, 504, "the host did not answer in $TUNNEL_IDLE s", $now);
+        } elsif (($t->{state} // '') eq 'done' and $now - $t->{ended} >= $TUNNEL_KEEP and !@{$t->{readers}}) {
+            delete $self->{tunnels}{$t->{id}};
+        }
+    }
+    $self->_tmatch($now);
+    return;
+}
 
 1;

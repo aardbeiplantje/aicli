@@ -28,7 +28,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 {
     no warnings 'once';
     require Getopt::Long;
-    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags, $tools_file);
+    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host);
     my $ok = Getopt::Long::GetOptions(
         'help|h|?'    => \$help,
         'man'         => \$man,
@@ -41,6 +41,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         'tls-cert=s' => \$tls_cert,
         'tls-key=s'  => \$tls_key,
         'agent'      => \$agent,
+        'tunnel-host' => \$tunnel_host,
         'broker=s'   => \$broker,
         'name=s'     => \$agent_name,
         'programs=s' => \$programs,
@@ -117,8 +118,15 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
             token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools};
     } elsif(defined $broker or defined $agent_name or defined $programs or defined $work or defined $token or defined $pin
             or defined $tools_file) {
-        die "--broker, --name, --programs, --work, --token, --pin and --tools are for --agent or --enroll\n"
-            unless $enroll;
+        die "--broker, --name, --programs, --work, --token, --pin and --tools are for --agent, --tunnel-host or --enroll\n"
+            unless $enroll or $tunnel_host;
+    }
+    if($tunnel_host){
+        # a tunnel host: the provider of the chat (its endpoint and key) for the model requests of the
+        # agents of its account; the same broker, name and token as an agent (remote_tunnel.pm)
+        die "--tunnel-host is a mode of its own: not with --ui, -p, -c, --new, --agent or --enroll\n"
+            if defined $ui or defined $::PROMPT or $continue or $new or $agent or $enroll;
+        $::TUNNEL_HOST = {url => $broker, name => $agent_name, token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin};
     }
     die "--new and -c do not go together\n" if $new and $continue;
     die "--new is for the web interface: it needs --ui\n" if $new and !defined $ui;
@@ -248,6 +256,27 @@ if($::AGENT){
     exit 0;
 }
 ai::chat_setup($BASE_DIR);
+if($::TUNNEL_HOST){
+    # a tunnel host: it takes the model requests of its account's agents and makes them to the chat's
+    # provider, with the chat's key; it runs no chat of its own (see remote_tunnel.pm)
+    require remote_agent;
+    require remote_tunnel;
+    my $saved = remote_agent::load_credentials("$BASE_DIR/agent.json") // {};
+    my $url   = $::TUNNEL_HOST->{url}   // $saved->{url};
+    my $token = $::TUNNEL_HOST->{token} // $saved->{token};
+    die "--tunnel-host needs a broker (--broker URL, or an enrollment: --enroll)\n" unless length($url // '');
+    die "--tunnel-host needs its token (an enrollment, --token or AI_AGENT_TOKEN)\n" unless length($token // '');
+    die "--tunnel-host needs a provider: the chat's endpoint (AI_LOCAL_SERVER, or an AI_API_KEY)\n"
+        unless length($ai::MAIN_ENDPOINT // '');
+    my $host = remote_tunnel::host->new(url => $url, token => $token, pin => $::TUNNEL_HOST->{pin},
+        endpoint => $ai::MAIN_ENDPOINT, key => do { no warnings 'once'; $ai::MAIN_KEY } // '');
+    local $SIG{INT}  = sub { $::LOOP = 0 };
+    local $SIG{TERM} = sub { $::LOOP = 0 };
+    $::LOOP = 1;
+    $host->start();
+    loop::run(sub { !$::LOOP });
+    exit 0;
+}
 ai::setup_commands();
 if(defined $::UI){
     # the web interface, headless: the chat reads what comes in over HTTP
@@ -412,6 +441,15 @@ C<sha256//BASE64> of the broker's public key: the request fails for another key,
 of the normal check of the certificate. C<--tools FILE> (optional) is a JSON list of typed tools the
 chat of the agent's account may call: a program of C<--programs> with fixed arguments and typed
 parameters (see README.md, "Typed tools"). No model and no key: only the broker is talked to.
+
+=item B<--tunnel-host>
+
+Run as the tunnel host of the broker (C<--broker>, C<--name>, C<--token> as for C<--agent>, or the
+enrollment in F<$AI_DIR/agent.json>): the machine with the chat's provider and its key. It takes the model
+requests the agents of its account make (a chat that runs on a device, see README.md, "Remote agents"),
+makes each one to the chat's own provider (C<AI_LOCAL_SERVER> or the cloud key), and posts the answer back
+in pieces as it comes. It runs no chat of its own. Enroll it with the tag C<tunnel>
+(C<--enroll TOKEN --broker URL --name NAME --tags tunnel>). See remote_tunnel.pm.
 
 =back
 

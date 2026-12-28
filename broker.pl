@@ -233,7 +233,9 @@ sub _agent_request {
             $h{lc $k} = $v;
         }
         my $len = $h{'content-length'} // 0;
-        die "body too big\n" if $len !~ m/\A\d+\z/ or $len > 64 * 1024;
+        # a tunnel request carries a chat's whole conversation (remote_hub.pm, "The tunnel")
+        my $limit = $path =~ m{\A/agents/tunnel(?:[/?]|\z)} ? $remote_hub::TUNNEL_BODY : 64 * 1024;
+        die "body too big\n" if $len !~ m/\A\d+\z/ or $len > $limit;
         my $body = '';
         read($c, $body, $len) if $len;
         alarm 0;

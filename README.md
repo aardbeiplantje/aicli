@@ -690,6 +690,22 @@ Not built yet: the checks of a job against its project's owner, the checkout of 
 the agent, mutating typed tools (with a confirmation on the page), and the device's own workspace for a
 project (PLAN.md, "remote agents").
 
+### The tunnel (a chat on an agent)
+
+A chat that runs on a device needs no key there. Its model requests go through the broker to a
+host of the same account: an enrolled agent with the tag `tunnel`, started with `ai.pl --tunnel-host`
+on the machine that has the provider's key (`AI_LOCAL_SERVER` or a cloud key). The host makes each
+request to the provider and sends the answer back in pieces, as it comes, so a streamed answer
+reaches the chat as it is written. Nothing is kept of a request once its answer has been read.
+
+```
+ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name host1 --tags tunnel   # once
+ai.pl --tunnel-host                                                                # the host
+```
+
+The agent's own token is its credential, and the broker keeps only its hash. (The chat of an agent
+that uses the tunnel is the next step; until then the tunnel is reached from the client code only.)
+
 ### Typed tools
 
 An agent can offer tools to the chat of its account: a tool is one of the agent's programs with
