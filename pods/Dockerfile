@@ -22,7 +22,7 @@ ARG FETCH_IMAGE=debian:trixie-slim
 # the modules at /, the templates and the web page under /ai. Copied into the images as /.
 FROM ${FETCH_IMAGE} AS fetch
 ARG AICLI_REPO=https://github.com/aardbeiplantje/aicli
-ARG AICLI_REF=cbf56029648f81f1a06c9e3d4f657f9a540f191d
+ARG AICLI_REF=8ea622acfb1e56b59344092c403e1131bee777b2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
