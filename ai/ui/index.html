@@ -382,6 +382,8 @@
         <button type="button" id="agentcopy">copy</button>
       </div>
       <ul id="agentlist"></ul>
+      <div class="agenthead">machines <span id="machinenote"></span></div>
+      <ul id="machinelist"></ul>
       <div class="agenthead">API token <button type="button" id="apinew">new API token</button> <span id="apinote"></span></div>
       <div class="enroll" id="apienroll" hidden>
         <input id="apitokenbox" readonly aria-label="API token">
@@ -482,6 +484,7 @@
   var session = document.getElementById("session");
   var project = document.getElementById("project");
   var agentlist = document.getElementById("agentlist");
+  var machinelist = document.getElementById("machinelist");
   var agentnote = document.getElementById("agentnote");
   var agentenroll = document.getElementById("agentenroll");
   var agenttoken = document.getElementById("agenttoken");
@@ -1199,14 +1202,33 @@
   function agentsLoad() {
     agentsCall("/agent/list").then(setAgents).catch(function (err) { agentnote.textContent = String(err); });
   }
+  function setMachines(d) {
+    machinelist.textContent = "";
+    (d.machines || []).forEach(function (m) {
+      var li = document.createElement("li");
+      var label = document.createElement("span");
+      label.textContent = m.name + "  (" + (m.agents || []).length + " agents: " + (m.agents || []).join(", ") + ")";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "revoke";
+      btn.addEventListener("click", function () {
+        if (!window.confirm("Revoke the machine " + m.name + "? Its agents are revoked too.")) { return; }
+        agentsCall("/agent/machine_revoke", { name: m.name }).then(agentsLoad).catch(function (err) { agentnote.textContent = String(err); });
+      });
+      li.appendChild(label);
+      li.appendChild(btn);
+      machinelist.appendChild(li);
+    });
+  }
   function setAgents(d) {
     agentlist.textContent = "";
+    setMachines(d);
     runsonAgents = d.agents || [];
     runsonDraw();
     (d.agents || []).forEach(function (a) {
       var li = document.createElement("li");
       var label = document.createElement("span");
-      label.textContent = a.name + "  " + (a.tags || []).join(", ");
+      label.textContent = a.name + "  " + (a.tags || []).join(", ") + (a.project ? "  (checkout of " + a.project + ")" : "");
       var btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = "revoke";
@@ -1273,7 +1295,7 @@
     agentsCall("/agent/token", {}).then(function (d) {
       agenttoken.value = d.token;
       agentenroll.hidden = false;
-      agentnote.textContent = "shown once: in the directory for the agent, agent.sh --enroll TOKEN --broker https://" + location.host + "/ (else ai.pl --enroll TOKEN --broker https://" + location.host + "/ --tags TAGS: the name is a UUID unless --name is given; the tags say what the agent is for, and a job's tags must all be among them)";
+      agentnote.textContent = "shown once, one per machine: agent.sh --enroll TOKEN --broker https://" + location.host + "/ (in any directory), then agent.sh in each directory. Without docker: ai.pl --enroll TOKEN --machine-file FILE --broker https://" + location.host + "/ --tags TAGS";
     }).catch(function (err) { agentnote.textContent = String(err); });
   });
   document.getElementById("agentcopy").addEventListener("click", function () {

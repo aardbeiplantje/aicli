@@ -206,6 +206,111 @@ ok(wait_for(sub { $log_has->() =~ /work directory \Q$cliwork\E/ }, 20), "--work 
 ok(-d $cliwork && !-e $envwork2, "--work wins: its directory is used, AI_AGENT_WORK's is not made");
 kill 'TERM', $p2; waitpid($p2, 0);
 
+# --- a machine: one enrollment for the machine (--machine-file), then an agent in each directory ---
+# (the user "mach", so the agents above are not in its list). The machine's file is kept (0600), the
+# directory of the file is checked before the token is used, and the agents of two directories are online at once.
+my $mtok = ask({op => 'enroll_token', user => 'mach'})->{token};
+my $mfile = "$tmp/mcfg/machine.json";
+my $mdir1 = "$tmp/mdirs/one/deeper";
+my $mdir2 = "$tmp/mdirs/two";
+$out = `AI_DIR=$mdir1 $^X $ai_pl --enroll $mtok --machine-file $mfile --broker http://127.0.0.1:$agent_port --machine mhost --name dirone --tags regular 2>&1`;
+is($? >> 8, 0, "machine: the enrollment makes the machine file and this directory's agent");
+like($out, qr/enrolled machine mhost/, "and says so");
+ok(-f $mfile, "the machine file is kept");
+is((stat($mfile))[2] & 07777, 0600, "in a file only the user reads");
+ok(-f "$mdir1/agent.json", "the agent's credentials are in its directory (made several levels deep)");
+unlike($out, qr/\Q$mtok\E/, "the machine token is not printed");
+
+$out = `AI_DIR=$mdir2 $^X $ai_pl --machine-file $mfile --name dirtwo --tags regular 2>&1`;
+is($? >> 8, 0, "machine: a second directory's agent, with the machine file and no token");
+like($out, qr/reusing the machine file/, "the machine file is reused");
+ok(-f "$mdir2/agent.json", "its credentials are kept in its own directory");
+
+$out = `AI_DIR=$tmp/mdirs/three $^X $ai_pl --machine-file $tmp/nofile/machine.json --name x --tags regular 2>&1`;
+is($? >> 8, 1, "machine: a machine file that does not exist and no enrollment: refused");
+like($out, qr/machine file .* does not exist/, "and says so");
+
+# an unwritable directory of the machine file: refused before the token is used; the token still works
+my $ro = "$tmp/mro";
+mkdir $ro or die "mkdir $ro: $!";
+chmod 0500, $ro or die "chmod $ro: $!";
+my $mtok2 = ask({op => 'enroll_token', user => 'mach'})->{token};
+SKIP: {
+    skip "the unwritable directory needs a user who is not root", 3 if $< == 0;
+    $out = `AI_DIR=$tmp/mdirs/four $^X $ai_pl --enroll $mtok2 --machine-file $ro/machine.json --broker http://127.0.0.1:$agent_port --name y --tags regular 2>&1`;
+    is($? >> 8, 1, "machine: an unwritable machine directory: refused");
+    like($out, qr/cannot keep the agent's credentials in \Q$ro\E: .*the enrollment token was not used/, "and says the token was not used");
+    chmod 0700, $ro or die "chmod $ro: $!";
+    $out = `AI_DIR=$tmp/mdirs/four $^X $ai_pl --enroll $mtok2 --machine-file $ro/machine.json --broker http://127.0.0.1:$agent_port --machine mhost2 --name y --tags regular 2>&1`;
+    is($? >> 8, 0, "the same token enrolls the machine once the directory is writable");
+    # this machine is for the check only: its agent and it are revoked again
+    ok(ask({op => 'machine_revoke', user => 'mach', name => 'mhost2'})->{ok}, "the check's machine is revoked");
+}
+
+# with the machine's file a directory's agent is enrolled again by itself: revoked on the page, or a new name
+{
+    my $go = sub { my ($n) = @_; return scalar `AI_DIR=$tmp/mdirs/again $^X $ai_pl --machine-file $mfile --name $n --tags regular 2>&1` };
+    like($go->('again'), qr/enrolled again /, "an agent of the machine");
+    like($go->('again'), qr/reusing again /, "the next start reuses it");
+    ok(ask({op => 'agent_revoke', user => 'mach', name => 'again'})->{ok}, "it is revoked on the page");
+    my $o = $go->('again');
+    is($? >> 8, 0, "the next start goes on");
+    like($o, qr/enrolled again: it was revoked/, "enrolled again, with the reason");
+    $o = $go->('newname');
+    is($? >> 8, 0, "another name for the directory's agent");
+    like($o, qr/enrolled again: its name is now newname/, "is a new enrollment");
+    ok(ask({op => 'agent_revoke', user => 'mach', name => $_})->{ok}, "the check's agent $_ is removed") for qw(again newname);
+}
+
+# the directories' agents run at once: one with the bound project, one without
+my $bwork = "$tmp/bwork";
+my $dirs_pid1 = fork();
+if (!$dirs_pid1) {
+    %ENV = (AI_DIR => $mdir1, PATH => $ENV{PATH}, HOME => $tmp, AI_AGENT_PROJECT => 'alpha');
+    open(STDERR, '>', "$tmp/m1.log");
+    exec($^X, $ai_pl, '--agent', '--work', $bwork) or POSIX::_exit(127);
+}
+my $dirs_pid2 = fork();
+if (!$dirs_pid2) {
+    %ENV = (AI_DIR => $mdir2, PATH => $ENV{PATH}, HOME => $tmp);
+    open(STDERR, '>', "$tmp/m2.log");
+    exec($^X, $ai_pl, '--agent', '--work', "$tmp/mwork2") or POSIX::_exit(127);
+}
+my $both;
+ok(wait_for(sub {
+    my $l = ask({op => 'agents', user => 'mach'});
+    my @on = grep {$_->{online}} @{$l->{agents} // []};
+    $both = $l;
+    @on == 2;
+}, 20), "two agents of one machine are online at once");
+is_deeply([sort map {$_->{machine} // ''} @{$both->{agents}}], ['mhost', 'mhost'], "both say their machine");
+is_deeply([sort map {$_->{project} // ''} @{$both->{agents}}], ['', 'alpha'], "one has the bound project");
+is_deeply([map {$_->{name}} @{$both->{machines}}], ['mhost'], "the machines list has it");
+is_deeply([sort @{$both->{machines}[0]{agents}}], ['dirone', 'dirtwo'], "with its two agents");
+
+# a job for the bound project runs in the bound directory (the work directory itself); a job for another
+# project runs under the agent's own directory, never in the bound checkout
+my $j1 = ask({op => 'exec', project => 'mach/alpha', tags => ['regular'], agent => 'dirone',
+    argv => ['perl', '-e', 'open(my $f, ">", "marker-bound") or die $!; print "bound\n"']});
+is($j1->{exit}, 0, "a job for the bound project runs");
+ok(-f "$bwork/marker-bound", "in the bound checkout (the work directory)");
+my $j2 = ask({op => 'exec', project => 'mach/beta', tags => ['regular'], agent => 'dirone',
+    argv => ['perl', '-e', 'open(my $f, ">", "marker-other") or die $!; print "other\n"']});
+ok(!-e "$bwork/marker-other", "another project's job does not write there");
+ok(-f "$mdir1/work/mach/beta/marker-other", "it runs under AI_DIR/work/<account>/<project>");
+is($j2->{exit}, 0, "that job ran");
+
+# revoking the machine: its agents go with it, and its machine token is refused for a new agent
+my $mrev = ask({op => 'machine_revoke', user => 'mach', name => 'mhost'});
+ok($mrev->{ok}, "mach revokes the machine");
+is_deeply(ask({op => 'agents', user => 'mach'})->{machines}, [], "and the machine is gone");
+$out = `AI_DIR=$tmp/mdirs/five $^X $ai_pl --machine-file $mfile --name late --tags regular 2>&1`;
+is($? >> 8, 1, "a revoked machine's file: no new agent");
+like($out, qr/this machine's enrollment was revoked: remove its machine file and enroll again/, "and says so");
+
+kill 'TERM', $dirs_pid1, $dirs_pid2;
+waitpid($_, 0) for $dirs_pid1, $dirs_pid2;
+
 kill 'TERM', $one_pid, $agent_pid, $broker_pid;
 waitpid($_, 0) for $one_pid, $agent_pid, $broker_pid;
 

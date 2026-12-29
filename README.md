@@ -666,32 +666,42 @@ The broker listens for agents on `AI_BROKER_AGENT_LISTEN`
 (host:port) when there are agents. Its requests come through nginx over HTTPS, with the public
 certificate; the token is the agent's whole credential.
 
-**Enrollment.** On the web page, "new enrollment token" shows a token once. On the agent's machine, in the
-directory for the agent (its jobs run there; a symlink to `agent.sh` in `~/bin` works too):
+**Enrollment.** On the web page, "new enrollment token" shows a token once. Enroll the machine once, then
+start an agent in any directory. On the machine, in the directory for the agent (a symlink to `agent.sh` in
+`~/bin` works too):
 
 ```
-agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/
+agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/     # once: the machine, and the agent here
+agent.sh                                                    # in any directory, each time
 ```
 
-`agent.sh` runs the agent in a pod image (`pods/run.sh`): the directory is mounted at `/work`, and the agent
-keeps its credentials in a docker volume of its own, `aicli-agent-<id>` (`<id>` is the directory's name and a
-hash of its full path, so two directories of one name never share an agent). The name defaults to
-`<short hostname>-<directory>` and the tags to `regular`; `--name` and `--tags` (required by `ai.pl --enroll`)
-set them. Later starts need only `agent.sh` in the same directory. `agent.sh -d` runs it detached (it restarts
-by itself) and `agent.sh --stop` stops and removes its container. `agent.sh -h` has the rest.
+The machine's credential is kept in `${XDG_CONFIG_HOME:-~/.config}/aicli/machine.json` (mode 0600, the
+config directory 0700; `AICLI_CONFIG` changes it). It is used only by the enrollment step of `agent.sh`: each
+start first runs a short container that makes the directory's agent (once), then the agent itself runs
+without the machine file and without the token. The name of a directory's agent is `<short hostname>-<directory>`
+(with the first 6 hex of the path's hash when another directory has that name); `--name` and `--tags` set it
+and the tags (`regular` for bash). `agent.sh --project NAME` binds the directory's checkout to a project
+(`--no-project` forgets it). `agent.sh -d` runs the agent detached (it restarts by itself) and
+`agent.sh --stop` stops and removes its container. `agent.sh -h` has the rest.
 
-Without docker, `ai.pl` runs the agent itself:
+The agents keep their state in one docker volume per image, `aicli-agent-<flavor>` (the device images install
+programs in the home, so the flavors do not share one), each directory in its own folder of it. Each directory's
+container gets `/work` (the directory) and `AI_AGENT_WORK=/work`.
+
+Without docker, `ai.pl` runs the agent itself, with the machine file:
 
 ```
-ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name strix --tags arduino,gfx1151 \
-  --work /home/agent/work
+ai.pl --enroll TOKEN --machine-file ~/.config/aicli/machine.json --broker https://PUBLIC_DOMAIN/ --tags arduino,gfx1151 --name strix --work /home/agent/work   # once
+ai.pl --machine-file ~/.config/aicli/machine.json --tags arduino,gfx1151 --name strix --work /home/agent/work   # each directory's agent
 ```
 
-Without `--name` the agent is named by a random UUID. `--tags` is required: the tags are what the agent is
-for, and a job's tags must all be among them. The work directory is `--work`, else `AI_AGENT_WORK`, else
-`$AI_DIR/work`. Before it enrolls, `ai.pl` checks that it can keep its credentials (a file written and removed
-beside `agent.json`) and that it can write in the work directory; when it cannot, it says which directory, the
-reason and the owners, and the enrollment token is not used.
+`--machine NAME` names the machine (default: the short host name). Without `--machine-file`, `--enroll` makes one
+agent with an enrollment token (the older way, one token per agent). `--tags` is required when an agent is made.
+The work directory is `--work`, else `AI_AGENT_WORK`, else `$AI_DIR/work`. `AI_DIR` may be several levels
+deep. Before it enrolls, `ai.pl` checks that it can keep its credentials (a file written and removed beside
+the file) and that it can write in the work directory; when it cannot, it says which directory, the reason and
+the owners, and the enrollment token is not used. A machine file that is there is reused: `--enroll` with it
+does not use the token. A machine whose enrollment was revoked says so, and its file is removed by hand.
 
 With `--agent` the agent runs at once after the enrollment (one command). Without it, the run ends
 after the enrollment. The broker keeps the agent's name, its tags and the hash of its own token (not the token); the
@@ -732,15 +742,20 @@ chats then run on the device: the session's directory, its files and its bash ca
 and no provider of its own. Two commands, once and then each time the device starts:
 
 ```
-agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/     # once, in the directory for the agent
-agent.sh                                                    # each start, in the same directory
+agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/     # once: the machine, and the agent in this directory
+agent.sh --project NAME                                     # the directory is the checkout of project NAME
+agent.sh                                                    # each start, in any directory
 ```
 
-The same with `ai.pl` alone: `ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name strix --tags chat --agent --work /srv/work`
-once, then `ai.pl --agent --work /srv/work` each start. The work directory of the projects is laid out as
-`DIRECTORY/<account>/<project>`, one directory per project of the account; `--work` is the DIRECTORY, else
-`AI_AGENT_WORK`, else `$AI_DIR/work`. In the pod image, `AI_AGENT_WORK` is `/work` when `/work` is a mount point
-(`agent.sh` mounts the directory there), so the projects are under the directory you run it in.
+The work directory of the projects is laid out as `DIRECTORY/<account>/<project>`, one directory per project of
+the account; `--work` is the DIRECTORY, else `AI_AGENT_WORK`, else `$AI_DIR/work`. In the pod image,
+`AI_AGENT_WORK` is `/work` (the directory `agent.sh` runs in).
+
+A bound project (`--project NAME`, or `AI_AGENT_PROJECT`) is the checkout: its jobs and chats run in the
+work directory itself, and every other project of the account runs under the agent's own `$AI_DIR/work`, never
+inside the checkout. The bound project is announced to the broker: with no machine named, a chat of that project
+uses the one connected agent that has its checkout (the others are named by the machine option). The page shows
+the checkout beside the agent. The model's `delete` and `move` tools refuse the workspace's own directory.
 
 The chats of an agent are on by default; `--no-chat` turns them off (the agent then only runs typed tools
 and jobs). Then, on the web page, the project's "runs on" choice names the agent (or "this server" to go back).

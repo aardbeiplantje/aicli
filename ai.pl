@@ -28,7 +28,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 {
     no warnings 'once';
     require Getopt::Long;
-    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat, $no_chat);
+    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat, $no_chat, $machine_file, $machine, $project);
     my $ok = Getopt::Long::GetOptions(
         'help|h|?'    => \$help,
         'man'         => \$man,
@@ -52,6 +52,9 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         'tools=s'    => \$tools_file,
         'enroll=s'   => \$enroll,
         'tags=s'     => \$tags,
+        'machine-file=s' => \$machine_file,   # the machine's credentials (one enrollment per machine, see remote_agent.pm)
+        'machine=s'  => \$machine,
+        'project=s'  => \$project,           # the agent's bound project (its checkout), for --agent
     );
     if(defined $ui){
         $::UI = length($ui) ? $ui : 8080;
@@ -81,7 +84,18 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
             -output => ($ok ? \*STDOUT : \*STDERR));
         exit($ok ? 0 : 2);
     }
-    if($enroll){
+    if (defined $machine_file) {
+        # the machine's file: an enrollment of the machine (once) and of this directory's agent (the machine
+        # token makes it); the second half is in machine_setup below, after the privileges are dropped
+        die "--machine-file is a mode of its own: not with --ui, -p, -c or --new\n"
+            if defined $ui or defined $::PROMPT or $continue or $new;
+        $::MACHINE_FILE = {file => $machine_file, enroll => $enroll, broker => $broker, name => $agent_name,
+            tags => $tags, machine => $machine, pin => $pin};
+        die "--machine-file: a file name is needed\n" unless length($machine_file);
+    } elsif (defined $machine) {
+        die "--machine is for --machine-file\n";
+    }
+    if($enroll and !defined $machine_file){
         # enroll this machine as an agent: the broker gives the agent its token, kept in agent.json.
         # With --agent too the agent then runs at once (one command, enrollment and run); without
         # it the run ends after the enrollment. Later starts need only --agent (the token is read).
@@ -94,7 +108,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
             unless length($tags // '');
         $::ENROLL = {url => $broker, name => (length($agent_name // '') ? $agent_name : undef),
             tags => [split /,/, $tags], token => $enroll, pin => $pin};
-    } elsif(defined $tags) {
+    } elsif(defined $tags and !defined $machine_file) {
         die "--tags is for --enroll\n";
     }
     if($agent){
@@ -116,11 +130,14 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         die "--no-chat is for --agent (the chats of a device are an agent's)\n" if $no_chat and !$agent;
         # the chats of the agent's account run here unless --no-chat (--chat is what it was before: the same)
         $::AGENT = {url => $broker, name => $agent_name, work => $work,
-            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools, chat => ($no_chat ? 0 : 1)};
+            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools, chat => ($no_chat ? 0 : 1),
+            project => (length($project // '') ? $project : length($::ORIG_ENV{AI_AGENT_PROJECT} // '') ? $::ORIG_ENV{AI_AGENT_PROJECT} : undef)};
+    } elsif(defined $project) {
+        die "--project is for --agent (the agent's bound project)\n";
     } elsif(defined $broker or defined $agent_name or defined $work or defined $token or defined $pin
             or defined $tools_file) {
         die "--broker, --name, --work, --token, --pin and --tools are for --agent, --tunnel-host or --enroll\n"
-            unless $enroll or $tunnel_host;
+            unless $enroll or $tunnel_host or defined $machine_file;
     }
     if($tunnel_host){
         # a tunnel host: the provider of the chat (its endpoint and key) for the model requests of the
@@ -139,13 +156,18 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 my $BASE_DIR = $::ORIG_ENV{AI_DIR} // (glob('~/.aicli'))[0];
 if ($::AGENT) {
     # the agent's work directory: --work, else AI_AGENT_WORK (the container's /work), else AI_DIR/work
+    $::AGENT->{work_given} = (length($::AGENT->{work} // '') or length($::ORIG_ENV{AI_AGENT_WORK} // '')) ? 1 : 0;
     $::AGENT->{work} = length($::AGENT->{work} // '') ? $::AGENT->{work}
         : length($::ORIG_ENV{AI_AGENT_WORK} // '') ? $::ORIG_ENV{AI_AGENT_WORK}
         : "$BASE_DIR/work";
+    die "--project needs its directory: --work, or AI_AGENT_WORK (the bound project's checkout)\n"
+        if defined $::AGENT->{project} and !$::AGENT->{work_given};
 }
--d "$BASE_DIR"
-    or mkdir $BASE_DIR
-    or die "Failed to create $BASE_DIR: $!\n";
+# several levels deep are made too (checked: remote_agent::make_dir dies with the reason)
+if (!-d "$BASE_DIR") {
+    require remote_agent;
+    remote_agent::make_dir($BASE_DIR);
+}
 if($< == 0){
     # we are root (docker): become the user the environment names, see
     # utils::privilege_plan: AI_UID/UID, AI_GID/GID, AI_GROUPS
@@ -202,6 +224,16 @@ require ai;
 
 # the key is not readable through /proc by the tools' processes (see sandbox::not_dumpable)
 sandbox::not_dumpable();
+if (defined $::MACHINE_FILE) {
+    # the machine's enrollment: its file (made once, before the token is used), then the agent of this
+    # directory with the machine's token (the enrollment below, or the agent.json of an earlier start)
+    require remote_agent;
+    my $r = eval { machine_setup(); 1 };
+    unless ($r) {
+        print STDERR $@;
+        exit 1;
+    }
+}
 if($::AGENT){
     # the work directory is made and checked before anything else (an enrollment consumes its token)
     require remote_agent;
@@ -211,12 +243,67 @@ if($::AGENT){
         exit 1;
     }
 }
+# The machine's half of an enrollment (--machine-file, see remote_agent.pm): the machine's file is kept (once,
+# its directory checked before the enrollment token is used), then this directory's agent is enrolled with
+# the machine's token, unless agent.json of an earlier start has one. Sets $::ENROLL for the agent step below.
+sub machine_setup {
+    my $mf = $::MACHINE_FILE;
+    my $file = $mf->{file};
+    my $saved = remote_agent::load_machine_file($file);
+    my $url = $mf->{broker};
+    my $pin = $mf->{pin};
+    my $tags = defined $mf->{tags} ? [split /,/, $mf->{tags}] : undef;
+    my $agent_saved = -e "$BASE_DIR/agent.json";
+    if ($saved) {
+        if (defined $url) {
+            (my $want = $url) =~ s{/+\z}{};
+            (my $had = $saved->{url}) =~ s{/+\z}{};
+            die "the machine file $file is enrolled at $had, not at $want\n" unless $want eq $had;
+        }
+        print "reusing the machine file $file (machine $saved->{machine})".($mf->{enroll} ? ": the enrollment token was not used\n" : "\n");
+    } else {
+        die "machine file $file does not exist: enroll the machine first: --enroll TOKEN --broker URL --machine-file $file\n"
+            unless $mf->{enroll};
+        die "--enroll needs --broker URL (the machine file has no broker yet)\n" unless length($url // '');
+    }
+    die "--tags LIST is needed: what the agent of this directory is for (a job's tags must all be among them)\n"
+        if !$agent_saved and !$tags;
+    if (!$saved) {
+        # the directory of the file is made and checked before the token is used
+        my ($dir) = $file =~ m{\A(.*)/[^/]*\z};
+        remote_agent::make_dir($dir) if defined $dir and length $dir;
+        remote_agent::check_credentials_dir($file);
+        my $machine = $mf->{machine} // remote_agent::default_machine_name();
+        my $m = remote_agent::enroll_machine(url => $url, token => $mf->{enroll}, machine => $machine, pin => $pin);
+        remote_agent::save_machine_file($file, url => $url, machine => $m->{machine}, token => $m->{token});
+        $saved = remote_agent::load_machine_file($file);
+        print "enrolled machine $m->{machine} at $url; its file is $file (mode 0600, its token is not printed)\n";
+    }
+    $::ENROLL = {url => $saved->{url}, name => (length($mf->{name} // '') ? $mf->{name} : undef), tags => $tags // [],
+        token => $saved->{token}, pin => $pin, machine => 1};
+    return;
+}
+
 if($::ENROLL){
     # the enrollment: the user's token, the agent's name and tags; the agent's own token is kept
     # in agent.json, and this run ends
     require remote_agent;
     my $e = $::ENROLL;
     my $have = remote_agent::load_credentials("$BASE_DIR/agent.json");
+    if ($e->{machine} and $have) {
+        # with a machine file a new agent costs no enrollment token: another name or broker, or a token that was
+        # revoked, is a new enrollment of this directory
+        my ($hu, $eu) = map {(my $u = $_ // '') =~ s{/+\z}{}; $u} $have->{url}, $e->{url};
+        my $why = $hu ne $eu ? "it was enrolled at $hu"
+            : (length($e->{name} // '') and $e->{name} ne ($have->{name} // '')) ? "its name is now $e->{name}"
+            : (length($have->{token} // '') and !(remote_agent::token_ok(url => $hu, token => $have->{token}, pin => $e->{pin}) // 1)) ? "it was revoked"
+            : undef;
+        if (defined $why) {
+            print "the agent ".($have->{name} // '')." of this directory is enrolled again: $why\n";
+            $e->{name} //= $have->{name};
+            $have = undef;
+        }
+    }
     if ($have and length($have->{token} // '')) {
         # this machine has its agent already (agent.json, in the volume): it is reused, not enrolled
         # again, so a run with --enroll after the first one does not make another agent
@@ -240,7 +327,7 @@ if($::ENROLL){
             print STDERR $@;
             exit 1;
         }
-        my $r = eval { remote_agent::enroll(url => $e->{url}, token => $e->{token}, name => $e->{name}, tags => $e->{tags}, pin => $e->{pin}) };
+        my $r = eval { remote_agent::enroll(url => $e->{url}, token => $e->{token}, name => $e->{name}, tags => $e->{tags}, pin => $e->{pin}, machine => $e->{machine}) };
         if (!$r) {
             my $why = ($@ // 'unknown error') =~ s/\s+\z//r;
             print STDERR "$why\n";
@@ -264,7 +351,8 @@ if($::AGENT){
     die "--agent needs its token (an enrollment, --token or AI_AGENT_TOKEN)\n" unless length($token // '');
     my $agent = remote_agent->new(url => $url, name => $name,
         work => $::AGENT->{work}, token => $token,
-        pin => $::AGENT->{pin}, tools => $::AGENT->{tools});
+        pin => $::AGENT->{pin}, tools => $::AGENT->{tools},
+        project => $::AGENT->{project}, work_given => $::AGENT->{work_given}, fallback => "$BASE_DIR/work");
     my $chat_home;
     if ($::AGENT->{chat}) {
         # the chat of this device: its model is the tunnel's (the host of the account has the key), and
@@ -276,13 +364,14 @@ if($::AGENT){
         require remote_chat;
         remote_tunnel::client->new(url => $url, token => $token, pin => $::AGENT->{pin})->install;
         $chat_home = remote_chat->new(url => $url, name => $name, token => $token, pin => $::AGENT->{pin},
-            work => $::AGENT->{work});
+            work => $::AGENT->{work}, bound => $::AGENT->{project}, fallback => "$BASE_DIR/work");
     }
     local $SIG{INT}  = sub { $::LOOP = 0 };
     local $SIG{TERM} = sub { $::LOOP = 0 };
     $::LOOP = 1;
     log::audit("remote agent $name: ai.pl version ".utils::version());
     log::audit("remote agent $name: work directory ".$agent->{work});
+    log::audit("remote agent $name: project $::AGENT->{project} is the directory $agent->{work}") if defined $::AGENT->{project};
     # the start says whether the account's chats run here (the audit lines show on the terminal of a plain run)
     log::audit($chat_home ? "remote agent $name: chats on (the sessions of the account's projects run here)"
         : "remote agent $name: chats off (--no-chat)");
@@ -463,6 +552,26 @@ is required: what the agent is for (a job's tags must all be among them). The ag
 is kept in F<$AI_DIR/agent.json> (mode 0600). With C<--agent> the agent then runs at once, in the same
 run; without it the run ends after the enrollment. The next starts need only C<--agent> (the token is read
 from that file, so a container with a volume on C<$AI_DIR> keeps it).
+
+=item B<--machine-file FILE>
+
+The machine's credential: a file with the broker's URL, the machine's name and its token (mode 0600). With
+C<--enroll TOKEN --broker URL> and no FILE yet, the machine is enrolled and FILE is written: once per machine.
+With FILE, no enrollment token is needed: the agent of this C<AI_DIR> is enrolled with the machine's token
+(C<--name>, C<--tags>), or reused when it is enrolled already. The run ends then, unless C<--agent> is given too.
+The token is never printed. F<agent.sh> keeps this file on the host, out of the agent's container.
+
+=item B<--machine NAME>
+
+The machine's name at its enrollment (C<--machine-file> with C<--enroll>); the short host name by default.
+C<--name> names the agent of this directory.
+
+=item B<--project NAME>
+
+With C<--agent>: the directory given by C<--work> is the checkout of project NAME (its jobs and chats run
+in that directory itself). Every other project of the account runs under C<$AI_DIR/work>. Needs C<--work>
+or C<AI_AGENT_WORK>. The broker learns the project from the agent (announced at each start), so a chat of
+that project uses this agent when it is the only one with that checkout. C<AI_AGENT_PROJECT> is the same.
 
 =item B<--agent>
 
@@ -1250,6 +1359,15 @@ Default: 20. The main loop has its own limit, B<AI_MAX_TURNS>.
 
 Number of sub-agents that work at the same time. Default: 4. Not used with
 FastFlowLM, which has no sub-agents.
+
+=item B<AI_AGENT_PROJECT>
+
+The bound project (see C<--project>) when that option is not given. Empty or unset: no bound project.
+
+=item B<AI_DIR>
+
+The agent's own state directory. C<agent.sh> gives each directory its own C<AI_DIR> several levels deep
+(under the agent's home volume), so two directories never share an agent file or a session.
 
 =item B<AI_AGENT_WORK>
 

@@ -11354,10 +11354,20 @@ sub edit_b3e1 {
     return "[OK] edited $file: ".($old =~ tr/\n//)." -> ".($new =~ tr/\n//)." lines";
 }
 
+# the workspace's own directory (the project, or a bound agent's checkout): a tool never removes or moves it
+sub _is_workspace_root {
+    my ($path) = @_;
+    my $root = $ai::WORKSPACE;
+    return 0 unless defined $root and length $root;
+    my ($p, $r) = (Cwd::abs_path($path), Cwd::abs_path($root));
+    return defined $p && defined $r && $p eq $r ? 1 : 0;
+}
+
 sub delete_5d2a {
     my ($t_args) = @_;
     my $path = _path($t_args->[0], nofollow => 1);
     die "no path\n" unless length($path);
+    die "the workspace's own directory is not deleted: $path\n" if _is_workspace_root($path);
     if(-d $path and !-l $path){
         rmdir($path)
             or die "cannot remove directory $path: $!\n";
@@ -11376,6 +11386,7 @@ sub move_c7f0 {
     my $from = _path($t_args->[0], nofollow => 1);
     my $to   = _path($t_args->[1]);
     die "need two paths\n" unless length($from) and length($to);
+    die "the workspace's own directory is not moved: $from\n" if _is_workspace_root($from);
     die "no such file: $from\n" unless -e $from or -l $from;
     $to = _path("$to/".($from =~ s{.*/}{}r), nofollow => 1) if -d $to;
     die "$to exists already\n" if -e $to or -l $to;

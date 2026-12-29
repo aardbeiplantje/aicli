@@ -15,7 +15,7 @@ container, and `entrypoint.sh` uses the same list.
 | `Dockerfile` | the images: `fetch` (ai.pl from GitHub), `code` (its files, the last layer of each image), `aicli` (slim Debian, or the ROCm image, with what ai.pl needs), `base` and the device stages |
 | `docker-bake.hcl` | the build definition of `base` (`docker buildx bake`) |
 | `run.sh`, `entrypoint.sh`, `usb-meter-nodes.sh` | the devices of a container (see their headers) |
-| `../agent.sh` | an agent for the current directory: `run.sh` with the home volume and `ai.pl --agent` (see its header) |
+| `../agent.sh` | an agent for the current directory: the enrollment step and the agent step of `run.sh` (home volume per flavor, `AI_DIR` per directory), `ai.pl --agent` (see its header) |
 | `README.md` | this file |
 
 ## The base image
@@ -85,6 +85,11 @@ and `ai.pl` then says what it cannot write.
 `run.sh` takes three more environment settings for an agent: `WORKSPACE_DIR` (the path in the container,
 default `/work/<name>`), `HOME_VOLUME` (a docker volume mounted at the user's home, none by default) and
 `DETACH=1` (`-d --restart unless-stopped` instead of `--rm` and `-i`). `agent.sh` in the repository root
-runs an agent for a directory with them: `agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/` once,
-then `agent.sh` (see README.md, "Enrollment"). Each image is an `ai.pl` container. The device images as remote agents (`ai.pl --agent`
+runs an agent for a directory with them, in two steps per start. The first step is the enrollment
+(`agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/` once per machine): the machine file goes to the
+config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/aicli/machine.json`, never a volume), and the container
+of the flavor (`aicli-agent-<flavor>`, its home volume) writes nothing else. The second step runs the agent
+for the directory: the directory is `/work` (`AI_AGENT_WORK=/work`), `AI_DIR` is a directory of the home
+volume of its own, and `--project NAME` makes the directory the checkout of that project. See README.md,
+"Enrollment". Each image is an `ai.pl` container. The device images as remote agents (`ai.pl --agent`
 with their tags) come next: see PLAN.md, "a thin ai.pl image, device images per kind of hardware".

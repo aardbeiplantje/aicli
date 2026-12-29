@@ -25,6 +25,7 @@ my $stub = "$tmp/stub";
 my $home = "$tmp/home";
 File::Path::make_path("$bin", "$stub/volumes", "$stub/containers", "$home") or die "make_path: $!";
 my $home_real = Cwd::abs_path($home);
+my $cfg = "$tmp/cfg";   # the host's config of agent.sh (machine.json, per-directory files)
 
 sub write_file {
     my ($file, $text, $mode) = @_;
@@ -53,6 +54,10 @@ case "$1" in
         echo false > "$S/containers/$2"; exit 0 ;;
     rm)
         rm -f "$S/containers/$2" || exit 1; exit 0 ;;
+    run)
+        # the enrollment step (--machine-file) fails when stub/enroll_fail is there
+        case " $* " in *" --machine-file "*) [ -e "$S/enroll_fail" ] && exit 1 ;; esac
+        exit 0 ;;
 esac
 exit 0
 SH
@@ -118,6 +123,7 @@ sub base_env {
 sub agent {
     my ($dir, $args, %extra) = @_;
     my $env = base_env();
+    $env->{AICLI_CONFIG} = $cfg;
     %$env = (%$env, %{$extra{env} // {}});
     delete $env->{$_} for @{$extra{unset} // []};
     return run_script(script => $agent_sh, args => $args, cwd => $dir, env => $env);
@@ -152,7 +158,7 @@ $proj2 = Cwd::abs_path($proj2);
 {
     my ($rc, $out) = agent($proj, ['-h']);
     is($rc, 0, "-h exits 0");
-    like($out, qr/usage: agent\.sh --enroll TOKEN/, "and prints the usage");
+    like($out, qr/usage: agent\.sh --enroll TOKEN --broker URL/, "and prints the usage");
     ($rc, $out) = agent($proj, ['--enroll']);
     is($rc, 1, "--enroll without its token: exit 1");
     like($out, qr/--enroll needs the enrollment token/, "and says so");
@@ -168,102 +174,216 @@ SKIP: {
     like($out, qr/docker is not installed or not on PATH/, "and says so");
 }
 
-# --- the errors before anything is started ---
+# the two steps of the last start: the enrollment step (--machine-file) and the agent (--agent)
+sub steps {
+    my @run = map {[@{$_}[1 .. $#$_]]} grep {$_->[0] eq 'run'} calls();
+    my @s1 = grep {index_of($_, '--machine-file') >= 0} @run;
+    my @s2 = grep {index_of($_, '--machine-file') < 0 && index_of($_, '--agent') >= 0} @run;
+    return (\@s1, \@s2);
+}
+sub mode_of { return (stat($_[0]))[2] & 07777 }
+sub read_line_of { my ($f) = @_; open(my $fh, '<', $f) or return undef; my $l = <$fh>; close($fh); chomp $l if defined $l; return $l }
+my $VOL = 'aicli-agent-bash';
+
+# --- not enrolled yet: refused before anything starts ---
 reset_calls();
 {
     my ($rc, $out) = agent($proj, []);
-    is($rc, 1, "a first start without --enroll: exit 1");
-    like($out, qr/first start needs --enroll TOKEN .*nothing started/, "and says it needs the token");
+    is($rc, 1, "no machine file and no --enroll: exit 1");
+    like($out, qr/this machine is not enrolled: agent\.sh --enroll TOKEN --broker URL once/, "and says what to do");
     ok(!scalar(grep { $_->[0] eq 'run' } calls()), "no container started");
-}
-reset_calls();
-{
-    my ($rc, $out) = agent($proj, ['--enroll', $TOKEN]);
-    is($rc, 1, "--enroll without a broker: exit 1");
+    ($rc, $out) = agent($proj, ['--enroll', $TOKEN]);
+    is($rc, 1, "--enroll without a broker (and no machine file): exit 1");
     like($out, qr/--enroll needs --broker URL \(or AICLI_BROKER\)/, "and says so");
-    ok(!scalar(grep { $_->[0] eq 'run' } calls()), "no container started");
 }
 {
-    # the home directory and / are refused
     my ($rc, $out) = agent($home_real, ['--enroll', $TOKEN, '--broker', $BROKER]);
     is($rc, 1, "the home directory is refused");
     like($out, qr/your home .*cd into a directory for the agent/, "and says so");
     ($rc, $out) = agent('/', ['--enroll', $TOKEN, '--broker', $BROKER]);
     is($rc, 1, "/ is refused");
     like($out, qr/the agent's directory is \/: cd into/, "and says so");
+    ($rc, $out) = agent($proj, ['--project', 'a/b']);
+    is($rc, 1, "a project name with a slash is refused");
 }
 
-# --- the first start: enrollment and the run ---
+# --- the first start: the machine is enrolled, the directory's agent with it, in two steps ---
 reset_calls();
+my $id = id_of($proj);
+my $agent_dir = "/home/agent/.aicli/agents/$id";
 {
     my ($rc, $out) = agent($proj, ['--enroll', $TOKEN, '--broker', $BROKER, '--tags', 'arduino,gfx1151', '--name', 'strix']);
     is($rc, 0, "the first start with --enroll: exit 0");
-    my $id = id_of($proj);
-    like($out, qr/^agent directory \Q$proj\E, volume aicli-agent-\Q$id\E, container aicli-agent-\Q$id\E$/m,
-        "one line with the directory, the volume and the container");
-    my $run = last_run();
-    ok($run, "docker run is called");
-    is($run->[0], '--init', "the run options come first: --init");
-    ok(has_pair($run, '--name', "aicli-agent-$id"), "the container is named by the id");
-    ok(has_pair($run, '-v', "$proj:/work"), "the directory is mounted at /work");
-    ok(has_pair($run, '-w', '/work'), "and is the working directory");
-    ok(has_pair($run, '-e', 'AI_AGENT_WORK=/work'), "AI_AGENT_WORK=/work is passed");
-    ok(has_pair($run, '-v', "aicli-agent-$id:/home/agent"), "the home volume is mounted at /home/agent");
-    ok(index_of($run, '--rm') >= 0, "a foreground run: --rm");
-    ok(index_of($run, '-d') < 0, "and not detached");
-    is_deeply([@{$run}[-9 .. -1]], ['--agent', '--enroll', $TOKEN, '--broker', $BROKER, '--tags', 'arduino,gfx1151', '--name', 'strix'],
-        "the image's command: --agent, the enrollment, the tags and the name");
-    is($run->[-10], 'aicli-pod:bash', "the bash image");
-    ok(index_of($run, '--no-bluetooth') < 0 && index_of($run, '--network') < 0, "no bluetooth by default");
-    ok(index_of($run, '/run/ssh-agent.sock') < 0, "no ssh-agent by default");
+    like($out, qr/^agent directory \Q$proj\E, volume $VOL, container aicli-agent-\Q$id\E, name strix$/m,
+        "one line: the directory, the volume, the container and the name");
+    my ($s1, $s2) = steps();
+    is(scalar(@$s1), 1, "step 1: one short container, the enrollment");
+    is(scalar(@$s2), 1, "step 2: one container, the agent");
+    my $e = $s1->[0];
+    ok(has_pair($e, '-v', "$cfg:/machine"), "step 1 has the config directory at /machine (the machine file)");
+    ok(has_pair($e, '-w', '/machine'), "and works there");
+    ok(has_pair($e, '-v', "$VOL:/home/agent"), "in the home volume of the image");
+    ok(has_pair($e, '-e', "AI_DIR=$agent_dir"), "with the directory's state (AI_DIR)");
+    ok(has_pair($e, '--enroll', $TOKEN) && has_pair($e, '--broker', $BROKER), "with the enrollment and the broker (once)");
+    ok(has_pair($e, '--machine-file', '/machine/machine.json'), "the machine file of the enrollment");
+    (my $hn = `hostname`) =~ s/[.\n].*//s;
+    ok(has_pair($e, '--machine', $hn), "the machine is named after the host, not after the container");
+    ok(has_pair($e, '--name', 'strix') && has_pair($e, '--tags', 'arduino,gfx1151'), "the agent's name and tags");
+    my $a = $s2->[0];
+    ok(has_pair($a, '-v', "$proj:/work") && has_pair($a, '-w', '/work'), "step 2 mounts the directory at /work");
+    ok(has_pair($a, '-v', "$VOL:/home/agent"), "in the same home volume");
+    ok(has_pair($a, '-e', 'AI_AGENT_WORK=/work'), "with AI_AGENT_WORK=/work");
+    ok(has_pair($a, '-e', "AI_DIR=$agent_dir"), "and its own AI_DIR");
+    ok(!scalar(grep {m{/machine}} @$a), "step 2 has no machine file");
+    ok(!scalar(grep {$_ eq $TOKEN} @$a) && index_of($a, '--enroll') < 0, "and no enrollment token");
+    is($a->[-1], '--agent', "the command is --agent");
+    ok(index_of($a, '--rm') >= 0 && index_of($a, '-d') < 0, "a foreground run: --rm");
+    ok(index_of($a, '--network') < 0 && index_of($e, '--network') < 0, "no bluetooth by default, in either step");
+    ok(index_of($a, '/run/ssh-agent.sock') < 0, "no ssh-agent by default");
+    ok(-d $cfg && mode_of($cfg) == 0700, "the config directory is made 0700");
+    is(read_line_of("$cfg/dirs/$id/name"), 'strix', "the directory's agent name is kept");
 }
 
-# the name and the tags when they are not given: <short hostname>-<directory>, "regular" for bash
-reset_calls();
-{
-    my ($rc, $out) = agent($gitdir, ['--enroll', $TOKEN, '--broker', $BROKER]);
-    is($rc, 0, "a first start with the defaults: exit 0");
-    my $name = short_host().'-aicli';
-    like($out, qr/^agent name: \Q$name\E \(tags: regular\)$/m, "the name is <host>-<directory without .git>, the tags regular");
-    my $run = last_run();
-    is_deeply([@{$run}[-9 .. -1]], ['--agent', '--enroll', $TOKEN, '--broker', $BROKER, '--tags', 'regular', '--name', $name],
-        "the enrollment carries them");
-    ok(has_pair($run, '-v', "$gitdir:/work"), "the clone is mounted at /work");
-}
-
-# the flavor's name is the default tag; the user's flags win over the defaults
-reset_calls();
-{
-    my ($rc) = agent($proj2, ['--rocm', '--enroll', $TOKEN, '--broker', $BROKER, '--bluetooth', '--ssh-agent', '--no-chat']);
-    is($rc, 0, "--rocm, --bluetooth and --ssh-agent with an enrollment: exit 0");
-    my $run = last_run();
-    ok(index_of($run, '--ipc=host') >= 0, "the rocm image's options (--ipc=host)");
-    ok(index_of($run, '--network') >= 0, "--bluetooth: the host network");
-    is($run->[index_of($run, '--network') + 1], 'host', "the network is host");
-    ok(index_of($run, '--no-chat') >= 0, "the ai.pl option goes to ai.pl after --agent");
-    is($run->[index_of($run, '--tags') + 1], 'rocm', "the tag of the rocm flavor is rocm");
-    ok(index_of($run, '--agent') < index_of($run, '--no-chat'), "after --agent");
-    ok(index_of($run, '--ssh-agent') < 0, "--ssh-agent is not an ai.pl option");
-    my $ai = index_of($run, '--agent');
-    is($run->[$ai + 7], '--name', "ai.pl's --name follows its tags");
-    is($run->[$ai + 8], short_host().'-alpha', "the default name of the enrollment: <host>-<directory>");
-}
-
-# --- later starts ---
-my $vol_proj = "aicli-agent-".id_of($proj);
-write_file("$stub/volumes/$vol_proj", "");
+# --- a later start: the machine file is there, no enrollment: the same two steps, the name kept ---
+open(my $mfh, '>', "$cfg/machine.json") or die "machine.json: $!";
+print {$mfh} '{"url":"https://PUBLIC_DOMAIN/","machine":"box","token":"machine-token-0123456789abcdef"}';
+close($mfh);
+chmod 0600, "$cfg/machine.json";
 reset_calls();
 {
     my ($rc, $out) = agent($proj, []);
-    is($rc, 0, "a later start: exit 0 (the volume exists)");
-    my $run = last_run();
-    is($run->[-1], '--agent', "the command is --agent alone");
-    ok(index_of($run, '--enroll') < 0, "no enrollment");
-    ok(has_pair($run, '-v', "aicli-agent-".id_of($proj).":/home/agent"), "the same home volume");
+    is($rc, 0, "a later start: exit 0");
+    my ($s1, $s2) = steps();
+    ok(has_pair($s1->[0], '--machine-file', '/machine/machine.json') && index_of($s1->[0], '--enroll') < 0,
+        "step 1 reads the machine file, with no enrollment");
+    ok(has_pair($s1->[0], '--name', 'strix'), "with the directory's name");
+    is($s2->[0][-1], '--agent', "step 2 is the agent alone");
+    ok(!scalar(grep {m{/machine}} @{$s2->[0]}), "and has no machine file");
 }
 
-# a running container of the directory: refused, with the way to stop it
-write_file("$stub/containers/aicli-agent-".id_of($proj), "true\n");
+# a start whose enrollment step fails: stopped with its exit code, no agent started
+open(my $efh, '>', "$stub/enroll_fail") or die "enroll_fail: $!";
+close($efh);
+reset_calls();
+{
+    my ($rc, $out) = agent($proj, []);
+    is($rc, 1, "a failing enrollment step: agent.sh exits with an error");
+    like($out, qr/the enrollment step failed .*the agent did not start/, "and says so");
+    my ($s1, $s2) = steps();
+    is(scalar(@$s2), 0, "no agent container is started");
+}
+unlink "$stub/enroll_fail";
+
+# a directory of another path with the same name: the longer name (with the hash of its path)
+my $one = "$tmp/one/proj";
+my $two = "$tmp/two/proj";
+File::Path::make_path($one, $two) or die "make_path: $!";
+$one = Cwd::abs_path($one);
+$two = Cwd::abs_path($two);
+reset_calls();
+{
+    my ($rc1) = agent($one, []);
+    my ($rc2) = agent($two, []);
+    is($rc1 + $rc2, 0, "both same-named directories start");
+    my $n1 = read_line_of("$cfg/dirs/".id_of($one)."/name");
+    my $n2 = read_line_of("$cfg/dirs/".id_of($two)."/name");
+    isnt($n1, $n2, "with different agent names");
+    like($n2, qr/^\Q$n1\E-[0-9a-f]{6}$/, "the second one has the first one's name and the hash of its path");
+    my ($s1, $s2) = steps();
+    is(scalar(@$s2), 2, "two agents started");
+    isnt(id_of($one), id_of($two), "and two states");
+    ok(has_pair($s2->[0], '-e', "AI_DIR=/home/agent/.aicli/agents/".id_of($one)), "each has its own state");
+}
+
+# a directory with a space, its name cleaned
+reset_calls();
+{
+    my ($rc, $out) = agent($space, []);
+    is($rc, 0, "a directory with a space: exit 0");
+    my (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-v', "$space:/work"), "the mount is one argument with the space in it");
+    like($out, qr/container aicli-agent-agent-one-[0-9a-f]{6}, name /, "the container's id has the space replaced");
+}
+
+# the default name is <host>-<directory without .git>; the tags default to regular (bash) or the image's name
+reset_calls();
+{
+    my ($rc, $out) = agent($gitdir, []);
+    is($rc, 0, "a directory named like a clone: exit 0");
+    my $name = short_host().'-aicli';
+    like($out, qr/name \Q$name\E$/m, "the name is <host>-<directory without .git>");
+    my ($s1) = steps();
+    ok(has_pair($s1->[-1], '--tags', 'regular'), "the tags of bash are regular");
+    ok(has_pair($s1->[-1], '--name', $name), "and the name goes to the enrollment step");
+}
+reset_calls();
+{
+    my $rocket = "$tmp/work/rocketry";
+    File::Path::make_path($rocket) or die "make_path $rocket: $!";
+    $rocket = Cwd::abs_path($rocket);
+    my ($rc) = agent($rocket, ['--rocm']);
+    is($rc, 0, "--rocm: exit 0");
+    my ($s1, $s2) = steps();
+    ok(has_pair($s1->[0], '--tags', 'rocm'), "the tags of a flavor are its name");
+    ok(has_pair($s2->[0], '-v', "aicli-agent-rocm:/home/agent"), "the home volume is per image: aicli-agent-rocm");
+}
+
+# the project binding: kept, passed to the agent, forgotten by --no-project
+reset_calls();
+{
+    my ($rc, $out) = agent($proj, ['--project', 'alpha']);
+    is($rc, 0, "--project alpha: exit 0");
+    like($out, qr/project alpha$/m, "the line names the project");
+    is(read_line_of("$cfg/dirs/$id/project"), 'alpha', "the binding is kept");
+    my (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=alpha'), "the agent gets AI_AGENT_PROJECT");
+    reset_calls();
+    ($rc) = agent($proj, []);
+    (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=alpha'), "a later start keeps the project");
+    reset_calls();
+    ($rc) = agent($proj, ['--no-project']);
+    is($rc, 0, "--no-project: exit 0");
+    ok(!-e "$cfg/dirs/$id/project", "the binding is forgotten");
+    (undef, $s2) = steps();
+    ok(!scalar(grep {$_ =~ m/\AAI_AGENT_PROJECT=/} @{$s2->[0]}), "and the agent has no project");
+}
+
+# AGENT_VOLUME overrides the home volume
+reset_calls();
+{
+    my $vdir = "$tmp/work/vol";
+    File::Path::make_path($vdir) or die "make_path: $!";
+    $vdir = Cwd::abs_path($vdir);
+    my ($rc) = agent($vdir, [], env => {AGENT_VOLUME => 'my-agent-vol'});
+    is($rc, 0, "AGENT_VOLUME: exit 0");
+    my (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-v', 'my-agent-vol:/home/agent'), "the home volume is that one");
+}
+
+# -d: detached in step 2 only (the enrollment is a short container)
+reset_calls();
+{
+    my ($rc) = agent($proj, ['-d']);
+    is($rc, 0, "-d: exit 0");
+    my ($s1, $s2) = steps();
+    ok(index_of($s2->[0], '-d') >= 0 && has_pair($s2->[0], '--restart', 'unless-stopped') && index_of($s2->[0], '--rm') < 0,
+        "the agent is detached, restart unless-stopped, no --rm");
+    ok(index_of($s1->[0], '-d') < 0, "the enrollment step is not detached");
+}
+
+# --bluetooth reaches the agent (step 2) only; the user's flags win over the defaults
+reset_calls();
+{
+    my ($rc) = agent($proj, ['--bluetooth', '--ssh-agent']);
+    is($rc, 0, "--bluetooth: exit 0");
+    my ($s1, $s2) = steps();
+    ok(index_of($s2->[0], '--network') >= 0 && $s2->[0][index_of($s2->[0], '--network') + 1] eq 'host', "the agent has the host network");
+    ok(index_of($s1->[0], '--network') < 0, "the enrollment step has no bluetooth");
+}
+
+# --stop: stop and remove this directory's container
+write_file("$stub/containers/aicli-agent-$id", "true\n");
 reset_calls();
 {
     my ($rc, $out) = agent($proj, []);
@@ -271,76 +391,19 @@ reset_calls();
     like($out, qr/runs in container aicli-agent-\S+: agent\.sh --stop stops it/, "and names agent.sh --stop");
     ok(!scalar(grep { $_->[0] eq 'run' } calls()), "no second container");
 }
-
-# a stopped container: removed (checked), then the run goes on
-write_file("$stub/containers/aicli-agent-".id_of($proj), "false\n");
-reset_calls();
-{
-    my ($rc) = agent($proj, []);
-    is($rc, 0, "a stopped container: exit 0");
-    my @c = calls();
-    my ($rm) = grep { $_->[0] eq 'rm' } @c;
-    ok($rm && $rm->[1] eq "aicli-agent-".id_of($proj), "the stopped container is removed first");
-    ok(scalar(grep { $_->[0] eq 'run' } @c), "and the run goes on");
-}
-
-# --stop: stop and remove the running container
-write_file("$stub/containers/aicli-agent-".id_of($proj), "true\n");
 reset_calls();
 {
     my ($rc, $out) = agent($proj, ['--stop']);
     is($rc, 0, "--stop: exit 0");
-    like($out, qr/stopped and removed aicli-agent-\S+ \(volume \Q$vol_proj\E kept\)/, "and says so");
-    my @c = calls();
-    ok((grep { $_->[0] eq 'stop' } @c) && (grep { $_->[0] eq 'rm' } @c), "stop and rm are called");
-    ok(!-e "$stub/containers/aicli-agent-".id_of($proj), "the container is gone");
+    like($out, qr/stopped and removed aicli-agent-\S+ \(volume \Q$VOL\E kept\)/, "and says so");
+    ok(!-e "$stub/containers/aicli-agent-$id", "the container is gone");
 }
-
-# --- two directories of one name, and a directory with a space ---
-my $a = "$tmp/one/proj";
-my $b = "$tmp/two/proj";
-File::Path::make_path($a, $b) or die "make_path: $!";
-$a = Cwd::abs_path($a);
-$b = Cwd::abs_path($b);
+write_file("$stub/containers/aicli-agent-$id", "false\n");
 reset_calls();
 {
-    my ($rc1) = agent($a, ['--enroll', $TOKEN, '--broker', $BROKER]);
-    my ($rc2) = agent($b, ['--enroll', $TOKEN, '--broker', $BROKER]);
-    is($rc1 + $rc2, 0, "both same-named directories start");
-    my @runs = grep { $_->[0] eq 'run' } calls();
-    my ($n1, $n2) = map { $_->[index_of($_, '--name') + 1] } @runs[0, 1];
-    isnt($n1, $n2, "and they have different containers");
-    like($n1, qr/^aicli-agent-proj-[0-9a-f]{6}$/, "named by the directory's name and a hash");
-    ok(has_pair($runs[0], '-v', "$a:/work") && has_pair($runs[1], '-v', "$b:/work"), "each mounts its own directory");
-}
-reset_calls();
-{
-    my ($rc, $out) = agent($space, ['--enroll', $TOKEN, '--broker', $BROKER]);
-    is($rc, 0, "a directory with a space: exit 0");
-    my $run = last_run();
-    ok(has_pair($run, '-v', "$space:/work"), "the mount is one argument with the space in it");
-    like($out, qr/container aicli-agent-agent-one-[0-9a-f]{6}$/m, "the id has the space replaced");
-    is(scalar(grep { $_ eq "$space:/work" } @$run), 1, "and one such argument");
-}
-
-# AGENT_VOLUME overrides the volume's name
-reset_calls();
-{
-    write_file("$stub/volumes/my-agent-vol", "");
-    my ($rc, $out) = agent($proj2, [], env => {AGENT_VOLUME => 'my-agent-vol'});
-    is($rc, 0, "AGENT_VOLUME: exit 0 with that volume (the directory has none of its own)");
-    ok(has_pair(last_run(), '-v', "my-agent-vol:/home/agent"), "the volume is mounted");
-}
-
-# -d: detached, restarting by itself
-reset_calls();
-{
-    write_file("$stub/volumes/aicli-agent-".id_of($proj2), "");
-    my ($rc) = agent($proj2, ['-d']);
-    is($rc, 0, "-d: exit 0");
-    my $run = last_run();
-    ok(index_of($run, '-d') >= 0 && has_pair($run, '--restart', 'unless-stopped'), "detached, restart unless-stopped");
-    ok(index_of($run, '--rm') < 0, "and no --rm");
+    my ($rc) = agent($proj, []);
+    is($rc, 0, "a stopped container: removed, the run goes on");
+    ok(scalar(grep { $_->[0] eq 'rm' } calls()), "rm is called");
 }
 
 # an unwritable directory: refused
@@ -349,7 +412,7 @@ SKIP: {
     my $ro = "$tmp/ro-dir";
     File::Path::make_path($ro);
     chmod 0500, $ro or die "chmod $ro: $!";
-    my ($rc, $out) = agent($ro, ['--enroll', $TOKEN, '--broker', $BROKER]);
+    my ($rc) = agent($ro, ['--enroll', $TOKEN, '--broker', $BROKER]);
     is($rc, 1, "a directory the user cannot write: refused");
     chmod 0700, $ro or die "chmod $ro: $!";
 }

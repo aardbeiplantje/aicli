@@ -6,7 +6,11 @@ package remote_hub;
 # Enrollment: a logged-in user gets an enrollment token from the web interface (issue_enroll: the
 # broker keeps its SHA-256, the token is shown once). An agent enrolls with it:
 #   POST /agents/enroll           {"token": T, "name": N, "tags": [...]} -> 200 {"token": agent token}
-# The token is reusable (every agent of the user enrolls with it) until the user makes a new one.
+# The enrollment token is used once: it enrolls one agent, or one machine (below). A user makes a new one for the next.
+# A machine is a credential of its own, one per machine (not per directory):
+#   POST /agents/enroll           {"token": T, "machine": NAME} -> 200 {"token": machine token}
+#   POST /agents/enroll           {"token": MACHINE_TOKEN, "name": N, "tags": [...]} -> 200 {"token": agent token}
+# The machine token makes agents of its user, as many as it is asked for, and is never an agent's token.
 # The agent's token is shown to the agent once, and the broker keeps its SHA-256 with the agent's
 # name, tags and user. enroll/revoke/agents_of are the broker's; the state file keeps them
 # (state_file, JSON), and the agents of broker.json stay as they are.
@@ -16,6 +20,7 @@ package remote_hub;
 #   GET  /agents/poll             the agent asks for a job. 200 with the job (JSON), 204 when no
 #                                 job came in POLL_WAIT seconds (then it asks again), 409 when the
 #                                 agent has a job already.
+#   GET  /agents/me               the name of the agent whose token this is, 403 for a token of none (revoked).
 #   POST /agents/result/<id>      the answer to a job: {"exit": N, "output": "<base64>"}.
 #   POST /agents/tools            the agent's typed tools (remote_tools.pm, the public form):
 #                                 {"tools": [{"name", "description", "params"}, ...]}; kept with the
@@ -67,7 +72,7 @@ our $MAIL_IDLE = 600;                  # seconds an empty mailbox nobody reads i
 # agents: name => {tags => [...], token_sha256 => hex} (from the config and the state file)
 sub new {
     my ($class, %c) = @_;
-    my (%agents, %enroll);
+    my (%agents, %enroll, %machines);
     my %by_token;
     my $file = $c{state_file};
     if (defined $file and -f $file) {
@@ -76,12 +81,21 @@ sub new {
         close($fh);
         die "remote agents: $file is not the state of the agents\n" unless ref($st) eq 'HASH';
         %enroll = %{$st->{enroll} // {}};
+        for my $m (sort keys %{$st->{machines} // {}}) {
+            my $mc = $st->{machines}{$m};
+            die "remote agents: $file has a bad machine '$m'\n"
+                unless ref($mc) eq 'HASH' and defined $mc->{user} and defined $mc->{token_sha256}
+                and $mc->{token_sha256} =~ m/\A[0-9a-f]{64}\z/;
+            $machines{$m} = {user => $mc->{user}, token_sha256 => $mc->{token_sha256}, enrolled => $mc->{enrolled} // 0};
+        }
         for my $name (sort keys %{$st->{agents} // {}}) {
             my $a = $st->{agents}{$name};
             die "remote agents: $file has a bad agent '$name'\n"
                 unless ref($a) eq 'HASH' and ref($a->{tags}) eq 'ARRAY' and defined $a->{token_sha256};
             $agents{$name} = {tags => [@{$a->{tags}}], token_sha256 => $a->{token_sha256},
-                user => $a->{user}, enrolled => $a->{enrolled} // 0, tools => [@{$a->{tools} // []}]};
+                user => $a->{user}, enrolled => $a->{enrolled} // 0, tools => [@{$a->{tools} // []}],
+                (defined $a->{machine} ? (machine => $a->{machine}) : ()),
+                (defined $a->{project} ? (project => $a->{project}) : ())};
             $by_token{$a->{token_sha256}}++;
         }
     }
@@ -102,11 +116,12 @@ sub new {
         my $user = $a->{user};
         die "remote agents: agent '$name' has an account of a bad name\n"
             if defined $user and $user !~ m/\A[A-Za-z0-9][A-Za-z0-9_]{0,95}\z/;
-        $agents{$name} = {tags => [@tags], token_sha256 => $a->{token_sha256}, user => $user, enrolled => 0, tools => []};
+        $agents{$name} = {tags => [@tags], token_sha256 => $a->{token_sha256}, user => $user, enrolled => 0, tools => [], config => 1};
     }
     return bless {
         file    => $file,
         enroll  => \%enroll,
+        machines => \%machines,
         agents  => \%agents,
         seen    => {},     # name => last poll time
         busy    => {},     # name => job id
@@ -151,7 +166,7 @@ sub _save {
     if ($ok) {
         chmod(0600, $tmp);
         # the internal hosts are never saved: a broker that restarts has none, and the master asks again
-        print {$fh} $JSON->encode({enroll => $self->{enroll}, agents => {map {($_ => $self->{agents}{$_})}
+        print {$fh} $JSON->encode({enroll => $self->{enroll}, machines => $self->{machines}, agents => {map {($_ => $self->{agents}{$_})}
             grep {defined $self->{agents}{$_}{user} and !$self->{agents}{$_}{internal}} keys %{$self->{agents}}}});
         $ok = close($fh) && rename($tmp, $self->{file});
     }
@@ -176,6 +191,87 @@ sub issue_enroll {
     $self->{enroll}{$user} = Digest::SHA::sha256_hex($token);
     $self->_save();
     return $token;
+}
+
+# the machine whose token this is, or undef (a machine token is never an agent's token)
+sub machine_of_token {
+    my ($self, $token) = @_;
+    return undef unless defined $token and length $token;
+    my $hash = Digest::SHA::sha256_hex($token);
+    for my $m (sort keys %{$self->{machines}}) {
+        return $m if $self->{machines}{$m}{token_sha256} eq $hash;
+    }
+    return undef;
+}
+
+# a machine of the user with the enrollment token: a new machine token, or a new one for the same
+# user's machine of that name (its agents stay); another user's machine of that name is refused
+sub enroll_machine {
+    my ($self, $token, $machine, $now) = @_;
+    $now //= time;
+    my $hash = defined $token && length $token ? Digest::SHA::sha256_hex($token) : '';
+    my ($user) = grep {length($self->{enroll}{$_}) && $self->{enroll}{$_} eq $hash} sort keys %{$self->{enroll}};
+    return {ok => 0, status => 403, error => 'the enrollment token is not any user\'s'} unless defined $user;
+    return {ok => 0, status => 400, error => 'a machine name is letters, digits, "." "_" or "-"'}
+        unless defined $machine and !ref($machine) and $machine =~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/;
+    my $old = $self->{machines}{$machine};
+    return {ok => 0, status => 409, error => "the machine '$machine' is another account's"}
+        if $old and $old->{user} ne $user;
+    return {ok => 0, status => 409, error => "the name '$machine' is taken by an agent"} if $self->{agents}{$machine};
+    my $mtoken = _random_token();
+    $self->{machines}{$machine} = {user => $user, token_sha256 => Digest::SHA::sha256_hex($mtoken), enrolled => $now};
+    delete $self->{enroll}{$user};
+    $self->_save();
+    return {ok => 1, token => $mtoken, machine => $machine};
+}
+
+# an agent of a machine (its machine token): the user is the machine's. A new name is made; the name
+# of an agent of the same user that is offline gets a new token (its tools are announced again); a
+# connected one, another user's, an internal one and a configured one are refused
+sub enroll_for_machine {
+    my ($self, $machine, $name, $tags, $now) = @_;
+    $now //= time;
+    my $m = $self->{machines}{$machine} or return {ok => 0, status => 403, error => 'the machine is not enrolled'};
+    return {ok => 0, status => 400, error => 'a name is letters, digits, "." "_" or "-"'}
+        unless defined $name and !ref($name) and $name =~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/;
+    return {ok => 0, status => 400, error => 'the tags are a list of short lower-case words'}
+        unless ref($tags) eq 'ARRAY' and @$tags and !grep {ref($_) or !/\A[a-z][a-z0-9-]{0,31}\z/} @$tags;
+    my $a = $self->{agents}{$name};
+    if ($a) {
+        return {ok => 0, status => 409, error => "the name '$name' is taken"}
+            unless defined $a->{user} and $a->{user} eq $m->{user} and !$a->{internal} and !$a->{config};
+        return {ok => 0, status => 409, error => "the agent '$name' is connected, or was in the last minute: stop it, and try again in a minute"}
+            if $self->_online($name, $now);
+    }
+    my $agent_token = _random_token();
+    $self->{agents}{$name} = {tags => [@$tags], token_sha256 => Digest::SHA::sha256_hex($agent_token),
+        user => $m->{user}, enrolled => $now, machine => $machine, tools => [],
+        (defined $a && defined $a->{project} ? (project => $a->{project}) : ())};
+    $self->_save();
+    return {ok => 1, token => $agent_token, name => $name, tags => [@$tags]};
+}
+
+# the machines of a user: name, when, and the names of its agents
+sub machines_of {
+    my ($self, $user) = @_;
+    return [map {my $m = $_; {name => $m, enrolled => $self->{machines}{$m}{enrolled},
+            agents => [sort grep {defined $self->{agents}{$_}{machine} and $self->{agents}{$_}{machine} eq $m
+                and $self->{agents}{$_}{user} eq ($user // '')} keys %{$self->{agents}}]}}
+        grep {$self->{machines}{$_}{user} eq ($user // '')} sort keys %{$self->{machines}}];
+}
+
+# remove a machine of a user and every agent it made (as revoke does for each)
+sub revoke_machine {
+    my ($self, $user, $name) = @_;
+    my $m = $self->{machines}{$name};
+    return {ok => 0, error => "no machine '$name' of yours"} unless $m and $m->{user} eq ($user // '');
+    for my $a (sort grep {defined $self->{agents}{$_}{machine} and $self->{agents}{$_}{machine} eq $name
+            and $self->{agents}{$_}{user} eq $user} keys %{$self->{agents}}) {
+        $self->_remove_agent($a);
+    }
+    delete $self->{machines}{$name};
+    $self->_save();
+    return {ok => 1};
 }
 
 # enroll an agent with a user's token: {ok, token, name, tags} or {ok => 0, status, error}
@@ -204,7 +300,9 @@ sub agents_of {
     my ($self, $user) = @_;
     my $now = time;
     return [map {{name => $_, tags => [@{$self->{agents}{$_}{tags}}], enrolled => $self->{agents}{$_}{enrolled},
-            online => ($self->_online($_, $now) ? 1 : 0), started => ($self->{started}{$_} // 0)}}
+            online => ($self->_online($_, $now) ? 1 : 0), started => ($self->{started}{$_} // 0),
+            (defined $self->{agents}{$_}{machine} ? (machine => $self->{agents}{$_}{machine}) : (machine => undef)),
+            (defined $self->{agents}{$_}{project} ? (project => $self->{agents}{$_}{project}) : (project => undef))}}
         grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq ($user // '')
             and !$self->{agents}{$_}{internal}} sort keys %{$self->{agents}}];
 }
@@ -215,13 +313,19 @@ sub revoke {
     my $a = $self->{agents}{$name};
     return {ok => 0, error => "no agent '$name' of yours"}
         unless $a and defined $a->{user} and $a->{user} eq ($user // '') and !$a->{internal};
+    $self->_remove_agent($name);
+    $self->_save();
+    return {ok => 1};
+}
+
+sub _remove_agent {
+    my ($self, $name) = @_;
     delete $self->{agents}{$name};
     @{$self->{pollers}} = grep {$_->{name} ne $name ? 1 : do {$_->{send}->(204, ''); 0}} @{$self->{pollers}};
     my $id = $self->{busy}{$name};
     $self->_finish($self->{jobs}{$id}, {ok => JSON::XS::false(), error => 'the agent was revoked'})
         if defined $id and $self->{jobs}{$id};
-    $self->_save();
-    return {ok => 1};
+    return;
 }
 
 
@@ -262,8 +366,16 @@ sub http {
     my $path = $req->{path} // '';
     if ($method eq 'POST' and $path eq '/agents/enroll') {
         my $r = eval {$JSON->decode($req->{body} // '')};
-        return $send->(400, _err('an enrollment is {"token", "name", "tags"}')) unless ref($r) eq 'HASH';
-        my $e = $self->enroll($r->{token}, $r->{name}, $r->{tags}, $now);
+        return $send->(400, _err('an enrollment is {"token", "name", "tags"} or {"token", "machine"}')) unless ref($r) eq 'HASH';
+        my $e;
+        if (defined $r->{machine}) {
+            $e = $self->enroll_machine($r->{token}, $r->{machine}, $now);
+            return $send->($e->{status} // 200, $e->{ok} ? $JSON->encode({ok => JSON::XS::true(), token => $e->{token},
+                machine => $e->{machine}}) : _err($e->{error}));
+        }
+        my $m = $self->machine_of_token($r->{token});
+        $e = defined $m ? $self->enroll_for_machine($m, $r->{name}, $r->{tags}, $now)
+            : $self->enroll($r->{token}, $r->{name}, $r->{tags}, $now);
         return $send->($e->{status} // 200, $e->{ok} ? $JSON->encode({ok => JSON::XS::true(), token => $e->{token},
             name => $e->{name}, tags => $e->{tags}}) : _err($e->{error}));
     }
@@ -271,6 +383,8 @@ sub http {
     my ($token) = (($h->{authorization} // '') =~ m/\ABearer ([A-Za-z0-9_-]{16,128})\z/);
     my $name = $self->agent_of_token($token);
     return $send->(403, _err('forbidden')) unless defined $name;
+    # is this token still an agent's? (a start with a machine file asks before it reuses agent.json); no sign of life
+    return $send->(200, $JSON->encode({ok => JSON::XS::true(), name => $name})) if $method eq 'GET' and $path eq '/agents/me';
     $self->{seen}{$name} = $now;
     return $self->_tunnel_http($name, $req, $send, $now) if $path =~ m{\A/agents/tunnel(?:[/?]|\z)};
     return $self->_mail_http($name, $req, $send, $now) if $path =~ m{\A/agents/mail/};
@@ -291,7 +405,12 @@ sub http {
             unless ref($r) eq 'HASH' and ref($r->{tools}) eq 'ARRAY';
         my $tools = eval { remote_tools::check_public($r->{tools}) };
         return $send->(400, _err(($@ || 'the tools are refused') =~ s/\n//r)) unless $tools;
+        # the project the agent is bound to (its checkout): optional, validated, cleared by a start without one
+        my $project = $r->{project};
+        return $send->(400, _err('the project is a name of letters, digits, "." "_" or "-"'))
+            if defined $project and (ref($project) or $project !~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/);
         $self->{agents}{$name}{tools} = $tools;
+        $self->{agents}{$name}{project} = $project;
         # the agent announces its tools at each start: the time of the announcement is its start (the master
         # checks it, see "A lost agent" in the README)
         $self->{started}{$name} = $now;

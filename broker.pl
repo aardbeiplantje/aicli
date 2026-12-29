@@ -10,6 +10,7 @@
 #   {"op":"enroll_token","user":"<account>"}        a user's enrollment token (shown once)
 #   {"op":"agents","user":"<account>"}              the user's agents
 #   {"op":"agent_revoke","user":"<account>","name":"pi"}
+#   {"op":"machine_revoke","user":"<account>","name":"box"}   a machine and the agents it made
 #   {"op":"call","project":"acme/alpha","agent":"strix","tool":"runner_list","arguments":{},"session":"s1"}
 #                                                   a typed tool of one agent (remote_tools.pm)
 #   {"op":"remote_tools","user":"<account>"}        the account's agents, connected or not, and their tools
@@ -88,14 +89,16 @@ sub _dispatch {
     return $self->_exec($req, $send) if $op eq 'exec';
     # the agents of a user, from the web interface (its user, from the login): an enrollment
     # token (shown once), the list, and a revocation
-    if ($op eq 'enroll_token' or $op eq 'agents' or $op eq 'agent_revoke') {
+    if ($op eq 'enroll_token' or $op eq 'agents' or $op eq 'agent_revoke' or $op eq 'machine_revoke') {
         my $user = $req->{user};
         return {ok => JSON::XS::false(), error => "a user (an account name) is wanted"}
             unless defined $user and !ref($user) and $user =~ m/\A$ACCOUNT_RE\z/;
         return {ok => JSON::XS::true(), token => $self->{hub}->issue_enroll($user)} if $op eq 'enroll_token';
-        return {ok => JSON::XS::true(), agents => $self->{hub}->agents_of($user)} if $op eq 'agents';
+        return {ok => JSON::XS::true(), agents => $self->{hub}->agents_of($user),
+            machines => $self->{hub}->machines_of($user)} if $op eq 'agents';
         return {ok => JSON::XS::false(), error => "a name of an agent is wanted"}
             unless defined $req->{name} and !ref($req->{name});
+        return $self->{hub}->revoke_machine($user, $req->{name}) if $op eq 'machine_revoke';
         return $self->{hub}->revoke($user, $req->{name});
     }
     # the web master's own host of an account (remote_hub.pm, host_token): only this socket asks for it
@@ -112,7 +115,7 @@ sub _dispatch {
             unless defined $user and !ref($user) and $user =~ m/\A$ACCOUNT_RE\z/;
         return {ok => JSON::XS::true(), agents => $self->{hub}->tools_of($user)};
     }
-    return {ok => JSON::XS::false(), error => "unknown request '$op' (exec, call, remote_tools, host_token, enroll_token, agents or agent_revoke)"};
+    return {ok => JSON::XS::false(), error => "unknown request '$op' (exec, call, remote_tools, host_token, enroll_token, agents, agent_revoke or machine_revoke)"};
 }
 
 # a project's name: account/project, both parts of the shape the page uses (the directories
@@ -188,6 +191,7 @@ sub _exec {
     return {ok => JSON::XS::false(), error => "the job needs a connection to answer on"} unless $send;
     my $tagstr = join(' ', @$tags);
     $self->{hub}->submit(project => $name, account => account_of($name), tags => [@$tags], argv => $argv, timeout => $timeout,
+        (defined $req->{agent} && !ref($req->{agent}) ? (agent => $req->{agent}) : ()),
         done => sub {
             my ($r) = @_;
             _log("exec project=$name tags=$tagstr program=$argv->[0] -> "

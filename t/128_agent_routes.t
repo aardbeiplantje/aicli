@@ -81,6 +81,20 @@ $answer = {ok => JSON::XS::false(), error => "no agent 'strix' of yours"};
 is($code, 502, "the broker refuses: 502, with its reason");
 is($d->{error}, "no agent 'strix' of yours", "and the reason");
 
+# a machine's revocation: the machine's name goes to the broker as machine_revoke (the login's account)
+$answer = {ok => JSON::XS::true()};
+($code) = call('POST', '/agent/machine_revoke', $user, '{"name":"box"}');
+is($code, 200, "a machine revocation: 200");
+is_deeply($asked[-1], {op => 'machine_revoke', user => 'cccccccccccccccccccccccccccccccc', name => 'box'}, "asked to revoke the machine, for the login's account");
+($code) = call('POST', '/agent/machine_revoke', $user, '{}');
+is($code, 400, "a machine revocation without a name: 400");
+($code) = call('POST', '/agent/machine_revoke', {'x-aicli-gate' => 'gate-secret'}, '{"name":"box"}');
+is($code, 403, "a machine revocation with no login: 403");
+$answer = {ok => JSON::XS::false(), error => "no machine 'box' of yours"};
+($code, $d) = call('POST', '/agent/machine_revoke', $user, '{"name":"box"}');
+is($code, 502, "the broker refuses the machine: 502");
+is($d->{error}, "no machine 'box' of yours", "and its reason");
+
 # a job on an agent: the login's own project, its tags and program go to the broker as an exec;
 # the output comes back as text. Another account's project, no login, a bad request and a timeout
 # over 100 s are refused, and the broker is not asked

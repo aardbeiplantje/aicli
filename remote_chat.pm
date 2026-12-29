@@ -32,7 +32,9 @@ sub new {
     my ($class, %a) = @_;
     my $name = $a{name} // die "remote chat: a name is needed\n";
     my $work = $a{work} // die "remote chat: a working directory is needed\n";
+    # the bound project (remote_agent.pm, project_dir): its directory is the work directory; the others go under fallback
     return bless {url => $a{url}, name => $name, token => $a{token}, pin => $a{pin}, work => $work,
+        bound => $a{bound}, fallback => $a{fallback},
         sessions => {}, cbuf => '', ctl => undef}, $class;
 }
 
@@ -71,7 +73,8 @@ sub _open {
     my $have = $self->{sessions}{$session};
     return if $have and $have->{mail} eq $mail;   # the same open again (read twice): nothing to do
     $self->_end_session($session) if $have;
-    my $dir = "$self->{work}/$project";
+    my $dir = remote_agent::project_dir(project => $project, bound => $self->{bound},
+        work => $self->{work}, fallback => $self->{fallback});
     File::Path::make_path($dir);
     require worker;
     # the session's directory is made as the web master makes it (the prompt, the chat file)

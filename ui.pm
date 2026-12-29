@@ -2478,7 +2478,7 @@ sub _dispatch {
     }
     # the agents of the user (remote_hub.pm, through the broker): the enrollment token (shown
     # once), the list, a revocation. The user is the login's (nginx sends it as X-Aicli-User).
-    if($p =~ m{\A/agent/(token|list|revoke)\z} and (($p eq '/agent/token' and $m eq 'POST') or ($p eq '/agent/list' and $m eq 'GET') or ($p eq '/agent/revoke' and $m eq 'POST'))){
+    if($p =~ m{\A/agent/(token|list|revoke|machine_revoke)\z} and (($p eq '/agent/token' and $m eq 'POST') or ($p eq '/agent/list' and $m eq 'GET') or ($p eq '/agent/revoke' and $m eq 'POST') or ($p eq '/agent/machine_revoke' and $m eq 'POST'))){
         my $user = $acct // '';
         return _json($cn, 403, {ok => \0, error => 'agents need the login (through nginx), and its name is an account name'})
             unless length $user;
@@ -2491,7 +2491,7 @@ sub _dispatch {
             my $d = eval {$::JSON->decode($body // '')};
             return _json($cn, 400, {ok => \0, error => 'a JSON object with the name of the agent is wanted'})
                 unless ref($d) eq 'HASH' and defined $d->{name} and !ref($d->{name}) and length($d->{name});
-            $req->{op} = 'agent_revoke';
+            $req->{op} = $p eq '/agent/machine_revoke' ? 'machine_revoke' : 'agent_revoke';
             $req->{name} = $d->{name};
         }
         _broker_ask($req, sub {

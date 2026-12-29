@@ -12,6 +12,7 @@ use JSON::XS ();
 use lib "$FindBin::Bin/..";
 
 use remote_hub;
+use File::Temp ();
 
 my $J = JSON::XS->new->canonical(1)->utf8;
 
@@ -189,6 +190,99 @@ like($@, qr/its token/, "a token hash that is not sha256 is refused");
     $h->http(result(bearer('pi'), $id, $J->encode({exit => 0, output => $big})), conn()->{send}, 101);
     like($done->{output}, qr/\[output cut\]\n\z/, "an output over the cap is cut");
     ok(length($done->{output}) < $remote_hub::MAX_OUT + 30, "to the cap");
+}
+
+# --- machines: one credential per machine, its agents per directory ---
+{
+    my $dir = File::Temp::tempdir(CLEANUP => 1);
+    my $file = "$dir/state.json";
+    my $h = remote_hub->new(state_file => $file);
+    my $t1 = $h->issue_enroll('acme');
+    my $m = $h->enroll_machine($t1, 'box', 1000);
+    ok($m->{ok}, "an enrollment token makes a machine");
+    my $mtok = $m->{token};
+    is($m->{machine}, 'box', "and says its name");
+    my ($again) = $h->enroll_machine($t1, 'box2', 1000);
+    is($again->{status}, 403, "the enrollment token is used once: the second machine is refused");
+    my $t2 = $h->issue_enroll('bob');
+    is($h->enroll_machine($t2, 'box', 1000)->{status}, 409, "another user's machine of that name: refused");
+    is($h->enroll_machine($h->issue_enroll('acme'), 'bad name', 1000)->{status}, 400, "a machine name is checked");
+
+    # the same through the HTTP route: the machine token (not an enrollment token) makes an agent
+    my $cr = conn();
+    $h->http({method => 'POST', path => '/agents/enroll', body => $J->encode({token => $mtok, name => 'box-http', tags => ['regular']})}, $cr->{send}, 1000);
+    is($cr->{got}[0][0], 200, "POST /agents/enroll with a machine token and a name: 200");
+    my $a1 = $h->enroll_for_machine('box', 'box-aicli', ['regular'], 1000);
+    ok($a1->{ok}, "the machine token makes an agent of its user");
+    is_deeply([map {$_->{name}} @{$h->agents_of('acme')}], ['box-aicli', 'box-http'], "the agents are the user's");
+    is($h->agents_of('acme')->[0]{machine}, 'box', "and says its machine");
+    is($h->agent_of_token($mtok), undef, "a machine token is not an agent's token");
+    my $c = conn();
+    $h->http({method => 'GET', path => '/agents/poll', headers => {authorization => "Bearer $mtok"}}, $c->{send}, 1000);
+    is($c->{got}[0][0], 403, "the machine token is refused on the poll (403)");
+
+    my $a2 = $h->enroll_for_machine('box', 'box-two', ['regular'], 1000);
+    ok($a2->{ok}, "the machine makes a second agent (a second directory)");
+    my $a1b = $h->enroll_for_machine('box', 'box-aicli', ['regular'], 1000);
+    ok($a1b->{ok}, "an offline agent of the user gets a new token");
+    isnt($a1b->{token}, $a1->{token}, "and the new token is not the old one");
+    my $a1c = $h->enroll_for_machine('box', 'box-aicli', ['regular'], 1000);
+    is($a1c->{ok}, 1, "again (offline): ok");
+
+    # the names of other users, of the config and of the internal hosts are taken
+    my $bob = $h->issue_enroll('bob');
+    my $bagent = $h->enroll($bob, 'bobs', ['regular'], 1000);
+    ok($bagent->{ok}, "bob's agent");
+    is($h->enroll_for_machine('box', 'bobs', ['regular'], 1000)->{status}, 409, "another user's agent name: taken");
+    my $cfg = remote_hub->new(agents => {pi => {tags => ['zigbee'], token_sha256 => hash_of('pi-token-0123456789abcdef'), user => 'acme'}},
+        state_file => "$dir/cfg.json");
+    $cfg->enroll_machine($cfg->issue_enroll('acme'), 'box', 1000);
+    is($cfg->enroll_for_machine('box', 'pi', ['regular'], 1000)->{status}, 409, "an agent of the config: taken");
+    my $hm = $h->host_token('acme');
+    is($h->enroll_for_machine('box', $hm->{name}, ['regular'], 1000)->{status}, 400, "the internal host's name is no agent name");
+
+    # a connected agent is not replaced
+    $h->{seen}{'box-two'} = 1000;
+    is($h->enroll_for_machine('box', 'box-two', ['regular'], 1000)->{status}, 409, "a connected agent: stop it first");
+
+    # the project a start announces: kept, cleared by a start without one
+    my $tools = $J->encode({tools => []});
+    $c = conn();
+    $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => [], project => 'alpha'})}, $c->{send}, 1000);
+    is($c->{got}[0][0], 200, "the tools with a project: ok");
+    is($h->agents_of('acme')->[0]{project}, 'alpha', "agents_of gives the bound project");
+    $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $tools}, $c->{send}, 1000);
+    is($h->agents_of('acme')->[0]{project}, undef, "a start without a project clears it");
+    $c = conn();
+    $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => [], project => 'a/b'})}, $c->{send}, 1000);
+    is($c->{got}[0][0], 400, "a bad project name is refused");
+
+    # the machines of the user, and the names of its agents
+    my $ms = $h->machines_of('acme');
+    is_deeply([map {$_->{name}} @$ms], ['box'], "the user's machines");
+    is_deeply($ms->[0]{agents}, ['box-aicli', 'box-http', 'box-two'], "with their agents");
+    is(scalar(@{$h->machines_of('bob')}), 0, "bob has no machines");
+
+    # a reload keeps machines and their agents
+    my $h2 = remote_hub->new(state_file => $file);
+    is($h2->machines_of('acme')->[0]{name}, 'box', "the state file keeps the machine over a restart");
+    is($h2->enroll_for_machine("box", "box-three", ["regular"], 1000)->{ok}, 1, "and its machine still makes agents");
+
+    # revoking a machine: its agents go with it
+    is($h->revoke_machine('bob', 'box')->{ok}, 0, "another user cannot revoke it");
+    is($h->revoke_machine('acme', 'box')->{ok}, 1, "the owner revokes the machine");
+    is(scalar(@{$h->machines_of('acme')}), 0, "the machine is gone");
+    is_deeply([map {$_->{name}} @{$h->agents_of('acme')}], [], "and its agents with it");
+    is($h->enroll_for_machine('box', 'box-x', ['regular'], 1000)->{status}, 403, "its token is refused now");
+    is_deeply([map {$_->{name}} @{$h->agents_of('bob')}], ['bobs'], "another user's agent stays");
+    my $h3 = remote_hub->new(state_file => $file);
+    is(scalar(@{$h3->machines_of('acme')}), 0, "the revocation is saved");
+
+    # a state file with no machines (from before) loads
+    open(my $ofh, '>', "$dir/old.json") or die $!;
+    print {$ofh} $J->encode({enroll => {}, agents => {}});
+    close($ofh);
+    ok(remote_hub->new(state_file => "$dir/old.json"), "a state file without machines loads");
 }
 
 done_testing();

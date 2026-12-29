@@ -62,12 +62,14 @@ sub _label { my ($place) = @_; return length($place // '') ? $place : 'this serv
 
 # the machines as the page and the model read them: this server, then the agents of the account
 sub machines_text {
-    my ($agents) = @_;
+    my ($agents, $project) = @_;
     my @lines = ("this server: here");
     for my $a (sort {$a->{name} cmp $b->{name}} @{$agents // []}) {
         my @tags = @{$a->{tags} // []};
         push @lines, "$a->{name}: ".($a->{online} ? 'connected' : 'not connected')
-            .(@tags ? ', tags: '.join(', ', @tags) : '');
+            .(@tags ? ', tags: '.join(', ', @tags) : '')
+            .((defined $a->{project} and defined $project and length $project and $a->{project} eq $project)
+                ? ", has the checkout of $a->{project}" : '');
     }
     return join("\n", @lines);
 }
@@ -96,7 +98,7 @@ sub named_place {
 # its place); with none, a helper keeps its own place, else the one connected agent other than the chat's place, else this
 # server when the chat runs on an agent; several connected agents are a question for the model (the list is the reason).
 sub choose_place {
-    my ($given, $agents, $asker, $helper, $name) = @_;
+    my ($given, $agents, $asker, $helper, $name, $project) = @_;
     my $word = machine_word($given);
     if (defined $word) {
         my ($place, $why) = named_place($word, $agents);
@@ -118,6 +120,9 @@ sub choose_place {
     return ('', undef) if !@c and $asker ne '';
     return (undef, "no agent is connected for the task: start one with ai.pl --agent, or name this server (machine: this server)")
         if !@c;
+    # the one connected agent whose bound project (its checkout) is this chat's project
+    my @bound = grep {$_->{online} and defined $_->{project} and length $project and $_->{project} eq $project} @{$agents // []};
+    return ($bound[0]{name}, undef) if @bound == 1;
     return (undef, "several machines are connected: name one with machine (".machines_hint($agents).")");
 }
 
@@ -270,7 +275,7 @@ sub _task {
         my ($agents, $why) = @_;
         return _fail($asker, $id, "the agents of the account cannot be asked now: $why")
             if !defined $agents and defined machine_word($given) and machine_word($given) !~ m{\A(?:this server|server|here|local)\z};
-        my ($place, $err) = choose_place($given, $agents // [], $asker_place, $hplace, $name);
+        my ($place, $err) = choose_place($given, $agents // [], $asker_place, $hplace, $name, (split m{/}, $rel, 2)[1]);
         return _fail($asker, $id, $err) unless defined $place;
         if (!defined $helper) {
             $helper = _make($asker, $rel, $name, $place);
@@ -606,7 +611,7 @@ sub _list {
     }
     _with_typed($account, sub {
         my ($agents, $typed) = @_;
-        my @lines = ("machines:", map {"  $_"} split /\n/, machines_text($agents // []));
+        my @lines = ("machines:", map {"  $_"} split /\n/, machines_text($agents // [], (split m{/}, $rel, 2)[1]));
         push @lines, "  (the agents could not be asked)" unless defined $agents;
         push @lines, "the fixed tools of the agents (remote_call):", map {"  $_"} @$typed if @{$typed // []};
         push @lines, "helpers of this project:";

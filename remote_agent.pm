@@ -45,7 +45,18 @@ sub new {
     my $token = $a{token} // '';
     die "remote agent: a token is needed (--token, or AI_AGENT_TOKEN)\n"
         unless $token =~ m/\A[A-Za-z0-9_-]{16,128}\z/;
+    my $bound = $a{project};
+    if (defined $bound) {
+        die "remote agent: a project is a name of letters, digits, '.', '_' or '-': '$bound'\n"
+            unless $bound =~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/;
+        die "remote agent: a bound project needs its directory (--work, or AI_AGENT_WORK)\n"
+            unless defined $a{work_given} and $a{work_given};
+        die "remote agent: a bound project needs the directory of the other projects (fallback)\n"
+            unless defined $a{fallback} and length $a{fallback};
+    }
     return bless {
+        bound     => $bound,
+        fallback  => $a{fallback},
         url       => $url,
         name      => $name,
         tools     => $tools,
@@ -65,6 +76,7 @@ sub _say { my ($msg) = @_; log::audit("remote agent: $msg"); return }
 sub start {
     my ($self) = @_;
     _make_dir($self->{work});
+    _say("project $self->{bound} is the directory $self->{work}") if defined $self->{bound};
     _say("agent $self->{name} asks $self->{url}, work in $self->{work}, tools: ".join(', ', sort keys %{$self->{tools}}));
     $self->_announce();
     return $self;
@@ -74,7 +86,8 @@ sub start {
 sub _announce {
     my ($self) = @_;
     my @public = map {remote_tools::public_of($self->{tools}{$_})} sort keys %{$self->{tools}};
-    my $body = $JSON->encode({tools => \@public});
+    # the bound project (its name) goes with the tools; a start without one clears it at the broker
+    my $body = $JSON->encode({tools => \@public, (defined $self->{bound} ? (project => $self->{bound}) : ())});
     loop::http(method => 'POST', url => $self->{url} . '/agents/tools', data => $body,
         headers => $self->_headers("Content-Type: application/json"), timeout => 60, pin => $self->{pin},
         on_done => sub {
@@ -178,7 +191,7 @@ sub _spawn {
     if ($project !~ m{\A[A-Za-z0-9][A-Za-z0-9_]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z}) {
         return $self->_result($id, 2, "no such project\n");
     }
-    my $dir = "$self->{work}/$project";
+    my $dir = project_dir(project => $project, bound => $self->{bound}, work => $self->{work}, fallback => $self->{fallback});
     eval { File::Path::make_path($dir); 1 } or return $self->_result($id, 1, "cannot make $dir\n");
     _say("job $id: ".($what // $argv->[0])." in $project");
     my $t0 = time;
@@ -228,6 +241,10 @@ sub new_name {
 }
 
 # A directory that must be made (the work directory): made when missing, a failure dies with the call and the path
+sub make_dir {
+    return _make_dir(@_);
+}
+
 sub _make_dir {
     my ($dir) = @_;
     return if -d $dir;
@@ -280,11 +297,69 @@ sub check_work_dir {
 # Enrollment (once per machine): the user's enrollment token and the agent's name and tags go to
 # the broker, which answers the agent's own token. Synchronous: it runs before the agent's loop.
 # Dies with the broker's reason when it refuses.
+# the machine's default name: the short host name, cleaned to what the broker takes
+sub default_machine_name {
+    require Sys::Hostname;
+    my $h = Sys::Hostname::hostname();
+    $h = '' unless defined $h;
+    $h =~ s/\..*//s;
+    (my $n = $h) =~ tr/a-zA-Z0-9._-/-/c;
+    $n =~ s/\A[^A-Za-z0-9]+//;
+    $n = substr($n, 0, 63);
+    return length($n) ? $n : 'machine';
+}
+
+# the directory of a project of an account (the name is "account/project"). Without a bound project it is
+# under the work directory; with one, the bound project's directory is the work directory itself and every
+# other project is under the fallback (the agent's own directory, never inside the user's checkout)
+sub project_dir {
+    my (%a) = @_;
+    my $project = $a{project} // '';
+    my ($acct, $name) = split m{/}, $project, 2;
+    return undef unless defined $name;
+    if (defined $a{bound}) {
+        return $a{work} if $name eq $a{bound};
+        return "$a{fallback}/$project";
+    }
+    return "$a{work}/$project";
+}
+
+# a machine's enrollment (once per machine): the enrollment token and the machine's name go to the broker,
+# which answers the machine's token: {token, machine}. Dies with the broker's reason when it refuses.
+sub enroll_machine {
+    my (%a) = @_;
+    my $r = _post_enroll(url => $a{url}, pin => $a{pin}, body => {token => $a{token}, machine => $a{machine}});
+    die "enroll: the broker did not answer a machine token\n" unless length($r->{token} // '');
+    return {token => $r->{token}, machine => $r->{machine} // $a{machine}};
+}
+
+# an agent's enrollment: with the enrollment token (once) or with the machine's token (machine => 1: a
+# refusal of the machine token is the machine's revocation)
 sub enroll {
+    my (%a) = @_;
+    my $r = _post_enroll(url => $a{url}, pin => $a{pin}, machine => $a{machine},
+        body => {token => $a{token}, name => $a{name}, tags => $a{tags}});
+    return {token => $r->{token}, name => $r->{name}, tags => $r->{tags}};
+}
+
+# is the agent's token still good at the broker? 1 yes, 0 no (revoked), undef when the broker does not say
+sub token_ok {
+    my (%a) = @_;
+    (my $url = $a{url}) =~ s{/+\z}{};
+    my $done = 0;
+    my $req = loop::http(method => 'GET', url => "$url/agents/me",
+        headers => ["Authorization: Bearer $a{token}", "Accept: application/json"],
+        timeout => 30, pin => $a{pin}, on_done => sub {$done = 1});
+    loop::run(sub {$done});
+    return undef if defined $req->{error} and !$req->{code};
+    return ($req->{code} // 0) == 200 ? 1 : ($req->{code} // 0) == 403 ? 0 : undef;
+}
+
+sub _post_enroll {
     my (%a) = @_;
     my $url = ($a{url} // die "enroll: the broker's URL is needed\n");
     $url =~ s{/+\z}{};
-    my $body = $JSON->encode({token => $a{token}, name => $a{name}, tags => $a{tags}});
+    my $body = $JSON->encode($a{body});
     my $done = 0;
     my $req = loop::http(method => 'POST', url => "$url/agents/enroll", data => $body,
         headers => ["Content-Type: application/json", "Accept: application/json"],
@@ -294,8 +369,11 @@ sub enroll {
     if (defined $req->{error} and ref($r) ne 'HASH') {
         die "enroll: the broker did not answer: ".($req->{error})."\n";
     }
+    if ($a{machine} and ($req->{code} // 0) == 403) {
+        die "enroll: this machine's enrollment was revoked: remove its machine file and enroll again\n";
+    }
     die "enroll: ".($r->{error} // "the broker refused (HTTP $req->{code})")."\n" unless ref($r) eq 'HASH' and $r->{ok};
-    return {token => $r->{token}, name => $r->{name}, tags => $r->{tags}};
+    return $r;
 }
 
 # the agent's credentials, kept in its own file (mode 0600): the broker's URL, the name, the token
@@ -308,6 +386,31 @@ sub save_credentials {
     close($fh) or die "cannot write $tmp: $!\n";
     rename($tmp, $file) or die "cannot write $file: $!\n";
     return;
+}
+
+# the machine's file (mode 0600, one per machine): the broker's URL, the machine's name and its token
+sub save_machine_file {
+    my ($file, %c) = @_;
+    my $tmp = "$file.tmp$$";
+    umask(077);
+    open(my $fh, '>', $tmp) or die "cannot write $tmp: $!\n";
+    my $wrote = print {$fh} $JSON->encode({url => $c{url}, machine => $c{machine}, token => $c{token}});
+    my $closed = close($fh);
+    die "cannot write $tmp: $!\n" unless $wrote and $closed;
+    rename($tmp, $file) or die "cannot write $file: $!\n";
+    return;
+}
+
+# the machine's file: undef when there is none; dies when it is not one
+sub load_machine_file {
+    my ($file) = @_;
+    return undef unless -e $file;
+    open(my $fh, '<', $file) or die "cannot read $file: $!\n";
+    my $c = eval {$JSON->decode(do { local $/; <$fh> })};
+    close($fh);
+    die "$file is not a machine file (url, machine, token)\n"
+        unless ref($c) eq 'HASH' and length($c->{url} // '') and length($c->{machine} // '') and length($c->{token} // '');
+    return $c;
 }
 
 sub load_credentials {

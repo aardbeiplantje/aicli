@@ -526,4 +526,27 @@ is(helpers::running($hs), 0, 'B3: and the task is over');
 }
 
 
+# the bound project (an agent's checkout): with no machine named, the one connected agent whose project
+# is this chat's project is chosen before the "several connected" error
+{
+    my @bound = ({name => 'strix', online => 1, tags => ['arduino'], project => 'alpha'},
+                 {name => 'pi', online => 1, tags => ['zigbee'], project => 'beta'});
+    my ($p, $e) = helpers::choose_place(undef, \@bound, '', undef, 'builds', 'alpha');
+    is($p, 'strix', "two connected, one with this project's checkout: that one");
+    ($p, $e) = helpers::choose_place(undef, \@bound, '', undef, 'builds', 'gamma');
+    like($e // '', qr/several machines are connected/, "no checkout of this project: the several error");
+    my @off = ({name => 'strix', online => 0, tags => [], project => 'alpha'},
+               {name => 'pi', online => 1, tags => [], project => 'beta'});
+    ($p, $e) = helpers::choose_place(undef, \@off, '', undef, 'builds', 'alpha');
+    is($p, 'pi', "an offline agent with the checkout is not chosen (the one connected one is)");
+    my @two = ({name => 'a', online => 1, tags => [], project => 'alpha'},
+               {name => 'b', online => 1, tags => [], project => 'alpha'},
+               {name => 'c', online => 1, tags => [], project => 'beta'});
+    ($p, $e) = helpers::choose_place(undef, \@two, '', undef, 'builds', 'alpha');
+    like($e // '', qr/several machines are connected/, "two checkouts of the project: still several");
+    my $text = helpers::machines_text(\@bound, 'alpha');
+    like($text, qr/strix: connected, tags: arduino, has the checkout of alpha/, "the machines text says which has the checkout");
+    unlike($text, qr/pi: connected[^\n]*checkout/, "and not the others");
+}
+
 done_testing;
