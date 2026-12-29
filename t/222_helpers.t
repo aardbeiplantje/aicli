@@ -403,4 +403,79 @@ is_deeply(sent_to($hs)->[-1], {helpers => 0, is_helper => 'builds'}, 'a helper\'
     is($ai::HELPERS, 0, 'the helpers are off again when the master says so');
 }
 
+# --- the fixes after the first build (B1-B5) ---------------------------------------------------------------------------
+# B1: a cancelled running task whose worker goes away is over as cancelled (not failed)
+$ui::worker{$hs} = {fake => 1, busy => 0, pending => 0, jobs => 0, seen => time(), closing => 0};
+clear_sent();
+my $b1 = next_id();
+asked('chat-a', $b1, name => 'builds', task => 'cancelled then gone');
+$ui::worker{$hs}{busy} = 1;
+helpers::from_worker('chat-a', {op => 'cancel', id => $b1});
+helpers::worker_gone($hs, 'the agent strix is not connected');
+is(helpers::record($hs)->{tasks}[-1]{state}, 'cancelled', 'B1: a cancelled running task whose worker goes away is cancelled');
+$ui::worker{$hs}{busy} = 0;
+
+# B2: a task the file says queued or running, with no live entry (a restart), shows as interrupted and is marked at the
+# helper's next task
+{
+    my $file = helpers::record($hs);
+    push @{$file->{tasks}}, {tid => 'ghost00000000', id => 'ghost', task => 'from before the restart', at => time(),
+        state => 'running', machine => 'strix'};
+    helpers::_save($hs, $file);
+    my ($listed) = helpers::_list('chat-a', next_id(), {name => 'builds'});
+    my $text = join("\n", map {defined $_ ? $_ : ''} ($listed // ''), helpers::_history_of($hs));
+    like($text, qr/interrupted/, 'B2: a task cut off by a restart is shown as interrupted');
+    is(helpers::_shown_state($hs, {tid => 'ghost00000000', state => 'running'}), 'interrupted', 'B2: _shown_state says so');
+    clear_sent();
+    asked('chat-a', next_id(), name => 'builds', task => 'after the restart');
+    is(helpers::record($hs)->{tasks}[-2]{state}, 'interrupted', 'B2: the file marks it at the next task');
+    end_turn($hs);
+}
+
+# B3: a cancel before the turn started: the abort is sent again when the turn starts
+$ui::worker{$hs}{busy} = 1;
+clear_sent();
+my $b3 = next_id();
+asked('chat-a', $b3, name => 'builds', task => 'cancelled before the turn');
+helpers::from_worker('chat-a', {op => 'cancel', id => $b3});
+clear_sent();
+helpers::turn_started($hs);
+ok((grep {exists $_->{abort}} map {$_->[1]} grep {$_->[0] eq $hs} @SENT) >= 1, 'B3: a turn that starts after a cancel is aborted again');
+end_turn($hs);
+is(helpers::running($hs), 0, 'B3: and the task is over');
+
+# B4: a failure while the helper's worker is started at once keeps its reason
+{
+    no warnings 'redefine';
+    local *ui::_worker_for = sub {
+        helpers::worker_gone($_[0], 'the agent early is not connected');
+        return undef;
+    };
+    clear_sent();
+    asked('chat-a', next_id(), name => 'early', task => 'never starts', machine => 'strix');
+    my ($err) = map {$_->{helper_result}{error}} grep {defined $_->{helper_result}{error}} @{sent_to('chat-a')};
+    like($err // '', qr/the agent early is not connected/, 'B4: a failure at once keeps its reason');
+    unlike($err // '', qr/cannot be started/, 'B4: and the generic message does not replace it');
+}
+
+# B5: a long report: the chat gets at most 24 KB, cut in the middle with a line naming helpers NAME; the file keeps 64 KB
+{
+    my $cut = helpers::_cut_report('a' x 30000 . 'Z' x 30000, 'builds');
+    ok(length($cut) <= 24 * 1024 + 200, 'B5: the chat gets at most 24 KB of a report');
+    like($cut, qr/helpers builds/, 'B5: the cut line names helpers NAME');
+    like($cut, qr/\A a+ \n\[\.\.\. /x, 'B5: the head of the report is kept');
+    like($cut, qr/Z\z/, 'B5: and the tail');
+    $ui::worker{$hs} = {fake => 1, busy => 0, pending => 0, jobs => 0, seen => time(), closing => 0};
+    clear_sent();
+    asked('chat-a', next_id(), name => 'builds', task => 'a big one');
+    my $btid = tid_of($hs);
+    write_chat($hs, {role => 'user', content => "[helper task $btid]\na big one"}, {role => 'assistant', content => 'x' x 70000});
+    end_turn($hs);
+    my ($ans) = map {$_->{helper_result}{text}} grep {defined $_->{helper_result}{text}} @{sent_to('chat-a')};
+    ok(defined $ans && length($ans) <= 24 * 1024 + 300, 'B5: the report the chat gets is bounded');
+    my $kept = helpers::record($hs)->{tasks}[-1]{report} // '';
+    ok(length($kept) <= 64 * 1024, 'B5: the file keeps at most 64 KB of the report');
+}
+
+
 done_testing;

@@ -19,7 +19,9 @@ use remote_bind ();
 our $TASK_MAX = 64 * 1024;     # bytes of a task
 our $QUEUE_MAX = 10;           # tasks waiting for one helper
 our $KEEP = 20;                # tasks a helper's file keeps
-our $REPORT_MAX = 16 * 1024;   # bytes of the reports the helpers tool gives for a name
+our $REPORT_MAX = 64 * 1024;   # bytes of the reports the helpers tool gives for a name (and the file keeps of a report)
+our $CHAT_REPORT_MAX = 24 * 1024; # characters of a report the main chat gets as the job's result (the rest: helpers NAME)
+our $CHAT_REPORT_HEAD = 12 * 1024; # the part of a long report kept at its start; the end is kept too
 our $PROGRESS_GAP = 2;         # seconds between two progress lines to the asker
 our $PROGRESS_CHARS = 120;     # characters of one progress line
 our $JOBS_WAIT = 15;           # seconds an idle helper waits for undelivered job results with no job running
@@ -340,14 +342,16 @@ sub _next {
     my $q = $QUEUE{$s} or return;
     my $rec = shift @$q or return;
     delete $QUEUE{$s} unless @$q;
-    my $w = ui::_worker_for($s);
-    if (!$w) {
-        return _finish($s, $rec, 'failed', "the helper cannot be started at "._label($rec->{place}));
-    }
+    _mark_interrupted($s, $rec->{tid});
     $rec->{state} = 'running';
     $rec->{started} = Time::HiRes::time();
     $rec->{progress_at} = 0;
     $RUN{$s} = $rec;
+    # the worker is made now: a worker that fails at once has ended the task already (worker_gone, with its reason)
+    my $w = ui::_worker_for($s);
+    if (!$w) {
+        return _finish($s, $rec, 'failed', "the helper cannot be started at "._label($rec->{place}));
+    }
     delete $FAILED{$s};
     _prepare($s, $rec->{asker});
     _set_state($s, $rec->{tid}, 'running');
@@ -415,8 +419,10 @@ sub _finish {
     my $secs = sprintf '%.0f', $rec->{ended} - ($rec->{started} // $rec->{at} // $rec->{ended});
     if ($state eq 'done') {
         my $label = _label($rec->{place});
-        _set_state($s, $rec->{tid}, 'done', {report => $text});
-        _reply($rec->{asker}, {helper_result => {id => $rec->{id}, text => "helper "._name_of($s)." on $label:\n$text"}});
+        my $name = _name_of($s);
+        _set_state($s, $rec->{tid}, 'done', {report => substr($text, 0, $REPORT_MAX)});
+        _reply($rec->{asker}, {helper_result => {id => $rec->{id},
+            text => "helper $name on $label:\n"._cut_report($text, $name)}});
     } else {
         _set_state($s, $rec->{tid}, $state, {report => $text});
         _reply($rec->{asker}, {helper_result => {id => $rec->{id}, error => $text}}) unless $state eq 'cancelled';
@@ -424,6 +430,17 @@ sub _finish {
     log::audit("helper "._name_of($s)." task $rec->{tid} $state after $secs s");
     _next($s);
     return;
+}
+
+# a long report, for the main chat: its start and its end, and a line that says what was cut and where to read more
+sub _cut_report {
+    my ($text, $name) = @_;
+    return $text if length($text) <= $CHAT_REPORT_MAX;
+    my $tail = $CHAT_REPORT_MAX - $CHAT_REPORT_HEAD;
+    my $cut = length($text) - $CHAT_REPORT_HEAD - $tail;
+    return substr($text, 0, $CHAT_REPORT_HEAD)
+        ."\n[... $cut characters of the report are cut here: helpers $name shows its last tasks, and the history with a search ...]\n"
+        .substr($text, -$tail);
 }
 
 # the helper's worker's turn ended or its job results came: when nothing of the task is left, the task is over (the report
@@ -456,6 +473,49 @@ sub check {
 
 sub running { my ($s) = @_; return $RUN{$s} ? 1 : 0 }
 
+# the state a task shows: a task the file says queued or running, with no live entry in this process (the server restarted or
+# the process ended), was interrupted
+sub _shown_state {
+    my ($s, $t) = @_;
+    my $state = $t->{state} // '';
+    return $state unless $state eq 'queued' or $state eq 'running';
+    my %live = map {($_->{tid} => 1)} (($RUN{$s} // ()), @{$QUEUE{$s} // []});
+    return $live{$t->{tid} // ''} ? $state : 'interrupted';
+}
+
+# the file's tasks that were cut off are marked interrupted (before the helper gets its next task; $keep is that task)
+sub _mark_interrupted {
+    my ($s, $keep) = @_;
+    my $file = record($s) or return;
+    my $changed = 0;
+    for my $t (@{$file->{tasks} // []}) {
+        next unless ($t->{state} // '') =~ m/\A(?:queued|running)\z/;
+        next if defined $keep and ($t->{tid} // '') eq $keep;
+        next if _shown_state($s, $t) eq ($t->{state} // '');
+        $t->{state} = 'interrupted';
+        $t->{ended} = time();
+        $changed = 1;
+    }
+    _save($s, $file) if $changed;
+    return;
+}
+
+# a helper's turn starts: a task cancelled while its text was still on the way is stopped now (an abort is only taken by a
+# turn that runs, so the cancel sent before the turn did nothing)
+sub turn_started {
+    my ($s) = @_;
+    my $rec = $RUN{$s} or return;
+    ui::_send_to($s, {abort => 1}) if $rec->{cancelled};
+    return;
+}
+
+# the asking chat's session of a helper's running task, or undef
+sub asker_of {
+    my ($s) = @_;
+    my $rec = $RUN{$s} or return undef;
+    return $rec->{asker};
+}
+
 # the helper's turn failed: its text is what the task says when the helper gives no answer
 sub note_failed {
     my ($s, $text) = @_;
@@ -486,7 +546,7 @@ sub worker_gone {
     # the queue goes first: a task that ends starts the next one, and there is no worker to start it on
     my $rec = delete $RUN{$s};
     my @waiting = @{delete $QUEUE{$s} // []};
-    _finish($s, $rec, 'failed', $text) if $rec and !$rec->{cancelled};
+    _finish($s, $rec, $rec->{cancelled} ? 'cancelled' : 'failed', $text) if $rec;
     _finish($s, $_, 'failed', $text) for @waiting;
     return;
 }
@@ -541,10 +601,11 @@ sub _list {
             $any = 1;
             my $tasks = $rec->{tasks} // [];
             my $last = @$tasks ? $tasks->[-1] : {};
+            my $last_state = @$tasks ? _shown_state($s, $last) : '';
             my $state = $RUN{$s} ? 'running' : ($QUEUE{$s} ? 'queued '.scalar(@{$QUEUE{$s}}) : 'idle');
             my $task = _clip($last->{task} // '', 120);
             my $rep = _clip($last->{report} // '', 120);
-            push @lines, "  $rec->{name}: on "._label($rec->{place}).", $state".(length $task ? "; last task: $task" : '')
+            push @lines, "  $rec->{name}: on "._label($rec->{place}).", $state".(length $task ? "; last task ($last_state): $task" : '')
                 .(length $rep ? "; last report: $rep" : '');
         }
         push @lines, "  (none yet: a task makes one)" unless $any;
@@ -562,7 +623,7 @@ sub _history_of {
     @t = @t[-3 .. -1] if @t > 3;
     my @out = ("helper ".($rec->{name} // $s)." on "._label($rec->{place}).", its last tasks:");
     for my $t (reverse @t) {
-        push @out, "task $t->{tid} ($t->{state}, ".(_label($rec->{place})).")", "  asked: ".($t->{task} // '');
+        push @out, "task $t->{tid} (" ._shown_state($s, $t).", "._label($rec->{place}).")", "  asked: ".($t->{task} // '');
         push @out, "  report: ".($t->{report} // '(none)');
     }
     my $text = join("\n", @out)."\n";

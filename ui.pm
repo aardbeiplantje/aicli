@@ -1077,10 +1077,13 @@ sub _worker_event {
         return;
     }
     if ($type eq 'file') {
-        # a file a tool wrote: the page offers it (a download, a picture or a sound inline), by its session
-        publish(file => {path => $data->{path} // '', session => $name,
+        # a file a tool wrote: the page offers it (a download, a picture or a sound inline), by its session. A helper on this
+        # server writes in the project its chat asked from, so its file is offered in that chat (GET /file finds it there:
+        # the same project and directory); the page shows the chat it is in
+        my $by = $is_active ? $name : _asker_shows($name);
+        publish(file => {path => $data->{path} // '', session => $by,
                 (length($data->{v} // '') ? (v => $data->{v}) : ())})
-            if $is_active and length($data->{path} // '');
+            if defined $by and length($data->{path} // '');
         return;
     }
     if ($type eq 'turn') {
@@ -1089,6 +1092,7 @@ sub _worker_event {
         $w->{pending}-- if $start and $w->{pending} > 0;
         publish_each(busy => sub { {list => _busy_list($_[0])} });
         _apply_pending($name) if !$start and !$w->{pending};
+        helpers::turn_started($name) if $start;  # a task cancelled before its turn began is stopped now
         helpers::check($name) if !$start;   # a helper's task is over when its turn ended with nothing left
     } elsif ($type eq 'state') {
         $model_of{$name} = $data->{model} // '';
@@ -1105,6 +1109,14 @@ sub _worker_event {
     return unless $is_active;
     return publish(state => _master_state()) if $type eq 'state';
     return publish($type => $data);
+}
+
+# the chat a helper on this server works for, when the page is in it (the helper's file is shown there), else undef
+sub _asker_shows {
+    my ($name) = @_;
+    return undef unless defined $active and defined helpers::place_of($name) and helpers::place_of($name) eq '';
+    my $asker = helpers::asker_of($name);
+    return (defined $asker and $asker eq $active) ? $asker : undef;
 }
 
 # a worker is gone: its socket reached the end. A turn that was running ends on the page.

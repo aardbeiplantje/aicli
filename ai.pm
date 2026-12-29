@@ -10811,11 +10811,11 @@ sub _helper_name {
 # helper {name, task, machine}: a task of a helper, a job: the call answers at once and the report comes as its result
 sub helper_3e8a {
     my ($t_args) = @_;
-    my $name = _helper_name($t_args->[0]);
-    my $task = $t_args->[1] // '';
+    my $name = _helper_name(ai::to_text($t_args->[0]));
+    my $task = ai::to_text($t_args->[1]);   # the arguments are bytes (parse_tool_calls)
     die "the task is empty: say what the helper does\n" unless $task =~ m/\S/;
     die "the task is longer than 64 KB: put the detail in a file of the project\n" if length($task) > 64 * 1024;
-    my $machine = utils::trim($t_args->[2] // '');
+    my $machine = utils::trim(ai::to_text($t_args->[2]));
     my $id = _helper_id();
     my $req = {op => 'task', id => $id, name => $name, task => $task, (length $machine ? (machine => $machine) : ())};
     return bless({
@@ -10841,9 +10841,9 @@ sub helper_3e8a {
 # history that contain it. The master answers; this waits for the answer in the loop, 30 seconds at most.
 sub helpers_c41d {
     my ($t_args) = @_;
-    my $raw = utils::trim($t_args->[0] // '');
+    my $raw = utils::trim(ai::to_text($t_args->[0]));
     my $name = length $raw ? _helper_name($raw) : '';
-    my $search = utils::trim($t_args->[1] // '');
+    my $search = utils::trim(ai::to_text($t_args->[1]));
     my $id = _helper_id();
     my ($over, $r, $late);
     $HELPER_WAIT{$id} = {done => sub { ($r) = @_; $over = 1 }};

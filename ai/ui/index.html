@@ -1068,9 +1068,18 @@
       var o = document.createElement("option");
       o.value = s.name;
       var mark = sessBusy.indexOf(s.name) >= 0 ? "\u25cf " : "";
-      // a session with a name of its own (renamed) shows the name; the automatic ones their first message
-      var auto = s.name.indexOf("session-") === 0;
-      o.textContent = mark + "[" + (s.project ? projLabel(s.project) : "root") + "] " + (auto ? (s.first || s.name) : s.name);
+      // a helper shows its name and the machine it runs on (an agent named by a UUID: its first 8 characters); a session
+      // with a name of its own (renamed) shows the name; the automatic ones their first message
+      var label;
+      if (s.helper) {
+        var at = s.helper.place ? s.helper.place : "this server";
+        if (/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(at)) { at = at.slice(0, 8); }
+        label = "helper " + s.helper.name + " (" + at + ")";
+      } else {
+        var auto = s.name.indexOf("session-") === 0;
+        label = auto ? (s.first || s.name) : s.name;
+      }
+      o.textContent = mark + "[" + (s.project ? projLabel(s.project) : "root") + "] " + label;
       o.title = s.cwd || s.name;
       session.appendChild(o);
     });
