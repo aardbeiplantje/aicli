@@ -17,6 +17,7 @@ use POSIX ();
 use Time::HiRes ();
 
 my $pid;
+our $N_CTX = 4096;   # the context window the server is told (/props); a test with a long system prompt raises it
 
 sub start {
     my $srv = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => 0, ReuseAddr => 1)
@@ -76,7 +77,7 @@ sub serve {
         return reply($c, 200, 'application/json', '{"object":"list","data":[{"id":"fake-1"},{"id":"fake-2"}]}');
     }
     if($method eq 'GET' and $path eq '/props'){
-        return reply($c, 200, 'application/json', '{"default_generation_settings":{"n_ctx":4096}}');
+        return reply($c, 200, 'application/json', '{"default_generation_settings":{"n_ctx":'.$N_CTX.'}}');
     }
     if($method ne 'POST' or $path ne '/v1/chat/completions'){
         return reply($c, 404, 'application/json', '{"error":{"message":"no such endpoint '.$path.'"}}');
@@ -97,7 +98,10 @@ sub serve {
     }
     print {$c} "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
     my @events;
-    if($last =~ m/^slow/){
+    my $helper_ev = helper_events($msgs, $last);
+    if($helper_ev){
+        @events = @$helper_ev;
+    } elsif($last =~ m/^slow/){
         print {$c} sse({reasoning_content => "let me think for a long time"});
         sleep 60;
         return;
@@ -131,6 +135,65 @@ sub serve {
         Time::HiRes::sleep(0.005);
     }
     return;
+}
+
+# The helpers (t/223): a helper's turn is the one whose last user message is a task of the helper (its marker, see
+# helpers.pm); the main chat asks for a helper with "use helper NAME MACHINE: TEXT" (MACHINE none: not named), asks
+# the helpers tool with "helpers NAME SEARCH", and answers a job of a helper. The task's first word picks what the helper does:
+#   sleep N     bash: sleep N (the helper's turn takes that long)
+#   write FILE  bash: writes FILE in the helper's directory
+#   clock       the datetime tool (the account's time zone, from the agent's copy of the settings)
+#   hang        bash: sleep 30 (for an agent killed during the task)
+#   anything    answers at once
+# Its report is "REPORT: TASK; output: ...; messages: N": N grows with its history. Returns the events, or undef.
+sub helper_events {
+    my ($msgs, $last) = @_;
+    my ($task_msg) = reverse grep {($_->{role} // '') eq 'user' and ($_->{content} // '') =~ m/\[helper task [0-9a-f]+\]/} @$msgs;
+    my $n = scalar @$msgs;
+    if($task_msg){
+        my ($task) = ($task_msg->{content} =~ m/\nTask:\n(.*)\z/s);
+        $task //= '';
+        my $line = (split m/\n/, $task)[0] // '';
+        if($last =~ m/RESULT_d170\n(.*?)\n/s){
+            return text_events("REPORT: $line; output: $1; messages: $n");
+        }
+        return bash_events("sleep $1; echo slept-$1") if $line =~ m/^sleep (\d+)/;
+        return bash_events("printf 'helper wrote\\n' > $1 && echo wrote-$1") if $line =~ m/^write (\S+)/;
+        return bash_events("sleep 30; echo late") if $line =~ m/^hang/;
+        return bash_events("printf 'x\\n' > $1 && echo \"[aicli file] $1\"") if $line =~ m/^file (\S+)/;
+        return datetime_events() if $line =~ m/^clock/;
+        return text_events("REPORT: $line; messages: $n");
+    }
+    if($last =~ m/^use helper (\S+) (.+?):[ \t]*(.*)\z/s){
+        my ($name, $machine, $task) = ($1, $2, $3);
+        $machine = '' if $machine eq 'none';
+        return text_events("I will give it to a helper.\n"
+            ."///HELPER_3e8a+EO_6a1c+EO_0b7f+EO_d25e\n$name\nEO_6a1c[".length($name)."]\n$task\nEO_0b7f[".length($task)."]\n"
+            ."$machine\nEO_d25e[".length($machine)."]\nHELPER_3e8a\n");
+    }
+    if($last =~ m/\A\[job (J\d+) \(helper\): (\w+)\]\n(.*)\z/s){
+        return text_events("The helper answered ($2): $3");
+    }
+    if($last =~ m/job J\d+ started \(helper\)/){
+        return text_events("The helper works on it.");
+    }
+    if($last =~ m/\Ahelpers(?:[ \t]+(\S+))?(?:[ \t]+(.*))?\z/s){
+        my ($name, $search) = (($1 // ''), ($2 // ''));
+        return [map {sse({content => $_})} "I will ask.\n",
+            "///HELPERS_c41d+EO_9f02+EO_4b6e\n$name\nEO_9f02[".length($name)."]\n$search\nEO_4b6e[".length($search)."]\nHELPERS_c41d\n"];
+    }
+    return undef;
+}
+
+sub text_events { my ($text) = @_; return [map {sse({content => $_})} unpack("(a11)*", $text)] }
+
+sub bash_events {
+    my ($code) = @_;
+    return text_events("I will run it.\n///BASH_7c48+EO_dfd7\n$code\nEO_dfd7[".length($code)."]\nBASH_7c48\n");
+}
+
+sub datetime_events {
+    return text_events("I will look at the clock.\n///DATETIME_4b8e+EO_6d1a+EO_b842+EO_0f9c\n\nEO_6d1a[0]\n\nEO_b842[0]\n\nEO_0f9c[0]\nDATETIME_4b8e\n");
 }
 
 sub reply {
