@@ -695,7 +695,8 @@ sub step {
 
     # watched handles (the keyboard, for push to talk): the callback is called
     # when the handle can be read; it reads what it needs
-    for my $w (values %watch){
+    # a snapshot: a callback may unwatch others (their entries go while this loop runs)
+    for my $w (@{[values %watch]}){
         next unless exists $watch{fileno($w->{fh})} and $watch{fileno($w->{fh})} == $w;
         $w->{cb}->() if vec($rout // '', fileno($w->{fh}), 1);
     }
