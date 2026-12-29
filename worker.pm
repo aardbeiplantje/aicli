@@ -18,6 +18,7 @@ use utils;
 use ai;
 use ui;
 use remote_bind ();
+use MIME::Base64 ();
 
 our ($sock, $inbuf);
 our $MIRROR_ON = 0;   # a worker of a device (remote_chat.pm) mirrors its session; a local one does not
@@ -134,13 +135,61 @@ sub _readable {
     return;
 }
 
+# the master's copy of the chat and meta, written before the session's next turn reads them (a turn reads the chat
+# file when it starts). The incoming copy wins, except when the device's chat begins with exactly its bytes: the
+# device is ahead (a turn whose mirror was lost), so the device keeps its chat and meta and mirrors them at once.
+# An empty incoming chat never overwrites anything.
+sub _mirror_in {
+    my ($copy) = @_;
+    return ui::publish(failed => {text => "the server's copy of the chat is refused: not an object"}) unless ref $copy eq 'HASH';
+    my $dir = $ai::AI_SESSION_DIR;
+    my $in = defined $copy->{chat} && !ref $copy->{chat} ? MIME::Base64::decode_base64($copy->{chat}) : '';
+    return unless length $in;
+    my $have = '';
+    if (open(my $fh, '<:raw', "$dir/chat")) {
+        local $/;
+        $have = <$fh> // '';
+        close($fh);
+    }
+    if (length($have) >= length($in) and substr($have, 0, length $in) eq $in) {
+        $MIRRORED = '';
+        _mirror();
+        return;
+    }
+    my (undef, $err) = remote_bind::store_files($dir, $copy);
+    ui::publish(failed => {text => "the server's copy of the chat is refused: $err"}) if defined $err;
+    $MIRRORED = '';
+    return;
+}
+
+# the model the master's session has, with this device's provider (the tunnel): the device needs no list of its own
+sub _use_model {
+    my ($id) = @_;
+    return unless defined $id and !ref $id and $id =~ m{\A[A-Za-z0-9_.:/-]{1,120}\z};
+    my $dir = $ai::AI_SESSION_DIR;
+    my $ok = eval {
+        ai::spew("$dir/model", $id);
+        ai::spew("$dir/provider", $ai::MAIN_PROVIDER) if defined $ai::MAIN_PROVIDER;
+        $ai::SESSION_MODEL = $id;
+        ai::use_provider($ai::MAIN_PROVIDER) if defined $ai::MAIN_PROVIDER;
+        1;
+    };
+    if (!$ok) {
+        (my $why = $@ // '') =~ s/\s+\z//;
+        ui::publish(failed => {text => "the model of the session cannot be set: $why"});
+    }
+    return;
+}
+
 sub _message {
     my ($m) = @_;
     if (exists $m->{mirror_in}) {
-        # the master's copy of the session (its open's first message): written where the device has none (or an
-        # empty one), before the session's next turn reads the chat
-        my (undef, $err) = remote_bind::store_files($ai::AI_SESSION_DIR, $m->{mirror_in}, only_missing => 1);
-        ui::publish(failed => {text => "the server's copy of the chat is refused: $err"}) if defined $err;
+        # the master's copy of the session (its open's first message), then the model the master's session has
+        _mirror_in($m->{mirror_in});
+        _use_model($m->{model}) if defined $m->{model};
+    } elsif (exists $m->{use_model}) {
+        # the page chose a model for this session: the master's files have it too (ui.pm)
+        _use_model($m->{use_model});
     } elsif (exists $m->{text}) {
         my $text = $m->{text};
         return unless defined $text and !ref $text and $text =~ m/\S/;

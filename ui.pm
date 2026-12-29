@@ -427,6 +427,15 @@ sub _host_refused {
 # then the worker's messages wait (_send_to); the server's copy of the chat goes first.
 sub _remote_connect {
     my ($name, $rel, $account, $agent) = @_;
+    # a chat too big to copy does not start there: the agent would begin an empty one, and its copy would replace this
+    # one. (At the next step of the loop: the caller still puts its message in the worker's queue)
+    my $size = -s "$ai::SESSIONS_DIR/$name/chat" // 0;
+    if ($size > $remote_bind::MIRROR_MAX) {
+        my $mb = int($remote_bind::MIRROR_MAX / 1048576);
+        loop::timer(0, sub { _worker_gone($name, "the chat is too long to run on the agent $agent (over $mb MB): "
+            ."start a new session, or run the project on this server") });
+        return;
+    }
     _host_for($account, sub {
         my ($why) = @_;
         my $w = $worker{$name};
@@ -2285,8 +2294,8 @@ sub _dispatch {
         return _json($cn, 400, {error => 'a JSON object with the id of the model is wanted'})
             unless defined $id and !ref($id) and $id =~ m/\S/ and length($id) <= 300;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
-        my $remote = defined $active && $worker{$active} && $worker{$active}{remote};
-        if ($remote) {
+        # a session on an agent, also one with no worker now: the server keeps the choice for its next open
+        if (length(_agent_of_project(_active_rel()) // '')) {
             my $why = _remote_model_set($active, $id);
             return _json($cn, 400, {error => $why}) if defined $why;
             my $q = _to_active({use_model => $id});
