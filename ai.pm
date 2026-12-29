@@ -6386,6 +6386,18 @@ sub status {
 package tools;
 
 # Define available tools for the AI system prompt
+# the helper tool's text; tools::helper_place adds what only this server can do when the chat runs on an agent
+our $HELPER_TEXT;
+BEGIN { # before the table below, which is built in a BEGIN block too
+    $HELPER_TEXT = "have work done on another machine, or in the background, by a helper: a second chat of this project with its own"
+    ." history, files and git checkout. This is the tool whenever the user speaks of the agent, a remote or other machine, a machine by"
+    ." its name, or a helper by its name (\"let builds rebuild it\"): call it at once, with no look at the machines or files first. It"
+    ." finds the machine itself: give machine only when the user named one; the helper's bash, git and file tools work there. Use it too"
+    ." when the user wants to go on here while something long runs. The helper does not see this chat: put all it needs in the task"
+    ." (repository, branch, commands, what to report). The same name again goes on with the helper that knows the work. The report"
+    ." comes into this chat by itself: do not wait or poll. The job tool stops it";
+}
+
 our $TOOLS;
 our $TOOLS_RX;
 
@@ -7098,10 +7110,11 @@ EOb
         properties  => {},
         required => [],
         # only in the web interface, for a project of an account, with a broker to ask
-        available => sub {_remote_available() ? 1 : 0},
+        # with the helpers, the helpers tool lists the machines and their typed tools: one tool for one question
+        available => sub {(_remote_available() and !$ai::HELPERS) ? 1 : 0},
     },
     remote_call => {
-        description => "run a tool of a remote agent (a device of this account that calls in, see remote_list): the tool runs on that machine with the arguments given, and its output is the result. The arguments are a JSON object with the names and types that remote_list gives, for example {\"name\": \"x\"}; empty for none. The agent checks the arguments again, so a refused one says what is wrong with it",
+        description => "run one of the fixed tools a remote agent announced (remote_list or helpers shows them; most agents have none): it runs on that machine with the arguments given, and its output is the result. For any other work on a machine give a task to a helper. The arguments are a JSON object with the names and types that remote_list gives, for example {\"name\": \"x\"}; empty for none. The agent checks the arguments again, so a refused one says what is wrong with it",
         syntax => "///REMOTE_CALL_b72e+EO_5d0b+EO_e8a7+EO_3f19\n{{agent}}\nEO_5d0b[LENGTH({{agent}})]\n{{tool}}\nEO_e8a7[LENGTH({{tool}})]\n{{arguments}}\nEO_3f19[LENGTH({{arguments}})]\nREMOTE_CALL_b72e",
         properties  => {
             "agent"     => {type => "string", description => "the agent's name, as remote_list shows it"},
@@ -7113,7 +7126,7 @@ EOb
     },
     helper => {
         job => 1, # a job (package jobs): the call answers at once, the helper's report is the result when it is done
-        description => "give a task to a helper: a session of this project with its own history, its own files and checkout, that runs at a machine (this server, or an agent of the account). Use it for work that belongs on another machine (building or testing a git repository there), or for a longer separate piece of work that should keep its own history. The task must stand on its own: the helper does not see this chat, so put in what it needs (the repository, the branch, what to build, what to report). Give the same name again to go on with a helper that knows the work. The machine is optional: without it the helper keeps its machine, else the one connected agent is used; when several are connected, the answer lists them and you name one. Do not wait or poll: the report comes into this chat by itself, and the chat goes on meanwhile. Stop a task with the job tool",
+        description => $HELPER_TEXT,
         syntax => "///HELPER_3e8a+EO_6a1c+EO_0b7f+EO_d25e\n{{name}}\nEO_6a1c[LENGTH({{name}})]\n{{task}}\nEO_0b7f[LENGTH({{task}})]\n{{machine}}\nEO_d25e[LENGTH({{machine}})]\nHELPER_3e8a",
         properties  => {
             "name"    => {type => "string", description => "The helper's name: letters, digits, - or _, for example builds. The same name is the same helper with its history"},
@@ -7125,7 +7138,7 @@ EOb
         available => sub {($ai::HELPERS and !$ai::IN_AGENT and $ai::IS_HELPER eq '') ? 1 : 0},
     },
     helpers => {
-        description => "the helpers of this project and the machines: which machines are connected, and each helper with its machine, its state, its last task and report. With a name: its last three tasks and their reports. With a search text too: the lines of its history that contain the text. A helper's report is the result of its task; this tells what a helper did before",
+        description => "look up, without giving any work: which machines are connected and what they have, and what each helper is doing or did before (its state, last task and report). With a name: its last three tasks with their reports, for a question about what it found or why something failed. With a search text too: the lines of its history that contain the text. To have something done, call helper directly, not this first",
         syntax => "///HELPERS_c41d+EO_9f02+EO_4b6e\n{{name}}\nEO_9f02[LENGTH({{name}})]\n{{search}}\nEO_4b6e[LENGTH({{search}})]\nHELPERS_c41d",
         properties  => {
             "name"   => {type => "string", description => "A helper's name, as the helper tool took it; empty for the list of machines and helpers"},
@@ -10794,6 +10807,19 @@ sub _remote_tool {
 # The worker asks the master over its socket: the event "helper" carries the request (ui::publish). The master's answers come
 # back as the messages helper_result (tools::helper_answer) and helper_progress (tools::helper_progress). The helper tool is a
 # job, so the chat goes on while the helper works; its report is the job's result. The worker never talks to the broker.
+# where this chat runs and what this server can do for it (the master says it, helpers::hello): the helper tool's text names
+# the services a chat on an agent does not have itself, so that a picture is asked from this server and not drawn by a script
+sub helper_place {
+    my ($place, $services) = @_;
+    my @s = grep {defined and !ref and m/\A[a-z0-9 ]{1,40}\z/i} @{ref $services eq 'ARRAY' ? $services : []};
+    my $text = $HELPER_TEXT;
+    $text .= ". IMPORTANT: this chat runs on the agent, and only the machine \"this server\" has the services for: ".join(', ', @s)
+        .". When the user asks for one of these, call helper at once with machine \"this server\" (name it studio, for example) and pass"
+        ." the wish on; do not make a substitute with a script" if length($place // '') and @s;
+    $TOOLS->{helper}{description} = $text;
+    return;
+}
+
 our %HELPER_WAIT; # id => {done => sub, note => sub}: the calls that wait for the master's answer
 
 sub _helper_id { return join '', map {sprintf '%x', int rand 16} 1 .. 16 }

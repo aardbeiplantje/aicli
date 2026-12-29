@@ -19,7 +19,7 @@ use remote_bind ();
 our $TASK_MAX = 64 * 1024;     # bytes of a task
 our $QUEUE_MAX = 10;           # tasks waiting for one helper
 our $KEEP = 20;                # tasks a helper's file keeps
-our $REPORT_MAX = 64 * 1024;   # bytes of the reports the helpers tool gives for a name (and the file keeps of a report)
+our $REPORT_MAX = 64 * 1024;   # characters the file keeps of a report
 our $CHAT_REPORT_MAX = 24 * 1024; # characters of a report the main chat gets as the job's result (the rest: helpers NAME)
 our $CHAT_REPORT_HEAD = 12 * 1024; # the part of a long report kept at its start; the end is kept too
 our $PROGRESS_GAP = 2;         # seconds between two progress lines to the asker
@@ -301,6 +301,21 @@ sub _with_agents {
         my ($agents, $why) = @_;
         return $cb->(undef, $why) unless defined $agents;
         $cb->($agents);
+    });
+    return;
+}
+
+# the agents and the lines of their typed tools (remote_tools.pm), none when the broker does not say: $cb->($agents, \@lines)
+sub _with_typed {
+    my ($account, $cb) = @_;
+    _with_agents($account, sub {
+        my ($agents) = @_;
+        return $cb->($agents, []) unless ui::broker_configured();
+        ui::_broker_ask({op => 'remote_tools', user => $account}, sub {
+            my ($r) = @_;
+            my @with = grep {@{$_->{tools} // []}} @{ref $r eq 'HASH' && $r->{ok} ? $r->{agents} // [] : []};
+            $cb->($agents, @with ? [split /\n/, tools::_remote_list_text(\@with)] : []);
+        });
     });
     return;
 }
@@ -589,10 +604,11 @@ sub _list {
             if defined $search and !ref $search and length $search;
         return _reply($asker, {helper_result => {id => $id, text => _history_of($s)}});
     }
-    _with_agents($account, sub {
-        my ($agents) = @_;
+    _with_typed($account, sub {
+        my ($agents, $typed) = @_;
         my @lines = ("machines:", map {"  $_"} split /\n/, machines_text($agents // []));
         push @lines, "  (the agents could not be asked)" unless defined $agents;
+        push @lines, "the fixed tools of the agents (remote_call):", map {"  $_"} @$typed if @{$typed // []};
         push @lines, "helpers of this project:";
         my $any = 0;
         for my $s (sort @{ai::get_sessions()}) {
@@ -609,6 +625,7 @@ sub _list {
                 .(length $rep ? "; last report: $rep" : '');
         }
         push @lines, "  (none yet: a task makes one)" unless $any;
+        push @lines, "To have work done there, call helper now with a name and the task.";
         _reply($asker, {helper_result => {id => $id, text => join("\n", @lines)."\n"}});
     });
     return;
@@ -627,7 +644,7 @@ sub _history_of {
         push @out, "  report: ".($t->{report} // '(none)');
     }
     my $text = join("\n", @out)."\n";
-    $text = substr($text, 0, $REPORT_MAX)."\n[clipped]\n" if length($text) > $REPORT_MAX;
+    $text = substr($text, 0, $CHAT_REPORT_MAX)."\n[clipped]\n" if length($text) > $CHAT_REPORT_MAX;
     return $text;
 }
 
@@ -647,14 +664,22 @@ sub _search {
     return @hits ? join("\n", @hits)."\n" : "no line of the history has '$needle'\n";
 }
 
+# what this server's tools can do that an agent's cannot (their services are set here): the words for the helper tool's text
+sub services {
+    my @have = ([pictures => 'generate_image'], [sounds => 'generate_audio'], [speech => 'speech'], ['3D models' => 'generate_3d'],
+        ['web search' => 'search']);
+    return [map {$_->[0]} grep {tools::available($_->[1])} @have];
+}
+
 # the first message to a worker (ui.pm, when it starts one): a helper's own worker is told its name and that it has no
 # helpers; a session of an account's project may use them; anything else may not
 sub hello {
     my ($s) = @_;
     my $rec = record($s);
     return ui::_send_to($s, {helpers => 0, is_helper => $rec->{name}}) if $rec;
-    my (undef, $account) = _account_of($s);
-    return ui::_send_to($s, {helpers => defined $account ? 1 : 0});
+    my ($rel, $account) = _account_of($s);
+    return ui::_send_to($s, {helpers => 0}) unless defined $account;
+    return ui::_send_to($s, {helpers => 1, place => ui::_agent_of_project($rel) // '', services => services()});
 }
 
 1;

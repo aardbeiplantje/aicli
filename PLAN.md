@@ -350,6 +350,11 @@ labels a helper "helper NAME (place)" with the UUID shortened.
 event are in the page code and in t/223 through the event stream, not seen on screen. The page's stop of a helper's task, the
 tool-turns limit of a task (the time limit is built), and the first message of a remote worker is the hello after its mirror.
 
+*The served model's choice of the tool* (qwen4-35b-a3b, the first call for 21 requests, 2026-12-29): 11 right with the first
+texts, 17 to 18 with the present ones. Still wrong: "which GPU does the agent have?" (it runs nvidia-smi here) and "have the agent
+build ... in the background" (it looks at the files here): it takes "the agent" for itself. The names of the connected machines in
+the tool's text (stage 2) may repair that. A picture made here for a chat on an agent shows on the page, but the file stays here until stage 3.
+
 **Stage 2. It picks the machine by itself.** At its start an agent tells what it has (OS, processor, memory, GPU, compilers and tools
 found, attached devices, its tags, the version of ai.pl). `helpers` shows it, and a short line of it is in the tool's description, so
 that "build it with ROCm" finds the machine with ROCm. A short name for an agent (`rocm-box`): a UUID is hard to repeat for a model.

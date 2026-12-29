@@ -8,7 +8,7 @@ package worker;
 #   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model", "lang": "code"}, {"model": "provider/id"},
 #                     {"thinking": "level"}, {"account": {"settings": {...}, "position": {...}}}, {"models": 1},
 #                     {"state": 1}, {"abort": 1}, {"rewind": N},
-#                     {"helpers": 1|0}, {"is_helper": "name"}, {"helper_result": {id, text|error}},
+#                     {"helpers": 1|0, "place": agent, "services": [...]}, {"is_helper": "name"}, {"helper_result": {id, text|error}},
 #                     {"helper_progress": {id, text}}  (helpers.pm: a helper's task and its answers)
 #   worker -> master: {"event": "text", "data": {"text": "..."}}, ...
 # The events are the ones of the web page (ui::publish). The worker ends when
@@ -194,6 +194,7 @@ sub _message {
     }
     if (exists $m->{helpers}) {
         $ai::HELPERS = $m->{helpers} ? 1 : 0;
+        tools::helper_place($m->{place}, $m->{services});
         return;
     }
     if (exists $m->{helper_result}) {

@@ -30,6 +30,7 @@ File::Path::make_path($ai::SESSIONS_DIR, "$ai::BASE_DIR", "$ROOT/acct1/proj", "$
 our @SENT;           # [session, message] as the master sent them
 our %AGENTS;         # account => the agents the broker gives it
 our $BROKER = 1;
+our $BROKER_FAILS = 0; # 1: the broker does not tell the typed tools
 our $FEED = 0;     # 1: the master's answers go to the worker side (tools::helper_answer) in this process
 {
     no warnings 'redefine';
@@ -53,6 +54,13 @@ our $FEED = 0;     # 1: the master's answers go to the worker side (tools::helpe
     *ui::_agents_of = sub {
         my ($account, $cb) = @_;
         $cb->([@{$AGENTS{$account} // []}]);
+    };
+    # the broker's answer about the typed tools (remote_tools): strix has one
+    *ui::_broker_ask = sub {
+        my ($req, $cb) = @_;
+        return $cb->({ok => 0, error => 'no broker'}) if $BROKER_FAILS;
+        $cb->({ok => 1, agents => [{name => 'strix', online => 1, tools => [{name => 'flash', description => 'flash the board',
+            params => [{name => 'port', type => 'string', required => 1}]}]}, {name => 'bare', online => 1, tools => []}]});
     };
     *ui::publish_each = sub { return };
     *ui::publish = sub { return };
@@ -309,6 +317,17 @@ helpers::from_worker('chat-a', {op => 'list', id => next_id()});
 my $list = sent_to('chat-a')->[-1]{helper_result}{text} // '';
 like($list, qr/strix: connected/, 'the list names the connected agents');
 like($list, qr/builds: on strix, idle/, 'and the helpers of the project');
+like($list, qr/flash: flash the board \[arguments: port \(string\)\]/, 'and the typed tools of an agent that has some');
+unlike($list, qr/agent bare/, 'an agent without typed tools is not in that part');
+like($list, qr/call helper now/, 'and says what to do next');
+clear_sent();
+{
+    local $BROKER_FAILS = 1;
+    helpers::from_worker('chat-a', {op => 'list', id => next_id()});
+    my $l = sent_to('chat-a')->[-1]{helper_result}{text} // '';
+    like($l, qr/strix: connected/, 'a broker that does not tell the typed tools: the list still comes');
+    unlike($l, qr/remote_call/, 'without that part');
+}
 clear_sent();
 helpers::from_worker('chat-a', {op => 'list', id => next_id(), name => 'builds', search => 'progress'});
 like(sent_to('chat-a')->[-1]{helper_result}{text} // '', qr/user: progress/, 'a search finds the lines of the history');
@@ -323,6 +342,35 @@ like(sent_to('chat-b')->[-1]{helper_result}{error} // '', qr/no helper 'builds'/
 clear_sent();
 helpers::hello('chat-a');
 is(sent_to('chat-a')->[0]{helpers}, 1, 'a project of an account may use helpers');
+is(sent_to('chat-a')->[0]{place}, '', 'and is told it runs on this server');
+is(ref sent_to('chat-a')->[0]{services}, 'ARRAY', 'and what this server can do');
+{
+    no warnings 'redefine';
+    local *ui::_agent_of_project = sub { 'strix' };
+    local *tools::available = sub { $_[0] eq 'generate_image' or $_[0] eq 'search' };
+    helpers::hello('chat-a');
+    my $m = sent_to('chat-a')->[-1];
+    is($m->{place}, 'strix', 'a chat on an agent is told its place');
+    is_deeply($m->{services}, ['pictures', 'web search'], 'the services are the ones whose tools this server has');
+}
+{
+    my $d = sub { $tools::TOOLS->{helper}{description} };
+    tools::helper_place('strix', ['pictures', "bad\nline", ['x'], undef]);
+    like($d->(), qr/only the machine "this server" has the services for: pictures\./, 'on an agent the helper tool names the services of this server, and only clean words');
+    tools::helper_place('', ['pictures']);
+    is($d->(), $tools::HELPER_TEXT, 'on this server the text is the plain one');
+    tools::helper_place('strix', []);
+    is($d->(), $tools::HELPER_TEXT, 'and with no services too');
+    tools::helper_place('strix', 'x');
+    is($d->(), $tools::HELPER_TEXT, 'a list of the wrong type is no list');
+    no warnings 'redefine';
+    local *tools::_remote_available = sub { 1 };
+    local $ai::HELPERS = 0;
+    ok(tools::available('remote_list'), 'remote_list is offered without the helpers');
+    $ai::HELPERS = 1;
+    ok(!tools::available('remote_list'), 'with the helpers it is not: helpers shows the machines and their tools');
+    ok(tools::available('remote_call'), 'and remote_call stays');
+}
 helpers::hello($hs);
 is_deeply(sent_to($hs)->[-1], {helpers => 0, is_helper => 'builds'}, 'a helper\'s worker is told its name, with no helpers');
 
