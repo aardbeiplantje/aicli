@@ -285,7 +285,7 @@ device's own.
 
 ### Plan: helpers (the chat stays here, the agents work for it)
 
-Status: stage 1 is built (2026-12-29, see "Built" under stage 1); stages 2 to 4 are a plan. It replaced a first plan the same day, in which
+Status: stages 1 and 2 are built (2026-12-29, see "Built" under stages 1 and 2); stages 3 and 4 are a plan. It replaced a first plan the same day, in which
 the chat itself moved from machine to machine (see "Not chosen" below).
 
 **The idea.** The user talks to one chat, and it always runs on this server. When a part of the work belongs on another
@@ -355,9 +355,11 @@ texts, 17 to 18 with the present ones. Still wrong: "which GPU does the agent ha
 build ... in the background" (it looks at the files here): it takes "the agent" for itself. The names of the connected machines in
 the tool's text (stage 2) may repair that. A picture made here for a chat on an agent shows on the page, but the file stays here until stage 3.
 
-**Stage 2. It picks the machine by itself.** At its start an agent tells what it has (OS, processor, memory, GPU, compilers and tools
-found, attached devices, its tags, the version of ai.pl). `helpers` shows it, and a short line of it is in the tool's description, so
-that "build it with ROCm" finds the machine with ROCm. A short name for an agent (`rocm-box`): a UUID is hard to repeat for a model.
+**Stage 2. It picks the machine by itself.** *Built (2026-12-29):* at its start an agent tells what it has (`about`: OS, processor,
+cores, memory, GPU, programs found on PATH, serial devices, the version of ai.pl; no host or user name, no path). `helpers` shows it,
+a GPU word or a program names the one connected machine that has it, and the helper tool's text lists the connected machines once
+at a worker's start. Agents already have short names (the name given at enrollment, such as `strix`), one enrollment per machine and
+bound projects; a name a model can repeat is what they are. Still open: a nicer short name chosen by the user.
 
 **Stage 3. Files, without being asked.** Files named in the task go along, and files a helper reports come back into the project
 here and show on the page (the next free name: nothing is overwritten). In pieces through the hub with a checksum and a size limit.

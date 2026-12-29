@@ -825,6 +825,11 @@ speech, 3D models, web search: what is set up here) to a helper on "this server"
 
 The machines are chosen like this: a machine named is used, and a helper keeps its own machine. With none named, the one
 connected agent is used. When several agents are connected and none is named, the chat is told the list and names one.
+A machine can also be named by what it has: a GPU word (`gfx1151`) or a program (`hipcc`) names it when exactly one connected
+agent has it. Each agent tells what its machine has when it starts (`about`: the OS, the processor, the cores, the memory in
+GB, the GPUs as `gfx` words or NVIDIA names, the programs found on its PATH, the serial devices, the version of ai.pl; no host
+name, user name, path or address). The helper tool's text names the connected machines and what they have, once at the start
+of a chat's worker, so the model can tell "the agent" from this server. The `helpers` list and the page show the same short form.
 A helper's task is queued when the helper is busy, one at a time, at most ten waiting. A stopped agent fails its running task
 with the reason; the helper's history is kept, and the next task goes on in it. A task that runs longer than
 `AI_HELPER_TIMEOUT` seconds (7200 by default) is stopped.
