@@ -524,6 +524,9 @@ sub http {
     if(lc($req->{method} // 'get') eq "post"){
         $ch->setopt(curl::CURLOPT_POST(), 1);
         if(length($req->{data})){
+            # curl takes the string's internal bytes and the length below: a body that went through a JSON decode can
+            # be stored as UTF-8 inside perl, and would arrive encoded twice and cut short
+            utf8::downgrade($req->{data}, 1) or utf8::encode($req->{data});
             $ch->setopt(curl::CURLOPT_POSTFIELDS(), $req->{data});
             $ch->setopt(curl::CURLOPT_POSTFIELDSIZE_LARGE(), length($req->{data}));
         }

@@ -100,6 +100,16 @@ my $headers = ['Content-Type: application/json', 'Accept: text/event-stream'];
     is($answer, '', "with on_data, nothing is kept in the body");
 }
 
+# text outside ASCII: the hub's JSON carries the body, and the provider must get the same bytes (not encoded twice)
+{
+    my $text = '';
+    my $word = "caf\x{e9} \x{d7} \x{221a}2 \x{1f600}";
+    utils::http('post', 'tunnel:/v1/chat/completions', $body->("RESULT_d170\n$word\nRESULT_d170"), undef,
+        sub { $text .= $_[0] }, $headers);
+    is($utils::http_code, 200, "a request with text outside ASCII is answered");
+    like($text, qr/The tool said: \Q@{[do {my $b = $word; utf8::encode($b); $b}]}\E/, "and its text arrives unchanged");
+}
+
 # a refusal of the provider: its status and body come back as the chat sees a refusal
 {
     my $text = '';
