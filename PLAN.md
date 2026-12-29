@@ -353,7 +353,10 @@ tool-turns limit of a task (the time limit is built), and the first message of a
 *The served model's choice of the tool* (qwen4-35b-a3b, the first call for 21 requests, 2026-12-29): 11 right with the first
 texts, 17 to 18 with the present ones. Still wrong: "which GPU does the agent have?" (it runs nvidia-smi here) and "have the agent
 build ... in the background" (it looks at the files here): it takes "the agent" for itself. The names of the connected machines in
-the tool's text (stage 2) may repair that. A picture made here for a chat on an agent shows on the page, but the file stays here until stage 3.
+the tool's text (stage 2) may repair that.
+With the machines named (stage 2, 2026-12-29) the GPU question goes to the agent. Three build requests ("the other machine", "the remote
+agent", "the agent ... in the background"), followed for five steps: the helper is reached in 7 of 9 (4 of 9 before the text said that
+what the user names is there); the others look at the files here first and stop. A picture made here for a chat on an agent shows on the page, but the file stays here until stage 3.
 
 **Stage 2. It picks the machine by itself.** *Built (2026-12-29):* at its start an agent tells what it has (`about`: OS, processor,
 cores, memory, GPU, programs found on PATH, serial devices, the version of ai.pl; no host or user name, no path). `helpers` shows it,

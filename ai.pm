@@ -10824,7 +10824,7 @@ sub helper_place {
 }
 
 # the machines message (helpers.pm machine_lines), once at a worker's start: the names of the connected machines and what
-# they have, in the helper tool's text. Five machines and 600 characters at most; a line with other characters is left out.
+# they have, in the helper tool's text. Five machines and 720 characters at most; a line with other characters is left out.
 sub _machines_text {
     my ($machines) = @_;
     return '' unless ref $machines eq 'ARRAY';
@@ -10833,12 +10833,12 @@ sub _machines_text {
         next unless defined $l and !ref $l and length $l <= 200 and $l =~ m{\A[A-Za-z0-9 ._+()/@,:;-]+\z};
         last if @keep == 5;
         my $line = join('; ', @keep, $l);
-        last if length(". The user's machines connected now: $line. When the user says \"the agent\" they mean such a machine, not you") > 600;
+        last if length(". The user's machines connected now: $line. When the user says \"the agent\" they mean such a machine, not you: call helper at once. What they name (a repository, a module, a test) is there: do not look for it in this directory first") > 720;
         push @keep, $l;
     }
     return '' unless @keep;
     return ". The user's machines connected now: ".join('; ', @keep)
-        .". When the user says \"the agent\" they mean such a machine, not you";
+        .". When the user says \"the agent\" they mean such a machine, not you: call helper at once. What they name (a repository, a module, a test) is there: do not look for it in this directory first";
 }
 
 # the machines message: the helper tool's text with the machines (the place and the services are those of the last message)

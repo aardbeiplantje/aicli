@@ -599,7 +599,7 @@ is(helpers::running($hs), 0, 'B3: and the task is over');
     my @names = $d =~ m/m(\d) \(gfx1151/g;
     is(scalar @names, 5, 'the helper tool names five machines at most');
     my ($list) = $d =~ m/connected now: (.*?)\. When the user/;
-    ok(defined $list && length($list) <= 600, 'and at most 600 characters of them');
+    ok(defined $list && length($list) <= 720, 'and at most 720 characters of them');
     like($d, qr/When the user says "the agent" they mean such a machine, not you/, 'the tool says what "the agent" means');
     tools::helper_machines(['pi (gcc)', "bad\"line", 'x' x 300, 'strix (gfx1151)']);
     $d = $tools::TOOLS->{helper}{description};

@@ -295,7 +295,6 @@ sub enroll {
     return {ok => 1, token => $agent_token, name => $name, tags => [@$tags]};
 }
 
-# the agents a user enrolled: name, tags, when, and online (1 when it has a poll held or polled lately)
 # An agent's about (remote_agent.pm about): what the machine has. Known keys only; strings of at most 80 characters of
 # [A-Za-z0-9 ._+()/@,:-] (the text reaches a model's prompt); lists of at most 40 items of at most 40 characters; numbers
 # for cores and memory; at most 4 KB in all. Returns (about), (undef) for none, or (undef, reason) when refused.
@@ -336,6 +335,7 @@ sub check_about {
     return (%out ? \%out : undef);
 }
 
+# the agents a user enrolled: name, tags, when, and online (1 when it has a poll held or polled lately)
 sub agents_of {
     my ($self, $user) = @_;
     my $now = time;

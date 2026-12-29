@@ -96,7 +96,7 @@ sub machines_text {
 }
 
 # the connected machines for the helper tool's text (sent once at a worker's start): "strix (gfx1151, 32 cores; gcc
-# cmake hipcc; has the checkout of this project)"; the worker keeps at most five and 600 characters of them
+# cmake hipcc; has the checkout of this project)"; the worker keeps at most five and 720 characters of them
 sub machine_lines {
     my ($agents, $project) = @_;
     my @out;
