@@ -17,8 +17,10 @@ use strict; use warnings;
 use utils;
 use ai;
 use ui;
+use remote_bind ();
 
 our ($sock, $inbuf);
+our $MIRROR_ON = 0;   # a worker of a device (remote_chat.pm) mirrors its session; a local one does not
 
 # Serve one session on $fd (a connected socket); returns when the chat ends.
 # The kernel confines the worker (landlock, see utils.pm package sandbox): it may
@@ -57,6 +59,7 @@ sub _account_copy {
 sub serve {
     my ($fh, %o) = @_;
     $sock = $fh;
+    $MIRROR_ON = $o{mirror} ? 1 : 0;
     $inbuf = '';
     $sock->autoflush(1);
     local $SIG{PIPE} = 'IGNORE'; # a master that went away is an EOF, not a signal
@@ -86,8 +89,30 @@ sub serve {
     return 0;
 }
 
+# the session's chat and meta files, as the master keeps them (the event "mirror"), when they changed since the last
+# copy; a copy that cannot be made is logged, and the chat goes on
+our $MIRRORED = '';  # the mirror last sent (its JSON), to send a copy only when it changed
+sub _mirror {
+    return unless $MIRROR_ON and defined $ai::AI_SESSION_DIR;
+    my $copy = eval {remote_bind::files_of($ai::AI_SESSION_DIR)};
+    if (!$copy) {
+        (my $why = $@ // '') =~ s/\s+\z//;
+        log::audit("session mirror not made: $why");
+        return;
+    }
+    my $json = $::JSON->encode($copy);
+    return if $json eq $MIRRORED;
+    $MIRRORED = $json;
+    _relay(mirror => $copy);
+    return;
+}
+
+
 sub _relay {
     my ($type, $data) = @_;
+    # the session's files go to the master before the turn's end (and after a change of the chat), so the page
+    # reads the conversation the chat has: the master keeps a copy of the chat (remote_bind.pm)
+    _mirror() if ($type eq 'turn' and ($data->{state} // '') eq 'end') or $type eq 'history';
     print {$sock} $::JSON->encode({event => $type, data => $data})."\n";
     return;
 }
@@ -111,7 +136,12 @@ sub _readable {
 
 sub _message {
     my ($m) = @_;
-    if (exists $m->{text}) {
+    if (exists $m->{mirror_in}) {
+        # the master's copy of the session (its open's first message): written where the device has none (or an
+        # empty one), before the session's next turn reads the chat
+        my (undef, $err) = remote_bind::store_files($ai::AI_SESSION_DIR, $m->{mirror_in}, only_missing => 1);
+        ui::publish(failed => {text => "the server's copy of the chat is refused: $err"}) if defined $err;
+    } elsif (exists $m->{text}) {
         my $text = $m->{text};
         return unless defined $text and !ref $text and $text =~ m/\S/;
         if ($text =~ m{^\s*/}) {

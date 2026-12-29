@@ -89,7 +89,7 @@ sub _open {
         # the worker: none of the agent's sockets, timers or transfers
         loop::forget();
         close($mine);
-        my $ok = eval { worker::serve($theirs, session => $session, project => $dir); 1 };
+        my $ok = eval { worker::serve($theirs, session => $session, project => $dir, mirror => 1); 1 };
         print STDERR "session $session: $@" unless $ok;
         POSIX::_exit($ok ? 0 : 1);
     }

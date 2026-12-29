@@ -43,6 +43,7 @@ our $MAX_BODY    = 1_000_000; # bytes of a request body
 our $MAX_VOICE   = 20_000_000; # bytes of a recording (16 kHz mono WAV: about 2 minutes)
 our $MAX_QUEUE   = 20;        # messages waiting at once
 our $MAX_PENDING = 1_000_000; # bytes not yet sent to a client before it is dropped
+our ($AGENT_URL, $AGENT_CHECK, %HOST, %HOST_WHY); # the remote projects (see "remote projects" below)
 
 my %STATUS = (
     200 => 'OK', 201 => 'Created', 202 => 'Accepted', 303 => 'See Other', 400 => 'Bad Request',
@@ -84,6 +85,9 @@ sub start {
     $active = $ai::AI_SESSION;
     # the broker's socket: named by AI_BROKER_SOCKET, or the one aicli.sh --broker mounts
     $BROKER_SOCKET = $::ORIG_ENV{AI_BROKER_SOCKET} // (-S '/run/aicli-broker/broker.sock' ? '/run/aicli-broker/broker.sock' : undef);
+    # the broker's agent listener (the hosts of the bound projects, and the mailboxes of their sessions)
+    $AGENT_URL = $::ORIG_ENV{AI_BROKER_AGENT_URL};
+    loop::timer($AGENT_CHECK, \&_remote_tick);
     $SIG{PIPE} = 'IGNORE'; # a worker that went away is an end of file, not a signal
     _worker_for($active) if defined $active;
     loop::timer(60, \&_idle_check);
@@ -334,6 +338,183 @@ sub _broker_ask {
     return;
 }
 
+# --- remote projects: a project may run on an agent of its account (remote_chat.pm, remote_bind.pm) ---
+# The agent runs the project's sessions (its files, its bash, its jobs). This master keeps the page's copy of
+# each conversation (the mirror, remote_bind.pm). An account with a project on an agent has a host here: the
+# master serves the account's model requests itself (remote_tunnel::host, with this server's provider), with a
+# token the broker makes for it (host_token). The broker's agent listener is AI_BROKER_AGENT_URL.
+require remote_bind;
+require remote_chat;
+# the broker's agent listener, the masters' hosts (%HOST, by account) and their last reasons: declared at the top
+$AGENT_CHECK = 15;   # seconds between the checks of the remote sessions' agents and of the hosts
+
+# the bound agent of a project (its name), or undef: this server
+sub _agent_of_project {
+    my ($rel) = @_;
+    return undef unless defined $rel and length $rel and defined $ai::BASE_DIR;
+    return remote_bind::agent_of($ai::BASE_DIR, $rel);
+}
+
+# the agents of an account, from the broker: $cb->(\@agents) (each {name, online, started, ...}), or $cb->(undef, why)
+sub _agents_of {
+    my ($account, $cb) = @_;
+    _broker_ask({op => 'agents', user => $account}, sub {
+        my ($r) = @_;
+        return $cb->(undef, $r->{error} // 'the broker gave no agents') unless $r->{ok};
+        $cb->($r->{agents} // []);
+    });
+    return;
+}
+
+# the master's host of an account: its token from the broker, and the host that serves the account's model requests
+# with this server's provider. $cb->() when it runs, $cb->($why) when it cannot. A host that runs is kept.
+sub _host_for {
+    my ($account, $cb) = @_;
+    $cb //= sub {};
+    my $why = !length($AGENT_URL // '') ? "the broker's agent URL is not set (AI_BROKER_AGENT_URL)"
+        : !length($ai::MAIN_ENDPOINT // '') ? 'this server has no provider endpoint for the chats on agents'
+        : undef;
+    if (!defined $why and $HOST{$account}) { return $cb->() }
+    if (defined $why) {
+        log::audit("remote host of $account: $why") if ($HOST_WHY{$account} // '') ne $why;
+        $HOST_WHY{$account} = $why;
+        return $cb->($why);
+    }
+    _broker_ask({op => 'host_token', user => $account}, sub {
+        my ($r) = @_;
+        my $error = (!$r->{ok} or !length($r->{token} // '')) ? ($r->{error} // 'the broker gave no host token') : undef;
+        if (defined $error) {
+            log::audit("remote host of $account: $error") if ($HOST_WHY{$account} // '') ne $error;
+            $HOST_WHY{$account} = $error;
+            return $cb->($error);
+        }
+        return $cb->() if $HOST{$account};   # asked twice: the first one is kept
+        require remote_tunnel;
+        my $host = remote_tunnel::host->new(url => $AGENT_URL, token => $r->{token}, endpoint => $ai::MAIN_ENDPOINT,
+            key => do { no warnings 'once'; $ai::MAIN_KEY } // '', on_refused => sub { _host_refused($account) });
+        $HOST{$account} = {token => $r->{token}, host => $host};
+        delete $HOST_WHY{$account};
+        $host->start;
+        log::audit("remote host of $account is up");
+        return $cb->();
+    });
+    return;
+}
+
+# the broker refused the host's token (it restarted and lost it): the host is made again, with a new token
+sub _host_refused {
+    my ($account) = @_;
+    delete $HOST{$account};
+    log::audit("remote host of $account: the broker refused its token; a new one is asked");
+    _host_for($account);
+    return;
+}
+
+# a remote session's worker gets its socket to the agent: once the account's host runs and the agent is connected.
+# The agent's start is kept with the worker (a restart of the agent ends the session, see _remote_tick). Until
+# then the worker's messages wait (_send_to); the server's copy of the chat goes first.
+sub _remote_connect {
+    my ($name, $rel, $account, $agent) = @_;
+    _host_for($account, sub {
+        my ($why) = @_;
+        my $w = $worker{$name};
+        return unless $w and $w->{remote} and !$w->{fh};
+        return _worker_gone($name, "the chat cannot run on the agent $agent: $why") if defined $why;
+        _agents_of($account, sub {
+            my ($agents, $err) = @_;
+            $w = $worker{$name};
+            return unless $w and $w->{remote} and !$w->{fh};
+            return _worker_gone($name, "the agent $agent is not reachable now: $err") unless defined $agents;
+            my ($a) = grep {$_->{name} eq $agent} @$agents;
+            return _worker_gone($name, "the agent $agent is not connected; start it with ai.pl --agent")
+                unless $a and $a->{online};
+            my $page = remote_chat::open_session(url => $AGENT_URL, token => $HOST{$account}{token}, agent => $agent,
+                session => $name, project => $rel);
+            $w->{fh} = $page;
+            $w->{buf} = '';
+            $w->{started} = $a->{started} // 0;
+            loop::watch($page, sub { _worker_read($name) });
+            my $copy = eval {remote_bind::files_of("$ai::SESSIONS_DIR/$name")} // {};
+            _send_to($name, {mirror_in => $copy});
+            my @early = @{$w->{early} // []};
+            $w->{early} = [];
+            _send_to($name, $_) for @early;
+            log::audit("session $name runs on the agent $agent of $rel");
+        });
+    });
+    return;
+}
+
+# the worker of a session that runs on an agent: no process here; its socket is made by _remote_connect
+sub _remote_worker_for {
+    my ($name, $rel, $agent) = @_;
+    my ($account) = $rel =~ m{\A([^/]+)/} or return undef;
+    my $w = {remote => $agent, fh => undef, buf => '', busy => 0, pending => 0, seen => time(), closing => 0, early => []};
+    $worker{$name} = $w;
+    _remote_connect($name, $rel, $account, $agent);
+    return $worker{$name};
+}
+
+# an idle worker ends now (its socket closes, a local one is reaped): the next message starts it again, where the
+# project runs then
+sub _end_worker {
+    my ($name) = @_;
+    my $w = delete $worker{$name} or return;
+    if ($w->{fh}) {
+        loop::unwatch($w->{fh});
+        close($w->{fh}) or log::audit("session $name: closing its socket: $!");
+    }
+    waitpid($w->{pid}, 0) if $w->{pid};
+    return;
+}
+
+# a project's binding to an agent (or to this server, with an empty name), and its idle sessions end. A busy
+# session refuses it (409). Returns (code, error) on a refusal, else ().
+sub _set_project_agent {
+    my ($rel, $agent) = @_;
+    my @sessions = @{_project_sessions($rel)};
+    return (409, "a session of '$rel' is busy: wait for its answer first")
+        if grep {$worker{$_} and ($worker{$_}{busy} or $worker{$_}{pending})} @sessions;
+    my $err = remote_bind::set_agent($ai::BASE_DIR, $rel, $agent);
+    return (500, "could not keep where '$rel' runs: $err") if defined $err;
+    _end_worker($_) for @sessions;
+    _host_for(_project_account($rel)) if length $agent;
+    return;
+}
+
+# the time passes for the remote sessions: an agent that is gone, or that started again (its sessions are gone with
+# its old process), ends the session on the page; the hosts of the bound accounts are kept (or made again)
+sub _remote_tick {
+    my %by;
+    for my $name (sort keys %worker) {
+        my $w = $worker{$name};
+        next unless $w->{remote} and $w->{fh};
+        push @{$by{_project_account(ai::session_project($name) // '') // ''}}, $name;
+    }
+    for my $account (sort keys %by) {
+        _agents_of($account, sub {
+            my ($agents, $err) = @_;
+            return unless defined $agents;   # the broker did not answer: no session ends for that
+            for my $name (@{$by{$account}}) {
+                my $w = $worker{$name} or next;
+                next unless $w->{remote} and $w->{fh};
+                my ($a) = grep {$_->{name} eq $w->{remote}} @$agents;
+                if (!$a or !$a->{online}) {
+                    _worker_gone($name, "the agent $w->{remote} is not connected: the session ended (start the agent with ai.pl --agent)");
+                } elsif (($a->{started} // 0) != $w->{started}) {
+                    _worker_gone($name, "the agent $w->{remote} started again: the session ended (its next message starts it again)");
+                }
+            }
+        });
+    }
+    # the hosts: each account with a project on an agent has one (a refused or lost one is made again)
+    for my $account (sort keys %{remote_bind::accounts_bound($ai::BASE_DIR)}) {
+        _host_for($account) unless $HOST{$account};
+    }
+    loop::timer($AGENT_CHECK, \&_remote_tick);
+    return;
+}
+
 # --- the master: one worker process per session (worker.pm) --------------------
 # This process is the master: the HTTP interface, the token and the event stream.
 # Each session that is used has a worker, a process of its own with its chat
@@ -423,6 +604,8 @@ sub _master_state {
         # a rename the model asked for, done when its answer is over (the page shows it at a refresh)
         restart => ($restart_on{$name} ? 1 : 0), # the session's last request failed: the page offers a restart
         jobs    => ($w && $w->{joblist}) ? $w->{joblist} : {list => [], now => time()}, # the page's status of the jobs
+        # the agent the active session's project runs on ('' this server): the page's "runs on" menu
+        project_agent => (length($name) ? (_agent_of_project(ai::session_project($name)) // '') : ''),
         (defined $pending_rename{$name} ? (rename => $pending_rename{$name}) : ()),
         (defined $pending_switch{$name} ? (switch => $pending_switch{$name}) : ()),
     };
@@ -588,6 +771,10 @@ sub _worker_for {
         return $worker{$name} = {fake => 1, busy => 0, pending => 0, seen => time(), closing => 0};
     }
     return undef unless ai::valid_session_name($name // '') and -d "$ai::SESSIONS_DIR/$name";
+    # a project bound to an agent runs there: no worker process here (see _remote_worker_for)
+    my $rel = ai::session_project($name);
+    my $agent = _agent_of_project($rel);
+    return _remote_worker_for($name, $rel, $agent) if defined $agent and length $agent;
     require worker;
     require Socket;
     socketpair(my $mine, my $theirs, Socket::AF_UNIX(), Socket::SOCK_STREAM(), Socket::PF_UNSPEC())
@@ -657,6 +844,8 @@ sub _send_to {
     my ($name, $msg) = @_;
     return push(@$OUTBOX, [$name, $msg]) if $OUTBOX;
     my $w = $worker{$name} or return 0;
+    # a remote session's socket is made later (_remote_connect): its messages wait for it
+    if ($w->{remote} and !$w->{fh}) { push @{$w->{early}}, $msg; return 1 }
     return 0 unless $w->{fh};
     return print({$w->{fh}} $::JSON->encode($msg)."\n") ? 1 : 0;
 }
@@ -725,6 +914,23 @@ sub _worker_event {
     my $type = $ev->{event} // return;
     my $data = ref($ev->{data}) eq 'HASH' ? $ev->{data} : {};
     my $is_active = defined $active && $name eq $active;
+    if ($w->{remote}) {
+        # a session on an agent: the device's copy of the chat is kept here (remote_bind.pm). The events that name
+        # paths or make sessions are the device's own, so they are not taken: they are not this server's to do
+        if ($type eq 'mirror') {
+            my ($written, $err) = remote_bind::store_files("$ai::SESSIONS_DIR/$name", $data);
+            if (defined $err) {
+                log::audit("session $name: the mirror from the agent $w->{remote} refused: $err");
+            } elsif ($is_active) {
+                publish(history => _history_data($name));
+            }
+            return;
+        }
+        if ($type =~ m/\A(?:create|switch|rename|file)\z/) {
+            log::audit("session $name: the agent $w->{remote} asked for $type: not done on this server");
+            return;
+        }
+    }
     if ($type eq 'jobs') {
         # the worker's jobs in progress (and their results not in the chat yet): an idle worker with any is kept; the list
         # is the page's status of the jobs, sent when it is the active session's
@@ -798,7 +1004,7 @@ sub _worker_event {
 
 # a worker is gone: its socket reached the end. A turn that was running ends on the page.
 sub _worker_gone {
-    my ($name) = @_;
+    my ($name, $why) = @_;
     my $w = delete $worker{$name} or return;
     _apply_pending($name) unless $w->{closing};
     if ($w->{fh}) {
@@ -809,7 +1015,7 @@ sub _worker_gone {
     my $is_active = defined $active && $name eq $active;
     publish(turn => {state => 'end'}) if $w->{busy} and $is_active;
     publish(jobs => {list => [], now => time()}) if $is_active and $w->{joblist};
-    publish(failed => {text => "the session '$name' stopped"}, session => $name) unless $w->{closing};
+    publish(failed => {text => $why // "the session '$name' stopped"}, session => $name) unless $w->{closing};
     publish_each(busy => sub { {list => _busy_list($_[0])} });
     return;
 }
@@ -1028,6 +1234,8 @@ sub _delete_project {
     my $err;
     File::Path::remove_tree("$ai::ROOT/$rel", {error => \$err});
     return (500, "could not remove '$rel': ".join('; ', map { (values %$_)[0] } @$err)) if @$err;
+    # the project's binding to an agent goes with it
+    if (my $berr = remote_bind::move_project($ai::BASE_DIR, $rel, undef)) { log::error("project $rel: $berr") }
     log::info("project $rel deleted");
     publish_each(sessions => sub { _sessions_data($_[0]) });
     return (200, undef);
@@ -1058,6 +1266,8 @@ sub _rename_project {
         $active = undef;
         _activate($was_active) or return (500, $last_error || "the page could not go back to '$was_active'");
     }
+    # the binding to an agent follows the project
+    if (my $berr = remote_bind::move_project($ai::BASE_DIR, $old, $new)) { log::error("project $old: $berr") }
     log::info("project $old renamed to $new");
     publish_each(sessions => sub { _sessions_data($_[0]) });
     return (200, undef);
@@ -2219,6 +2429,34 @@ sub _dispatch {
         _audit_project($acct, 'create', $rel, 200);
         _project($rel); # the page switches to it: a session of its own (or the newest one)
         return _json($cn, 200, {project => $rel, session => _shown_active($acct) // ''});
+    }
+    # where a project runs: this server, or one agent of its account (remote_chat.pm). The idle sessions of the
+    # project end, so the next message starts them where it runs now; a busy session refuses the change.
+    if($p eq '/project/agent' and $m eq 'POST'){
+        my $user = $acct // '';
+        return _json($cn, 403, {error => 'a project runs on an agent only for a login (its account)'}) unless length $user;
+        my $d = eval {$::JSON->decode($body // '')};
+        my ($rel, $agent) = ref($d) eq 'HASH' ? ($d->{project}, $d->{agent}) : ();
+        return _json($cn, 400, {error => 'a JSON object with the project and the agent (empty: this server) is wanted'})
+            unless defined $rel and !ref($rel) and defined $agent and !ref($agent);
+        return _json($cn, 404, {error => 'there is no such project of yours'})
+            unless _owns($acct, $rel) and _is_project($rel);
+        my $change = sub {
+            my ($code, $err) = _set_project_agent($rel, $agent);
+            _audit_project($acct, (length($agent) ? "runs on $agent" : 'runs on this server'), $rel, $code // 200, $err);
+            return _json($cn, $code, {error => $err}) if defined $err;
+            publish(state => _master_state());
+            return _json($cn, 200, {project => $rel, agent => $agent});
+        };
+        return $change->() unless length $agent;
+        _agents_of($user, sub {
+            my ($agents, $why) = @_;
+            return _json($cn, 502, {error => $why}) unless defined $agents;
+            return _json($cn, 400, {error => "there is no agent named $agent of yours"})
+                unless grep {$_->{name} eq $agent} @$agents;
+            $change->();
+        });
+        return;
     }
     if($p eq '/project/delete' and $m eq 'POST'){
         my $d = eval {$::JSON->decode($body // '')};
