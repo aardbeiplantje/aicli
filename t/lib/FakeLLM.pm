@@ -155,14 +155,30 @@ sub helper_events {
         $task //= '';
         my $line = (split m/\n/, $task)[0] // '';
         if($last =~ m/RESULT_d170\n(.*?)\n/s){
-            return text_events("REPORT: $line; output: $1; messages: $n");
+            my $out = $1;
+            # "make NAME": the report names the file it made (its Files line brings it back to the chat)
+            if($line =~ m/^make (\S+)/){
+                my $made = $1;
+                return text_events("REPORT: $line; output: $out\nFiles: $made");
+            }
+            return text_events("REPORT: $line; output: $out; messages: $n");
         }
         return bash_events("sleep $1; echo slept-$1") if $line =~ m/^sleep (\d+)/;
+        return bash_events("cat $1") if $line =~ m/^read (\S+)/;
+        return bash_events("printf 'made\\n' > $1 && echo made-$1") if $line =~ m/^make (\S+)/;
         return bash_events("printf 'helper wrote\\n' > $1 && echo wrote-$1") if $line =~ m/^write (\S+)/;
         return bash_events("sleep 30; echo late") if $line =~ m/^hang/;
         return bash_events("printf 'x\\n' > $1 && echo \"[aicli file] $1\"") if $line =~ m/^file (\S+)/;
         return datetime_events() if $line =~ m/^clock/;
         return text_events("REPORT: $line; messages: $n");
+    }
+    # "use helper NAME MACHINE files=PATHS: TEXT": the helper's files (MACHINE none: not named)
+    if($last =~ m/^use helper (\S+) (\S+) files=(\S+):[ \t]*(.*)\z/s){
+        my ($name, $machine, $files, $task) = ($1, $2, $3, $4);
+        $machine = '' if $machine eq 'none';
+        return text_events("I will give it to a helper.\n"
+            ."///HELPER_3e8a+EO_6a1c+EO_0b7f+EO_d25e+EO_5b9f\n$name\nEO_6a1c[".length($name)."]\n$task\nEO_0b7f[".length($task)."]\n"
+            ."$machine\nEO_d25e[".length($machine)."]\n$files\nEO_5b9f[".length($files)."]\nHELPER_3e8a\n");
     }
     if($last =~ m/^use helper (\S+) (.+?):[ \t]*(.*)\z/s){
         my ($name, $machine, $task) = ($1, $2, $3);

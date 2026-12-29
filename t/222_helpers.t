@@ -612,4 +612,37 @@ is(helpers::running($hs), 0, 'B3: and the task is over');
     tools::helper_place('', [], undef);
 }
 
+# --- the files of a task (stage 3, helper_files.pm): a file the chat names is checked before the helper starts; on the same
+# place it is used as it is; the report's Files line brings it back as "Files here"
+{
+    my $root = "$ROOT/acct1/proj";
+    File::Path::make_path("$root/docs");
+    open(my $fh, '>', "$root/docs/spec.txt") or die "cannot write the spec: $!\n";
+    print {$fh} "the spec\n";
+    close($fh) or die "cannot close the spec: $!\n";
+    clear_sent();
+    my $id = next_id();
+    asked('chat-a', $id, name => 'local', task => 'read the spec', machine => 'this server', files => 'docs/missing.pdf');
+    my ($e) = map {$_->{helper_result}{error}} grep {exists $_->{helper_result}} @{sent_to('chat-a')};
+    like($e // '', qr{file docs/missing\.pdf cannot be sent: }, 'a file the chat does not have fails the call before the helper starts');
+    ok(!defined helpers::find('acct1/proj', 'local') || !grep({exists $_->{text}} @{sent_to(helpers::find('acct1/proj', 'local'))}),
+        'and no turn was started for it');
+
+    clear_sent();
+    $id = next_id();
+    asked('chat-a', $id, name => 'local', task => 'read the spec', machine => 'this server', files => 'docs/spec.txt');
+    my $hs = helpers::find('acct1/proj', 'local');
+    my $tid = tid_of($hs);
+    my ($text) = map {$_->{text}} grep {exists $_->{text}} @{sent_to($hs)};
+    like($text // '', qr{Files for this task: docs/spec\.txt\.}, 'the task names its files (on the same place: as they are)');
+    like($text // '', qr{end the report with a line `Files: path, path`}, 'and says how to give files back');
+    write_chat($hs, {role => 'user', content => "[helper task $tid]\nread the spec"},
+        {role => 'assistant', content => "The spec says hello.\nFiles: docs/spec.txt"});
+    clear_sent();
+    end_turn($hs);
+    my ($res) = map {$_->{helper_result}{text}} grep {exists $_->{helper_result}} @{sent_to('chat-a')};
+    like($res // '', qr{Files here: docs/spec\.txt \(1 KB\)}, 'the report ends with the files it names, here');
+    like($res // '', qr/The spec says hello/, 'and it keeps the report');
+}
+
 done_testing;

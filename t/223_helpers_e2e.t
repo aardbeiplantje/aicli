@@ -15,6 +15,8 @@
 #   - another account's chat cannot use an agent of this one
 #   - the page's active session does not jump to a helper
 #   - the account's time zone and the session's thinking level reach the agent; POST /thinking is kept in the server's copy
+#   - files (stage 3): a file of this project goes to a helper on strix and on pi (their disks, the same bytes); a file a helper
+#     makes comes back into the chat's uploads/; a chat on strix gets the file a helper on this server made
 use strict; use warnings;
 
 use Test::More;
@@ -238,6 +240,12 @@ sub ask {
 # "use helper NAME MACHINE: TEXT" (MACHINE "none": not named), asked of the main chat
 sub use_helper { my ($name, $machine, $text) = @_; return ask("use helper $name $machine: $text") }
 
+# "use helper NAME MACHINE files=PATHS: TEXT": the files of this project the helper gets first (MACHINE a single word)
+sub use_files { my ($name, $machine, $files, $text) = @_; return ask("use helper $name $machine files=$files: $text") }
+
+# the bytes of a file on a disk, or undef when there is none
+sub bytes_at { my ($f) = @_; return undef unless -f $f; return slurp($f) }
+
 # binding of a project to an agent ('' for this server): the page's way (POST /project/agent)
 sub ask_bind {
     my ($rel, $agent) = @_;
@@ -404,6 +412,39 @@ is($bs, 200, "the page is back in the main chat");
 is(use_helper('clk', 'strix', "clock"), 202, "a helper on strix tells the clock");
 ok(wait_chat($chat, qr/helper clk on strix:/, 120), "its report comes back") or diag(slurp($chat) =~ s/\n/ | /gr);
 ok(chat_has(helper_chat('clk') // '/nonexistent', qr/now in Europe\/Lisbon/), "its clock is in the account's time zone");
+
+# --- 10. files (stage 3): a file of this server's project goes to a helper on strix, and a file the helper makes comes back
+# into the chat's uploads/ (its bytes on this server's disk); the same on pi; a chat bound to strix gets the file that a
+# helper on this server made, in its checkout on strix
+{
+    is(ask_bind($REL, ''), 200, "the chat runs on this server for the files");
+    mkdir("$projects/$REL/docs") unless -d "$projects/$REL/docs";
+    open(my $ffh, '>', "$projects/$REL/docs/ferry-in.txt") or die "cannot write the input: $!\n";
+    print {$ffh} "content-ferry-7\n";
+    close($ffh) or die "cannot close the input: $!\n";
+
+    is(use_files('ferry', 'strix', 'docs/ferry-in.txt', "read uploads/ferry-in.txt"), 202, "a task on strix with a file of this project");
+    ok(wait_chat($chat, qr/helper ferry on strix:\n.*REPORT: read uploads\/ferry-in\.txt; output: content-ferry-7/s, 150),
+        "the helper reads the file on strix, from its uploads/")
+        or diag("ferry state: ".(JSON::XS->new->canonical->encode(helper_file('ferry') // {}) =~ s/\\n/ /gr));
+    is(bytes_at("$work->{strix}/$REL/uploads/ferry-in.txt"), "content-ferry-7\n", "the file is on strix's disk, the same bytes");
+
+    is(use_helper('ferry', 'none', "make ferry-out.txt"), 202, "the same helper makes a file on strix");
+    ok(wait_chat($chat, qr/Files here: uploads\/ferry-out\.txt/, 150), "its report names the file, which comes back to the chat")
+        or diag(slurp($chat) =~ s/\n/ | /gr);
+    is(bytes_at("$projects/$REL/uploads/ferry-out.txt"), "made\n", "the file is in this server's project, the same bytes");
+
+    is(use_files('ferryp', 'pi', 'docs/ferry-in.txt', "read uploads/ferry-in.txt"), 202, "a task on pi with a file of this project");
+    ok(wait_chat($chat, qr/helper ferryp on pi:\n.*output: content-ferry-7/s, 150), "pi reads the file too")
+        or diag(slurp($chat) =~ s/\n/ | /gr);
+    is(bytes_at("$work->{pi}/$REL/uploads/ferry-in.txt"), "content-ferry-7\n", "the file is on pi's disk, the same bytes");
+
+    is(ask_bind($REL, 'strix'), 200, "the chat runs on strix for the file back");
+    is(use_helper('here', 'this server', "make here-out.txt"), 202, "a helper on this server makes a file for a chat on strix");
+    ok(wait_chat($chat, qr/Files here: uploads\/here-out\.txt/, 150), "the file comes back to the chat on strix")
+        or diag(slurp($chat) =~ s/\n/ | /gr);
+    is(bytes_at("$work->{strix}/$REL/uploads/here-out.txt"), "made\n", "the file is in strix's checkout, the same bytes");
+}
 
 # --- 8. another account: no agent of this one ----------------------------------------------------------------------------
 {

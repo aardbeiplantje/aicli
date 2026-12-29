@@ -6395,7 +6395,8 @@ BEGIN { # before the table below, which is built in a BEGIN block too
     ." finds the machine itself: give machine only when the user named one; the helper's bash, git and file tools work there. Use it too"
     ." when the user wants to go on here while something long runs. The helper does not see this chat: put all it needs in the task"
     ." (repository, branch, commands, what to report). The same name again goes on with the helper that knows the work. The report"
-    ." comes into this chat by itself: do not wait or poll. The job tool stops it";
+    ." comes into this chat by itself: do not wait or poll. The job tool stops it. Files named in files go along to the helper before"
+    ." its turn; the files it makes come back into uploads/ of this project and are named in the report";
 }
 
 our $TOOLS;
@@ -7127,11 +7128,12 @@ EOb
     helper => {
         job => 1, # a job (package jobs): the call answers at once, the helper's report is the result when it is done
         description => $HELPER_TEXT,
-        syntax => "///HELPER_3e8a+EO_6a1c+EO_0b7f+EO_d25e\n{{name}}\nEO_6a1c[LENGTH({{name}})]\n{{task}}\nEO_0b7f[LENGTH({{task}})]\n{{machine}}\nEO_d25e[LENGTH({{machine}})]\nHELPER_3e8a",
+        syntax => "///HELPER_3e8a+EO_6a1c+EO_0b7f+EO_d25e+EO_5b9f\n{{name}}\nEO_6a1c[LENGTH({{name}})]\n{{task}}\nEO_0b7f[LENGTH({{task}})]\n{{machine}}\nEO_d25e[LENGTH({{machine}})]\n{{files}}\nEO_5b9f[LENGTH({{files}})]\nHELPER_3e8a",
         properties  => {
             "name"    => {type => "string", description => "The helper's name: letters, digits, - or _, for example builds. The same name is the same helper with its history"},
             "task"    => {type => "string", description => "What the helper does, in full: the repository, the commands, what to report"},
             "machine" => {type => "string", description => "Optional: this server, or an agent's name (or a unique part of it, or a tag). Empty when the helper keeps its machine"},
+            "files"   => {type => "string", description => "Files of this project the helper needs, comma separated paths (for example docs/spec.pdf, data.csv); empty for none. They are sent before the helper starts"},
         },
         required => ["name", "task"],
         # only in the web interface, for a chat of an account's project, and not from a helper
@@ -10870,8 +10872,10 @@ sub helper_3e8a {
     die "the task is empty: say what the helper does\n" unless $task =~ m/\S/;
     die "the task is longer than 64 KB: put the detail in a file of the project\n" if length($task) > 64 * 1024;
     my $machine = utils::trim(ai::to_text($t_args->[2]));
+    my $files = ai::to_text($t_args->[3]);   # the files of this project the helper needs, comma separated (helper_files.pm)
     my $id = _helper_id();
-    my $req = {op => 'task', id => $id, name => $name, task => $task, (length $machine ? (machine => $machine) : ())};
+    my $req = {op => 'task', id => $id, name => $name, task => $task, (length $machine ? (machine => $machine) : ()),
+        (length $files ? (files => $files) : ())};
     return bless({
         start => sub {
             my ($done, $note) = @_;

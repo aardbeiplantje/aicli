@@ -20,6 +20,7 @@ use utils;
 use ai;
 use ui;
 use remote_bind ();
+use helper_files ();
 use MIME::Base64 ();
 
 our ($sock, $inbuf);
@@ -185,6 +186,11 @@ sub _use_model {
 
 sub _message {
     my ($m) = @_;
+    # the pieces of a file copy (helper_files.pm): a piece asked for, or a piece given; answered in this loop
+    if (exists $m->{file_read} or exists $m->{file_write}) {
+        helper_files::worker_message($m, sub { ui::publish(@_) });
+        return;
+    }
     # the helpers (helpers.pm): what this session is, first of all; the answers of its requests to the master
     if (exists $m->{is_helper}) {
         # a helper's own worker: it starts no helper (the tools are off, see ai.pm)

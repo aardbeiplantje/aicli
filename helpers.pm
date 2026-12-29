@@ -313,6 +313,9 @@ sub _task {
         if length($task) > $TASK_MAX;
     my $given = $req->{machine};
     return _fail($asker, $id, "the machine is a word") if defined $given and ref $given;
+    my @files = helper_files::files_arg($req->{files});
+    return _fail($asker, $id, "a task takes ".$helper_files::TASK_FILES." files at most")
+        if @files > $helper_files::TASK_FILES;
     my $helper = find($rel, $name);
     my $asker_place = ui::_agent_of_project($rel) // '';
     my $hplace = defined $helper ? place_of($helper) : undef;
@@ -322,6 +325,14 @@ sub _task {
             if !defined $agents and defined machine_word($given) and machine_word($given) !~ m{\A(?:this server|server|here|local)\z};
         my ($place, $err) = choose_place($given, $agents // [], $asker_place, $hplace, $name, (split m{/}, $rel, 2)[1]);
         return _fail($asker, $id, $err) unless defined $place;
+        # a file of this chat: checked here when this server has it; on the same place it is used as it is
+        if (@files and $asker_place eq '') {
+            my $root = ui::_project_dir($asker);
+            for my $f (@files) {
+                my $size = eval {helper_files::check_local($root, $f)};
+                return _fail($asker, $id, "file $f cannot be sent: ".(defined $size ? 'no reason' : _why_err())) unless defined $size;
+            }
+        }
         if (!defined $helper) {
             $helper = _make($asker, $rel, $name, $place);
             return _fail($asker, $id, "the helper '$name' cannot be made") unless defined $helper;
@@ -331,7 +342,8 @@ sub _task {
             if @$q >= $QUEUE_MAX;
         my $tid = _hex(12);
         my $rec = {tid => $tid, id => $id, asker => $asker, helper => $helper, task => $task, state => 'queued',
-            at => time(), place => $place};
+            at => time(), place => $place, asker_place => $asker_place, files_in => [@files],
+            same => ($place eq $asker_place ? 1 : 0)};
         $BY{"$asker\0$id"} = $rec;
         push @$q, $rec;
         my $file = record($helper) // {name => $name, place => $place, parent => $asker, made => time(), tasks => []};
@@ -417,9 +429,19 @@ sub _next {
     if (!$w) {
         return _finish($s, $rec, 'failed', "the helper cannot be started at "._label($rec->{place}));
     }
+    _set_state($s, $rec->{tid}, 'running');
+    # the files the task names go to the helper first (another place: copied; the same place: used as they are)
+    return _bring_in($s, $rec) if @{$rec->{files_in}} and !$rec->{same};
+    $rec->{task_files} = $rec->{files_in};
+    return _start($s, $rec);
+}
+
+# the turn of a task starts: the helper's text, its timer; the task's own report is what the chat gets back
+sub _start {
+    my ($s, $rec) = @_;
+    my $w = $ui::worker{$s} or return _finish($s, $rec, 'failed', "the helper cannot be started at "._label($rec->{place}));
     delete $FAILED{$s};
     _prepare($s, $rec->{asker});
-    _set_state($s, $rec->{tid}, 'running');
     ui::_send_to($s, {text => _text($rec)});
     $w->{pending}++;
     my $limit = timeout_limit();
@@ -454,8 +476,10 @@ sub _text {
         ."This is a task from the main chat of the project. The user does not see this chat, and the main chat sees your work only "
         ."through your last answer. Work it out without asking back for what you can find out yourself. Do not force-push, and do not "
         ."delete anything outside the project's directory: report such a step instead of doing it. Your last answer is the report: "
-        ."what was done, the result, the commit ids, the files made with their paths, and what is still open.\n\nTask:\n"
-        .$rec->{task};
+        ."what was done, the result, the commit ids, the files made with their paths, and what is still open. To give files "
+        ."to the chat, end the report with a line `Files: path, path` (paths of the project).\n"
+        .(@{$rec->{task_files} // []} ? "\nFiles for this task: ".join(', ', @{$rec->{task_files}}).".\n" : '')
+        ."\nTask:\n".$rec->{task};
 }
 
 sub _set_state {
@@ -481,19 +505,130 @@ sub _finish {
     $rec->{ended} = Time::HiRes::time();
     delete $RUN{$s} if $RUN{$s} and $RUN{$s}{tid} eq $rec->{tid};
     delete $BY{"$rec->{asker}\0$rec->{id}"};
+    # the files the report names, and the ones its tools made, come to the chat before its report is given
+    my @want = $state eq 'done' ? _files_out($rec, $text) : ();
+    return _bring_back($s, $rec, $text, \@want) if @want;
+    return _end($s, $rec, $state, $text, '');
+}
+
+# the task is over: the report (or the error) goes to the chat, then the helper's next task starts
+sub _end {
+    my ($s, $rec, $state, $text, $lines) = @_;
     my $secs = sprintf '%.0f', $rec->{ended} - ($rec->{started} // $rec->{at} // $rec->{ended});
     if ($state eq 'done') {
         my $label = _label($rec->{place});
         my $name = _name_of($s);
         _set_state($s, $rec->{tid}, 'done', {report => substr($text, 0, $REPORT_MAX)});
         _reply($rec->{asker}, {helper_result => {id => $rec->{id},
-            text => "helper $name on $label:\n"._cut_report($text, $name)}});
+            text => "helper $name on $label:\n"._cut_report($text, $name).($lines // '')}});
     } else {
         _set_state($s, $rec->{tid}, $state, {report => $text});
         _reply($rec->{asker}, {helper_result => {id => $rec->{id}, error => $text}}) unless $state eq 'cancelled';
     }
     log::audit("helper "._name_of($s)." task $rec->{tid} $state after $secs s");
     _next($s);
+    return;
+}
+
+# the error of a check that said no (helper_files.pm dies with the reason)
+sub _why_err { my $e = $@ // ''; $e =~ s/\n.*//s; $e =~ s/[\x00-\x1f\x7f]+/ /g; return length($e) ? $e : 'unknown' }
+
+# a progress line of a file copy, shown as the task's progress (at most one per PROGRESS_GAP, see helper_files.pm)
+sub _note {
+    my ($rec, $line) = @_;
+    _reply($rec->{asker}, {helper_progress => {id => $rec->{id}, text => substr("".($line // ''), 0, $PROGRESS_CHARS)}});
+    return;
+}
+
+# the files of a helper's report: the Files line, then the files its tools made (once each)
+sub _files_out {
+    my ($rec, $text) = @_;
+    my (%seen, @out);
+    for my $p (helper_files::parse_files($text), @{$rec->{tool_files} // []}) {
+        next if $seen{$p}++;
+        push @out, $p;
+    }
+    return @out;
+}
+
+# a human size of a file: KB below a megabyte, else MB with one decimal
+sub _human {
+    my ($n) = @_;
+    return $n < 1024 * 1024 ? sprintf('%d KB', int(($n + 1023) / 1024)) : sprintf('%.1f MB', $n / (1024 * 1024));
+}
+
+# the files to the helper: copied from the chat's project into the helper's uploads/ (before its turn). A file that cannot be
+# sent fails the task with its path and the reason; the turn does not start.
+sub _bring_in {
+    my ($s, $rec) = @_;
+    $rec->{copying} = 1;   # the helper's idle reports (its jobs, a turn that ends) do not end the task before its turn
+    helper_files::copy_files(src => $rec->{asker}, dst => $s, paths => $rec->{files_in}, verb => 'sending',
+        progress => sub { _note($rec, $_[0]) },
+        done => sub {
+            my ($res) = @_;
+            return unless $RUN{$s} and $RUN{$s} == $rec;   # the task is over already
+            delete $rec->{copying};
+            if (my ($bad) = grep {defined $_->{error}} @$res) {
+                return _finish($s, $rec, 'failed', "file $bad->{path} cannot be sent: $bad->{error}");
+            }
+            $rec->{task_files} = [map {$_->{dst_path}} @$res];
+            return _start($s, $rec);
+        });
+    return;
+}
+
+# the files of a report to the chat: copied from the helper's project into the chat's uploads/ (or used as they are on the
+# same place), then the report with a "Files here" line; a file that cannot be fetched is one line of its reason
+sub _bring_back {
+    my ($s, $rec, $text, $want) = @_;
+    my $asker = $rec->{asker};
+    my $name = _name_of($s);
+    my $local_asker = $rec->{asker_place} eq '' ? 1 : 0;
+    if ($rec->{same}) {
+        my (@ok, @lines);
+        for my $p (@$want) {
+            if ($rec->{place} eq '' and $local_asker) {
+                my $size = eval {helper_files::check_local(ui::_project_dir($asker), $p)};
+                if (defined $size) {
+                    push @ok, "$p (" ._human($size).")";
+                    ui::publish(file => {path => $p, session => $asker});
+                } else {
+                    push @lines, "file $p could not be fetched: "._why_err();
+                }
+            } else {
+                push @ok, $p;   # the same agent: its project is the chat's project, the file is there
+            }
+        }
+        my $lines = (@ok ? "\nFiles here: ".join(', ', @ok) : '').join('', map {"\n$_"} @lines);
+        return _end($s, $rec, 'done', $text, $lines);
+    }
+    helper_files::copy_files(src => $s, dst => $asker, paths => $want, verb => 'fetching',
+        progress => sub { _note($rec, $_[0]) },
+        done => sub {
+            my ($res) = @_;
+            my (@ok, @lines);
+            for my $r (@$res) {
+                if (defined $r->{error}) {
+                    push @lines, "file $r->{path} could not be fetched: $r->{error}";
+                    next;
+                }
+                push @ok, "$r->{dst_path} ("._human($r->{size}).")";
+                ui::publish(file => {path => $r->{dst_path}, session => $asker}) if $local_asker;
+            }
+            my $lines = (@ok ? "\nFiles here: ".join(', ', @ok) : '').join('', map {"\n$_"} @lines);
+            return _end($s, $rec, 'done', $text, $lines);
+        });
+    return;
+}
+
+# a file a tool of a helper made while its task runs: the task's file, for the report (a remote helper's file is refused
+# by the page's events; this only notes it)
+sub note_file {
+    my ($s, $path) = @_;
+    my $rec = $RUN{$s} or return;
+    return unless defined $path and !ref $path and length $path;
+    $rec->{tool_files} //= [];
+    push @{$rec->{tool_files}}, $path unless grep {$_ eq $path} @{$rec->{tool_files}};
     return;
 }
 
@@ -518,6 +653,7 @@ sub check {
     if ($rec->{cancelled}) {
         return _finish($s, $rec, 'cancelled', 'cancelled');
     }
+    return if $rec->{copying};   # the task's files are still going to the helper: its turn has not started
     my $jobs = $w->{jobs} // 0;
     if ($jobs > 0) {
         my $running = grep {($_->{state} // '') eq 'running'} @{$w->{joblist}{list} // []};

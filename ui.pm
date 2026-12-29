@@ -346,6 +346,7 @@ sub _broker_ask {
 require remote_bind;
 require remote_chat;
 require helpers;   # the helpers of a project (helpers.pm): their tasks, their places, their reports
+require helper_files;   # the files between a helper and its chat (helper_files.pm)
 # the broker's agent listener, the masters' hosts (%HOST, by account) and their last reasons: declared at the top
 $AGENT_CHECK = 15;   # seconds between the checks of the remote sessions' agents and of the hosts
 
@@ -1014,6 +1015,13 @@ sub _worker_event {
         return;
     }
     helpers::progress($name, $data) if $type eq 'tool';
+    # the pieces of a file copy (helper_files.pm): the master's own transfers, by xid
+    if ($type eq 'file_data' or $type eq 'file_ack') {
+        helper_files::on_event($type, $name, $data);
+        return;
+    }
+    # a file a helper's tool made while its task runs: the task's report names it (a remote helper's file is refused below)
+    helpers::note_file($name, $data->{path}) if $type eq 'file' and helpers::running($name);
     if ($w->{remote}) {
         # a session on an agent: the device's copy of the chat is kept here (remote_bind.pm). The events that name
         # paths or make sessions are the device's own, so they are not taken: they are not this server's to do
@@ -2250,14 +2258,7 @@ sub _file {
 # the name of an uploaded file, as it is kept in uploads/: its last part, with the characters of a normal name
 # (any extension goes); undef when nothing is left
 sub _upload_name {
-    my ($n) = @_;
-    return undef unless defined $n;
-    $n =~ s{\A.*[/\\]}{}s;
-    $n =~ s/[^A-Za-z0-9._ -]/_/g;
-    $n =~ s/\A[. ]+//;
-    $n =~ s/\s+\z//;
-    $n = substr($n, 0, 200) if length($n) > 200;
-    return length($n) ? $n : undef;
+    return helper_files::upload_name(@_);
 }
 
 sub _dispatch {

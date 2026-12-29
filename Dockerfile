@@ -44,7 +44,7 @@ FROM system AS base
 ENV DEBIAN_FRONTEND=noninteractive
 
 # ai.pl and its modules, named one by one (a glob would also take scratch files)
-COPY ai.pl ai.pm highlight.pm helpers.pm live_speech.pm md.pm remote_agent.pm remote_bind.pm remote_chat.pm remote_hub.pm remote_tools.pm remote_tunnel.pm tui.pm utils.pm ui.pm worker.pm /
+COPY ai.pl ai.pm helper_files.pm highlight.pm helpers.pm live_speech.pm md.pm remote_agent.pm remote_bind.pm remote_chat.pm remote_hub.pm remote_tools.pm remote_tunnel.pm tui.pm utils.pm ui.pm worker.pm /
 COPY ai /ai
 RUN perl -cw /ai.pl
 
@@ -160,7 +160,7 @@ RUN set -e; \
     cd /; \
     rm -rf /tmp/s
 
-COPY ai.pl ai.pm highlight.pm helpers.pm live_speech.pm md.pm remote_agent.pm remote_bind.pm remote_chat.pm remote_hub.pm remote_tools.pm remote_tunnel.pm tui.pm utils.pm ui.pm worker.pm /
+COPY ai.pl ai.pm helper_files.pm highlight.pm helpers.pm live_speech.pm md.pm remote_agent.pm remote_bind.pm remote_chat.pm remote_hub.pm remote_tools.pm remote_tunnel.pm tui.pm utils.pm ui.pm worker.pm /
 COPY ai /ai
 RUN perl -cw /ai.pl
 RUN perl -I/ -Mai -e 'tools::devel_build("/usr/share/aicli/devel")'
