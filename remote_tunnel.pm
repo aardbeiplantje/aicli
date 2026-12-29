@@ -359,19 +359,38 @@ sub new {
     my $endpoint = $a{endpoint} // die "tunnel host: the provider's endpoint is needed\n";
     $endpoint =~ s{/+\z}{};
     return bless {url => $url, token => $a{token} // die("tunnel host: the token is needed\n"), pin => $a{pin},
-        endpoint => $endpoint, key => $a{key} // '', active => {}, served => 0}, $class;
+        endpoint => $endpoint, key => $a{key} // "", active => {}, served => 0,
+        on_refused => $a{on_refused}, stopped => 0, cur => undef}, $class;
 }
 
 sub start { my ($self) = @_; $self->_poll; return $self }
+
+# the host ends: no more polls (a poll in progress is ended). The master makes a new host with a new token when
+# the hub refuses this one (see on_refused in new)
+sub stop {
+    my ($self) = @_;
+    $self->{stopped} = 1;
+    loop::http_abort($self->{cur}, "stopped") if $self->{cur};
+    $self->{cur} = undef;
+    return;
+}
 
 sub _auth { my ($self, @more) = @_; return ["Authorization: Bearer $self->{token}", "Accept: application/json", @more] }
 
 sub _poll {
     my ($self) = @_;
-    loop::http(method => 'GET', url => "$self->{url}/agents/tunnel/poll", data => '', headers => $self->_auth(),
+    return if $self->{stopped};
+    $self->{cur} = loop::http(method => "GET", url => "$self->{url}/agents/tunnel/poll", data => "", headers => $self->_auth(),
         timeout => $POLL_WAIT + 10, pin => $self->{pin}, on_done => sub {
             my ($q) = @_;
+            $self->{cur} = undef;
+            return if $self->{stopped};
             return $self->_poll if $q->{code} == 204;
+            if ($q->{code} == 403 and ref($self->{on_refused}) eq "CODE") {
+                # the hub does not know this host's token (a broker restart): the owner asks for a new one, quietly
+                $self->stop;
+                return $self->{on_refused}->();
+            }
             if (defined $q->{error} or $q->{code} != 200) {
                 log::error("tunnel host: the hub did not answer the poll: ".($q->{error} // $q->{code}));
                 return loop::timer($RETRY, sub { $self->_poll });
