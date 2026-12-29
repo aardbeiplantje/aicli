@@ -170,8 +170,9 @@ sub new {
     }
     return bless {url => $url, token => $a{token} // die("mailbox: the token is needed\n"), pin => $a{pin},
         key => $key, write => $a{write}, read => $a{read}, on_data => $a{on_data}, on_close => $a{on_close},
+        keep => $a{keep} ? 1 : 0,
         poll_wait => $a{poll_wait} // $POLL_WAIT, wq => [], sending => undef, posting => 0, closing => 0,
-        closed_sent => 0, from => 0, errors => 0, ended => 0, stopped => 0, cur => undef}, $class;
+        closed_sent => 0, from => ($a{keep} ? undef : 0), errors => 0, ended => 0, stopped => 0, cur => undef}, $class;
 }
 
 sub _auth { my ($self, @more) = @_; return ["Authorization: Bearer $self->{token}", "Accept: application/json", @more] }
@@ -244,15 +245,24 @@ sub _pump {
 sub _read {
     my ($self) = @_;
     return if $self->{stopped} or $self->{ended};
-    $self->{cur} = loop::http(method => 'GET', url => "$self->{url}/agents/mail/$self->{key}/$self->{read}?from=$self->{from}",
+    # a kept reader (keep) with no offset yet asks for what the hub keeps: no ?from= at all
+    my $from = defined $self->{from} ? "?from=$self->{from}" : '';
+    $self->{cur} = loop::http(method => 'GET', url => "$self->{url}/agents/mail/$self->{key}/$self->{read}$from",
         data => '', headers => $self->_auth(), timeout => $self->{poll_wait} + 10, pin => $self->{pin}, on_done => sub {
             my ($q) = @_;
             $self->{cur} = undef;
             return if $self->{stopped};
             return $self->_read if $q->{code} == 204;
-            if ($q->{code} == 410) { return $self->_end_read }
+            if ($q->{code} == 410) {
+                # the hub has no bytes at that offset (it restarted, or the offset is old): a kept reader starts
+                # again at what the hub keeps; any other reader ends
+                return $self->_end_read unless $self->{keep};
+                $self->{from} = undef;
+                return $self->_read;
+            }
             if (defined $q->{error} or $q->{code} != 200) {
-                return loop::timer($RETRY, sub { $self->_read }) if ++$self->{errors} < 5;
+                # a kept reader is never given up: the hub may be down for a while (a redeploy)
+                return loop::timer($RETRY, sub { $self->_read }) if $self->{keep} or ++$self->{errors} < 5;
                 log::error("mailbox $self->{key}/$self->{read}: the hub does not answer the read: ".($q->{error} // $q->{code}));
                 return $self->_end_read;
             }
