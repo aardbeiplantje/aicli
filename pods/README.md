@@ -79,7 +79,7 @@ or the command given (`bash`, `bash -c ...`). Two things for an agent's home (`A
 when `/work` is a mount point and `AI_AGENT_WORK` is not set, it sets `AI_AGENT_WORK=/work` (the agent's
 work directory; not in the Dockerfile, since without a mount `$AI_DIR/work` in the volume is the one to use);
 and when `AI_DIR` is not writable by the user (docker made a volume under it as root), it runs
-`sudo -n chown` on that one directory (not its contents), with a message on stderr; a failure is a message,
+`sudo -n chown` on that directory and on its `work` (not their contents, and not a mounted `work`), with a message on stderr; a failure is a message,
 and `ai.pl` then says what it cannot write.
 
 `run.sh` takes three more environment settings for an agent: `WORKSPACE_DIR` (the path in the container,

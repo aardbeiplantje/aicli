@@ -60,7 +60,7 @@ SH
 write_file("$bin/mountpoint", <<'SH', 0755);
 #!/bin/bash
 { printf 'mountpoint\001'; for a in "$@"; do printf '%s\001' "$a"; done; printf '\n'; } >> "$AICLI_STUB/calls" || exit 1
-[ "$2" = /work ] && [ -n "${STUB_MOUNT_WORK:-}" ]
+[ "$2" = "${STUB_MOUNT:-}" ] || { [ "$2" = /work ] && [ -n "${STUB_MOUNT_WORK:-}" ]; }
 SH
 write_file("$bin/sudo", <<'SH', 0755);
 #!/bin/bash
@@ -438,6 +438,20 @@ SKIP: {
     is($rc, 0, "sudo fails: still exit 0");
     like($out, qr/sudo -n chown of \Q$ro\E failed/, "with the message");
     chmod 0700, $ro or die "chmod $ro: $!";
+}
+# the work directory under it, which docker made as root for a mount: taken over too, unless it is a mount
+SKIP: {
+    skip "the unwritable work directory needs a user who is not root", 2 if $< == 0;
+    my $d = "$tmp/aidir-work";
+    File::Path::make_path("$d/work");
+    chmod 0500, "$d/work" or die "chmod $d/work: $!";
+    reset_calls();
+    run_script(script => $entry_sh, args => ['bash', '-c', 'true'], cwd => $proj, env => {%{base_env()}, AI_DIR => $d});
+    is_deeply([map {$_->[4]} grep { $_->[0] eq 'sudo' } calls()], ["$d/work"], "an unwritable work directory in AI_DIR: only that one is taken over");
+    reset_calls();
+    run_script(script => $entry_sh, args => ['bash', '-c', 'true'], cwd => $proj, env => {%{base_env()}, AI_DIR => $d, STUB_MOUNT => "$d/work"});
+    ok(!scalar(grep { $_->[0] eq 'sudo' } calls()), "a mounted one is the host's: left alone");
+    chmod 0700, "$d/work" or die "chmod $d/work: $!";
 }
 # a writable AI_DIR: no sudo
 reset_calls();

@@ -37,12 +37,16 @@ fi
 # docker as root, and ai.pl could not write agent.json there. Take over that one directory
 # (not its contents) with sudo, when we cannot write it. A failure is a message only: ai.pl
 # then says what it cannot write.
+# The same for its work directory (docker made that one too, for the mount), but never for a
+# directory of the host that is mounted there.
 aidir=${AI_DIR:-$HOME/.aicli}
-if [ -d "$aidir" ] && [ ! -w "$aidir" ]; then
-    echo "entrypoint: $aidir is not writable by $(id -un) (owner uid $(stat -c %u "$aidir" 2>/dev/null || echo '?')); taking it over with sudo" >&2
-    sudo -n chown "$(id -u):$(id -g)" "$aidir" \
-        || echo "entrypoint: sudo -n chown of $aidir failed; ai.pl will say what it cannot write" >&2
-fi
+for d in "$aidir" "$aidir/work"; do
+    if [ -d "$d" ] && [ ! -w "$d" ] && ! mountpoint -q "$d"; then
+        echo "entrypoint: $d is not writable by $(id -un) (owner uid $(stat -c %u "$d" 2>/dev/null || echo '?')); taking it over with sudo" >&2
+        sudo -n chown "$(id -u):$(id -g)" "$d" \
+            || echo "entrypoint: sudo -n chown of $d failed; ai.pl will say what it cannot write" >&2
+    fi
+done
 
 # the arguments: none is ai.pl (the chat); options (-x, --flag ..., --agent) are ai.pl's;
 # anything else is run as a command (bash, bash -c ..., arduino-cli ...)
