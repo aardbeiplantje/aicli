@@ -7,7 +7,9 @@ package worker;
 # The socket carries one JSON object per line:
 #   master -> worker: {"text": "..."}, {"audio": "base64 WAV", "asr": "model", "lang": "code"}, {"model": "provider/id"},
 #                     {"thinking": "level"}, {"account": {"settings": {...}, "position": {...}}}, {"models": 1},
-#                     {"state": 1}, {"abort": 1}, {"rewind": N}
+#                     {"state": 1}, {"abort": 1}, {"rewind": N},
+#                     {"helpers": 1|0}, {"is_helper": "name"}, {"helper_result": {id, text|error}},
+#                     {"helper_progress": {id, text}}  (helpers.pm: a helper's task and its answers)
 #   worker -> master: {"event": "text", "data": {"text": "..."}}, ...
 # The events are the ones of the web page (ui::publish). The worker ends when
 # the master closes the socket: after its turn, or at once when a turn runs.

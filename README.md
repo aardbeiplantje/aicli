@@ -770,6 +770,26 @@ In the web interface the chat has two tools, for a project of an account with a 
 the tool, the arguments as a JSON object). The session picks the agent on each call. The output of a
 call is the result (cut at 64 KB); an exit code other than 0 is an error with the output.
 
+### Helpers
+
+A chat of a project on an account can give a task to a helper. A helper is another session of the same project, with its own
+history, files and checkout. It runs on this server, or on an agent of the account (`ai.pl --agent`). The chat goes on
+meanwhile, and the helper's report comes back into the chat as the result of the task.
+
+You do nothing but enrol the agent. The chat decides when to use a helper. Say what you want in the chat, for example:
+
+- "check that the firmware still builds" (the chat gives it to a helper `builds` at the machine that has the checkout)
+- "build it again on the ROCm box" (a machine named by its name or a part of it, or by a tag)
+- "why did the build fail yesterday?" (the chat reads the helper's history)
+
+The machines are chosen like this: a machine named is used, and a helper keeps its own machine. With none named, the one
+connected agent is used. When several agents are connected and none is named, the chat is told the list and names one.
+A helper's task is queued when the helper is busy, one at a time, at most ten waiting. A stopped agent fails its running task
+with the reason; the helper's history is kept, and the next task goes on in it. A task that runs longer than
+`AI_HELPER_TIMEOUT` seconds (7200 by default) is stopped.
+
+A new session of the same project finds the helpers, and their last tasks and reports, with the tool `helpers`.
+
 ## The public address (nginx, TLS)
 
 `docker-compose.yaml` runs `broker`, `agent`, `searxng`, `proxy`, and `nginx`. nginx has the

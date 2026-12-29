@@ -285,7 +285,7 @@ device's own.
 
 ### Plan: helpers (the chat stays here, the agents work for it)
 
-Status: a plan (2026-12-29, the user's direction), nothing of it is built. It replaced a first plan the same day, in which
+Status: stage 1 is built (2026-12-29, see "Built" under stage 1); stages 2 to 4 are a plan. It replaced a first plan the same day, in which
 the chat itself moved from machine to machine (see "Not chosen" below).
 
 **The idea.** The user talks to one chat, and it always runs on this server. When a part of the work belongs on another
@@ -335,6 +335,17 @@ wakes the chat, which tells the user the result. Later: "why did it fail yesterd
 - The account's settings (time zone, units, the chosen models) and the thinking level go to the agent at the open: missing today.
 - Done when: "clone this repository on the agent and build it" works from the main chat with nothing chosen in a menu, a second task
   the next day uses the same checkout, and the main chat did other work meanwhile.
+
+*Built (helpers.pm; AGENTS.md "Helpers"):* the tools `helper` (a job) and `helpers` (the list, a name, a search); the master picks
+the place, keeps each helper's file and its last 20 tasks, queues (one running, ten waiting), starts the turn, ends the task
+with the helper's last answer after its task's message (or its last failure), fails the tasks of a worker that goes away, and
+stops a task at AI_HELPER_TIMEOUT. The account's settings and the thinking level go to an agent at its open. t/222 (94 checks)
+covers the master and the worker side with stand-ins.
+
+*Not built yet (stage 1):* t/223 (the two agents end to end, the page), the page's session select ("helper NAME (place)"), the
+page's stream for a helper's files (a picture a helper makes is not shown on the page yet), the first message of a remote
+worker is the hello after its mirror, and the page's stop of a helper's task. Not verified by a run: a helper on an agent (the
+remote path of `_worker_for`) and the thinking route on a session on an agent.
 
 **Stage 2. It picks the machine by itself.** At its start an agent tells what it has (OS, processor, memory, GPU, compilers and tools
 found, attached devices, its tags, the version of ai.pl). `helpers` shows it, and a short line of it is in the tool's description, so

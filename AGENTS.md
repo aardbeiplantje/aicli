@@ -314,6 +314,16 @@ Lessons:
   "runs on" choice; `worker.pm` `_mirror_in`, `_use_model`): a project bound to an agent runs its chats on it, the
   master keeps a copy of each session's chat and meta, and the model of a session is kept on the master.
   `remote_hub.pm` "The internal host": `_master-<account>`, the master's own host, in memory only.
+- **Helpers** (`helpers.pm`, the master's side; `ai.pm` `package tools`: `helper_3e8a` and `helpers_c41d`, the worker's side;
+  `worker.pm` `_message` for `is_helper`, `helpers`, `helper_result`, `helper_progress`; `ui.pm` `_worker_for` (the place
+  of a helper's file, `_worker_hello`), `_worker_event` (the events `helper`, `tool`, `jobs`, `turn`, `failed`),
+  `_worker_gone`, `_idle_check`, `_remote_connect` (the account and the thinking to the agent), POST `/thinking`): a
+  helper is a session of the project, `helper-NAME-HEX`, with its file `helper` (its name, place, tasks and reports, kept by
+  the master only). A chat's `helper` tool is a job: the worker asks the master (the event `helper`, with the id of the
+  call), the master picks the place (`choose_place`), queues the task (at most 10 waiting, one running per helper), starts
+  the helper's turn and, when the helper's turn ends with nothing left (`check`), sends the report back as the job's result
+  (`helper_result`). A helper's worker going away fails its tasks (`worker_gone`). `ai::session_choices` marks the helpers
+  (`helper`) and the page's "newest session" choices leave them out. Stage 1 of PLAN.md "Plan: helpers".
 - **Remote agents** (`remote_hub.pm`, the broker's side; `remote_agent.pm` and `ai.pl --agent`,
   the agent's side; `remote_tools.pm`, the typed tools both check, see below; PLAN.md "remote agents"): a machine with devices runs `ai.pl --agent`,
   which polls the broker (`GET /agents/poll`, held up to 30 s) and posts each job's answer
@@ -1010,6 +1020,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/218_host_queue.t` | the web master's host of an account (`ui.pm` `_host_for`) with `$ui::BROKER_ASK`: one `host_token` request in flight per account, the other callers wait and are called back with its answer (the token or the error); a later caller is answered at once |
 | `t/220_version.t` | the version the agent logs at its start (`utils::version`): the image's file `version`, a git checkout's commit, else unknown |
 | `t/221_loop_latency.t` | a request starts at once with a curl module that has no timeout() (WWW::Curl, the images): ten in a row do not wait 0.2 s each, and an idle wait does not spin |
+| `t/222_helpers.t` | the helpers (`helpers.pm`) with stand-ins, no processes: the machine's choice (a name, a unique prefix or a tag, this server, the one connected agent, several or none: the error lists them, a helper keeps its place, a helper at the chat's place needs the machine named); the names and the machine words; the task made, queued, started and its report (the helper's last answer after its task's message); the same helper again; a task with no answer fails with the helper's last failure; the queue (one at a time, ten waiting); the worker gone; a cancel (waiting or running); the progress lines (one per 2 s, 120 characters); the events a worker may not send (another account's project, a helper's own chat, a bad id, a bad name, an empty or too big task, an unknown op); the list and the search; the hello; AI_HELPER_TIMEOUT; the worker's side (the job, its report as the result, the list) and the worker's messages |
 | `t/219_image_modules.t` | every local module the programs load (directly or through another) is in both COPY lines of the main `Dockerfile` and in `pods/Dockerfile`'s install line |
 | `t/215_remote_chat.t` | a chat on a device end to end: a broker, a tunnel host (`ai.pl --tunnel-host`, a fake provider), an agent with `--chat`, and the page's side (`remote_chat::open_session`): the session's answer comes back with its bash call run on the device, the project is in the agent's work directory, the device ends the session's worker when the page closes it |
 | `t/214_tunnel_host.t` | `ai.pl --tunnel-host` as a process: refused with `--ui` and with no provider, and a request through it to the chat's provider (AI_LOCAL_SERVER) |

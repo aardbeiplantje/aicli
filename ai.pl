@@ -1011,6 +1011,11 @@ Path to a system prompt file, instead of F<ai/$AI_PROMPT_TEMPLATE>.
 
 Start the session with an empty conversation and a fresh system prompt.
 
+=item B<AI_HELPER_TIMEOUT>
+
+The seconds a helper's task may run (7200 by default). A task that runs longer is stopped and fails in the chat that asked for
+it; the helper keeps its history. See README.md, "Helpers".
+
 =item B<AI_TOKENS>
 
 Maximum number of tokens for a completion. Default: 100000, 8192 with FastFlowLM
