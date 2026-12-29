@@ -285,7 +285,7 @@ device's own.
 
 ### Plan: helpers (the chat stays here, the agents work for it)
 
-Status: stages 1 and 2 are built (2026-12-29, see "Built" under stages 1 and 2); stages 3 and 4 are a plan. It replaced a first plan the same day, in which
+Status: stages 1, 2 and 3 are built (2026-12-29, see "Built" under each stage); stage 4 is a plan. It replaced a first plan the same day, in which
 the chat itself moved from machine to machine (see "Not chosen" below).
 
 **The idea.** The user talks to one chat, and it always runs on this server. When a part of the work belongs on another
@@ -364,10 +364,18 @@ a GPU word or a program names the one connected machine that has it, and the hel
 at a worker's start. Agents already have short names (the name given at enrollment, such as `strix`), one enrollment per machine and
 bound projects; a name a model can repeat is what they are. Still open: a nicer short name chosen by the user.
 
-**Stage 3. Files, without being asked.** Files named in the task go along, and files a helper reports come back into the project
-here and show on the page (the next free name: nothing is overwritten). In pieces through the hub with a checksum and a size limit.
-Source code goes by git. Pictures, sound, speech and 3D stay tools of the main chat, which runs here: "generate me a picture" works as
-it always did, and the result can go to a helper as a file.
+**Stage 3. Files, without being asked.** *Built (2026-12-29, `helper_files.pm`):* the helper tool takes `files` (paths of the
+project, comma separated): they go to the helper's `uploads/` before its turn, and a file that cannot be sent fails the call with
+its reason. A report ends with a `Files: path, path` line (or a list under `Files:`), and the files a helper's tools made while the
+task ran are added: they are copied into the chat's `uploads/` before the report is given, and the report ends with "Files here: ...".
+On the same place (both on this server) nothing is copied. The copy is the master's: piece by piece (256 KB, one in flight), with
+a checksum, 64 MB a file, 10 files and 200 MB a task each way, 60 s without a piece ends it; the destination keeps the file under the
+next free name with link(), and its temporary file goes when the transfer fails or is abandoned. Still open: a file of a helper on
+this server for a chat on an agent is copied into the agent's project only when the chat's place is that agent (the tests cover
+strix and pi); the page does not show the transfers' progress except as the task's progress lines; a file over 64 MB is not
+sent. `pods/Dockerfile`'s AICLI_REF is still the stage-2 commit, which has no `helper_files.pm`: t/189 checks 6 and 7 fail until the
+pin moves to the commit that has it. Source code goes by git. Pictures, sound, speech and 3D stay tools of the main chat, which runs here: "generate me a picture"
+works as it always did, and the result can go to a helper as a file.
 
 **Stage 4. The page.** The helpers stand under the project's session, with their machine and what they do now. A click opens the
 helper's own conversation, live, and the user can write in it. The main chat is told what was said there.

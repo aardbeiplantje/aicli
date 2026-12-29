@@ -836,6 +836,15 @@ with the reason; the helper's history is kept, and the next task goes on in it. 
 
 A new session of the same project finds the helpers, and their last tasks and reports, with the tool `helpers`.
 
+Files go both ways (`helper_files.pm`). The helper tool's `files` names files of the project (comma separated) that the helper
+needs: they are copied into its `uploads/` before its turn, and a file that cannot be sent fails the call with its path and the
+reason. The helper's report ends with a line `Files: path, path` (or a list under `Files:`), and the files its tools made during
+the task count too: they are copied into the chat's `uploads/` and the report ends with `Files here: uploads/name (size)`. A
+copy goes piece by piece (256 KB, one at a time) with a checksum; a file is 64 MB at most, a task has 10 files and 200 MB each way,
+and a copy with no piece for 60 seconds ends. The destination keeps a file under the next free name and never overwrites one;
+names are cleaned to their last part, and links and `.git` are not sent. Chat and helper on the same place share the project's
+directory, so nothing is copied.
+
 ## The public address (nginx, TLS)
 
 `docker-compose.yaml` runs `broker`, `agent`, `searxng`, `proxy`, and `nginx`. nginx has the
