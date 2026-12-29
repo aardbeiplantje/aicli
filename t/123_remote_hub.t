@@ -257,6 +257,44 @@ like($@, qr/its token/, "a token hash that is not sha256 is refused");
     $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => [], project => 'a/b'})}, $c->{send}, 1000);
     is($c->{got}[0][0], 400, "a bad project name is refused");
 
+    # what the machine has (about, stage 2): kept, cleared by a start without one, each refusal named
+    my $good = {os => 'Debian GNU/Linux 13 (trixie)', arch => 'x86_64', cpu => 'AMD RYZEN AI MAX+ 395', cores => 32,
+        memory_gb => 125, gpu => ['gfx1151'], programs => ['gcc', 'hipcc'], devices => ['ttyACM0'], version => 'd90028847c0b 2026-12-29'};
+    $c = conn();
+    $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => [], about => $good})}, $c->{send}, 1000);
+    is($c->{got}[0][0], 200, "an about: ok");
+    is_deeply($h->agents_of('acme')->[0]{about}, $good, "agents_of gives the about");
+    $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => []})}, $c->{send}, 1000);
+    is($h->agents_of('acme')->[0]{about}, undef, "a start without an about clears it");
+    my @bad = (
+        [{nope => 1}, 'an unknown key'],
+        [{cores => 'many'}, 'a cores that is not a number'],
+        [{memory_gb => 1.5}, 'a memory with a fraction'],
+        [{cpu => 'x' x 81}, 'a string of 81 characters'],
+        [{os => 'Debian "13"'}, 'a string with a quote'],
+        [{gpu => 'gfx1151'}, 'a list that is a string'],
+        [{programs => [map {"p$_"} 1 .. 41]}, 'a list of 41 items'],
+        [{devices => ['x' x 41]}, 'an item of 41 characters'],
+        [{programs => ['gcc;rm']}, 'an item with a semicolon'],
+        [{version => ['a']}, 'a string that is a list'],
+        [{gpu => [map {'a' x 40} 1 .. 40], programs => [map {'b' x 40} 1 .. 40], devices => [map {'c' x 40} 1 .. 40]}, 'more than 4 KB'],
+    );
+    for my $case (@bad) {
+        $c = conn();
+        $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => [], about => $case->[0]})}, $c->{send}, 1000);
+        is($c->{got}[0][0], 400, "an about with $case->[1] is refused");
+    }
+    is_deeply($h->agents_of('acme')->[0]{about}, undef, "a refused about keeps none");
+    $h->http({method => 'POST', path => '/agents/tools', headers => {authorization => "Bearer $a1c->{token}"}, body => $J->encode({tools => [], about => $good})}, $c->{send}, 1000);
+    my ($ok, $why) = remote_hub::check_about(undef);
+    ok(!defined $ok && !defined $why, "no about: none, no reason");
+    ($ok, $why) = remote_hub::check_about([1]);
+    like($why, qr/object/, "a list is not an about");
+    ($ok, $why) = remote_hub::check_about({gpu => ['gfx1151'], cores => 32});
+    is_deeply($ok, {gpu => ['gfx1151'], cores => 32}, "a checked about keeps its known keys");
+    ($ok) = remote_hub::check_about({gpu => []});
+    is_deeply($ok, {gpu => []}, "an empty list is kept as it is");
+
     # the machines of the user, and the names of its agents
     my $ms = $h->machines_of('acme');
     is_deeply([map {$_->{name}} @$ms], ['box'], "the user's machines");

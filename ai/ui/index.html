@@ -1220,6 +1220,15 @@
       machinelist.appendChild(li);
     });
   }
+  // an agent's about in short words (remote_hub.pm check_about): the GPUs, the cores, the memory, the OS
+  function aboutShort(ab) {
+    var p = (ab.gpu || []).slice();
+    if (ab.cores != null) p.push(ab.cores + " cores");
+    if (ab.memory_gb != null) p.push(ab.memory_gb + " GB");
+    var os = String(ab.os || "").replace(/\s*\(.*?\)/g, "").replace(/\s*GNU\/Linux/, "").trim();
+    if (os) p.push(os);
+    return p.join(", ");
+  }
   function setAgents(d) {
     agentlist.textContent = "";
     setMachines(d);
@@ -1228,7 +1237,8 @@
     (d.agents || []).forEach(function (a) {
       var li = document.createElement("li");
       var label = document.createElement("span");
-      label.textContent = a.name + "  " + (a.tags || []).join(", ") + (a.project ? "  (checkout of " + a.project + ")" : "");
+      label.textContent = a.name + (a.about ? "  " + aboutShort(a.about) : "") + "  " + (a.tags || []).join(", ")
+        + (a.project ? "  (checkout of " + a.project + ")" : "");
       var btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = "revoke";

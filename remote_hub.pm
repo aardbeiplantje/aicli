@@ -296,13 +296,54 @@ sub enroll {
 }
 
 # the agents a user enrolled: name, tags, when, and online (1 when it has a poll held or polled lately)
+# An agent's about (remote_agent.pm about): what the machine has. Known keys only; strings of at most 80 characters of
+# [A-Za-z0-9 ._+()/@,:-] (the text reaches a model's prompt); lists of at most 40 items of at most 40 characters; numbers
+# for cores and memory; at most 4 KB in all. Returns (about), (undef) for none, or (undef, reason) when refused.
+our $ABOUT_WORD = qr{\A[A-Za-z0-9 ._+()/@,:-]{1,80}\z};
+our $ABOUT_ITEM = qr{\A[A-Za-z0-9 ._+()/@,:-]{1,40}\z};
+our %ABOUT_KEYS = map {($_ => 1)} qw(os arch cpu cores memory_gb gpu programs devices version);
+
+sub check_about {
+    my ($a) = @_;
+    return (undef) unless defined $a;
+    return (undef, 'the about is an object of the known keys') unless ref $a eq 'HASH';
+    for my $k (sort keys %$a) {
+        return (undef, "the about has no key $k") unless $ABOUT_KEYS{$k};
+    }
+    my %out;
+    for my $k (qw(os arch cpu version)) {
+        next unless defined $a->{$k};
+        return (undef, "the about $k is a string of letters, digits and . _ + ( ) / \@ , : - (80 at most)")
+            if ref $a->{$k} or $a->{$k} !~ $ABOUT_WORD;
+        $out{$k} = $a->{$k};
+    }
+    for my $k (qw(cores memory_gb)) {
+        next unless defined $a->{$k};
+        return (undef, "the about $k is a whole number") if ref $a->{$k} or $a->{$k} !~ m/\A\d{1,7}\z/;
+        $out{$k} = 0 + $a->{$k};
+    }
+    for my $k (qw(gpu programs devices)) {
+        next unless defined $a->{$k};
+        return (undef, "the about $k is a list") unless ref $a->{$k} eq 'ARRAY';
+        return (undef, "the about $k has more than 40 items") if @{$a->{$k}} > 40;
+        for my $item (@{$a->{$k}}) {
+            return (undef, "the about $k has an item of letters, digits and . _ + ( ) / \@ , : - (40 at most)")
+                if ref $item or !defined $item or $item !~ $ABOUT_ITEM;
+        }
+        $out{$k} = [@{$a->{$k}}];
+    }
+    return (undef, 'the about is more than 4 KB') if length($JSON->encode(\%out)) > 4096;
+    return (%out ? \%out : undef);
+}
+
 sub agents_of {
     my ($self, $user) = @_;
     my $now = time;
     return [map {{name => $_, tags => [@{$self->{agents}{$_}{tags}}], enrolled => $self->{agents}{$_}{enrolled},
             online => ($self->_online($_, $now) ? 1 : 0), started => ($self->{started}{$_} // 0),
             (defined $self->{agents}{$_}{machine} ? (machine => $self->{agents}{$_}{machine}) : (machine => undef)),
-            (defined $self->{agents}{$_}{project} ? (project => $self->{agents}{$_}{project}) : (project => undef))}}
+            (defined $self->{agents}{$_}{project} ? (project => $self->{agents}{$_}{project}) : (project => undef)),
+            (defined $self->{agents}{$_}{about} ? (about => $self->{agents}{$_}{about}) : (about => undef))}}
         grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq ($user // '')
             and !$self->{agents}{$_}{internal}} sort keys %{$self->{agents}}];
 }
@@ -409,8 +450,12 @@ sub http {
         my $project = $r->{project};
         return $send->(400, _err('the project is a name of letters, digits, "." "_" or "-"'))
             if defined $project and (ref($project) or $project !~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/);
+        # what the machine has: optional, checked, cleared by a start without one
+        my ($about, $why) = check_about($r->{about});
+        return $send->(400, _err($why)) if defined $why;
         $self->{agents}{$name}{tools} = $tools;
         $self->{agents}{$name}{project} = $project;
+        $self->{agents}{$name}{about} = $about;
         # the agent announces its tools at each start: the time of the announcement is its start (the master
         # checks it, see "A lost agent" in the README)
         $self->{started}{$name} = $now;

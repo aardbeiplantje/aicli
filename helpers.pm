@@ -60,18 +60,58 @@ sub machine_word {
 
 sub _label { my ($place) = @_; return length($place // '') ? $place : 'this server' }
 
+# an agent's about (remote_hub.pm check_about) in short words: the OS without its codename, the GPUs, the cores, the memory
+sub _os_short {
+    my ($os) = @_;
+    (my $o = $os // '') =~ s/\s*\(.*?\)//g;
+    $o =~ s/\s*GNU\/Linux//;
+    $o =~ s/^\s+|\s+$//g;
+    return $o;
+}
+
+# the about of an agent as words: "connected, gfx1151, 32 cores, 125 GB, Debian 13, has gcc cmake hipcc, tags: regular"
+sub _short {
+    my ($a, $project) = @_;
+    my $ab = $a->{about} // {};
+    my @tags = @{$a->{tags} // []};
+    my @w = ($a->{online} ? 'connected' : 'not connected');
+    push @w, @{$ab->{gpu} // []};
+    push @w, "$ab->{cores} cores" if defined $ab->{cores};
+    push @w, "$ab->{memory_gb} GB" if defined $ab->{memory_gb};
+    my $os = _os_short($ab->{os});
+    push @w, $os if length $os;
+    push @w, 'has '.join(' ', @{$ab->{programs}}) if @{$ab->{programs} // []};
+    push @w, 'tags: '.join(', ', @tags) if @tags;
+    push @w, "has the checkout of $a->{project}"
+        if defined $a->{project} and defined $project and length $project and $a->{project} eq $project;
+    return join(', ', @w);
+}
+
 # the machines as the page and the model read them: this server, then the agents of the account
 sub machines_text {
     my ($agents, $project) = @_;
     my @lines = ("this server: here");
-    for my $a (sort {$a->{name} cmp $b->{name}} @{$agents // []}) {
-        my @tags = @{$a->{tags} // []};
-        push @lines, "$a->{name}: ".($a->{online} ? 'connected' : 'not connected')
-            .(@tags ? ', tags: '.join(', ', @tags) : '')
-            .((defined $a->{project} and defined $project and length $project and $a->{project} eq $project)
-                ? ", has the checkout of $a->{project}" : '');
-    }
+    push @lines, "$_->{name}: "._short($_, $project) for sort {$a->{name} cmp $b->{name}} @{$agents // []};
     return join("\n", @lines);
+}
+
+# the connected machines for the helper tool's text (sent once at a worker's start): "strix (gfx1151, 32 cores; gcc
+# cmake hipcc; has the checkout of this project)"; the worker keeps at most five and 600 characters of them
+sub machine_lines {
+    my ($agents, $project) = @_;
+    my @out;
+    for my $a (sort {$a->{name} cmp $b->{name}} grep {$_->{online}} @{$agents // []}) {
+        my $ab = $a->{about} // {};
+        my @head = (@{$ab->{gpu} // []});
+        push @head, "$ab->{cores} cores" if defined $ab->{cores};
+        my @tail;
+        push @tail, join(' ', @{$ab->{programs}}) if @{$ab->{programs} // []};
+        push @tail, 'has the checkout of this project'
+            if defined $a->{project} and defined $project and length $project and $a->{project} eq $project;
+        my $in = join('; ', grep {length} (join(', ', @head), @tail));
+        push @out, length $in ? "$a->{name} ($in)" : $a->{name};
+    }
+    return \@out;
 }
 
 # the place a machine word names: '' for this server, else an agent's name (exact, then a unique prefix of at least 4
@@ -90,6 +130,11 @@ sub named_place {
     my @tag = grep {my $a = $_; grep {lc $_ eq $word} @{$a->{tags} // []}} @$agents;
     return $tag[0]{name} if @tag == 1;
     return (undef, "the machine '$word' is not unique (its tags match ".join(', ', map {$_->{name}} @tag).")") if @tag > 1;
+    # a GPU word or a program of exactly one connected agent (what the agent announced about itself)
+    my @hw = grep {my $a = $_; $a->{online} and grep {lc $_ eq $word}
+        @{($a->{about} // {})->{gpu} // []}, @{($a->{about} // {})->{programs} // []}} @$agents;
+    return $hw[0]{name} if @hw == 1;
+    return (undef, "the machine '$word' is not unique (it has it: ".join(', ', map {$_->{name}} @hw).")") if @hw > 1;
     return (undef, "there is no machine '$word'");
 }
 
@@ -128,8 +173,8 @@ sub choose_place {
 
 sub machines_hint {
     my ($agents) = @_;
-    my @c = map {$_->{name}.($_->{online} ? '' : ' (not connected)')} sort {$a->{name} cmp $b->{name}} @{$agents // []};
-    return 'machines: this server'.(@c ? ', '.join(', ', @c) : '');
+    my @c = map {"$_->{name}: "._short($_)} sort {$a->{name} cmp $b->{name}} @{$agents // []};
+    return 'machines: this server'.(@c ? '; '.join('; ', @c) : '');
 }
 
 # --- the helper's file and its sessions ------------------------------------------------------------------------------
@@ -684,7 +729,15 @@ sub hello {
     return ui::_send_to($s, {helpers => 0, is_helper => $rec->{name}}) if $rec;
     my ($rel, $account) = _account_of($s);
     return ui::_send_to($s, {helpers => 0}) unless defined $account;
-    return ui::_send_to($s, {helpers => 1, place => ui::_agent_of_project($rel) // '', services => services()});
+    my $sent = ui::_send_to($s, {helpers => 1, place => ui::_agent_of_project($rel) // '', services => services()});
+    # the connected machines, once, for the helper tool's text (a worker that never gets them works without them)
+    my $proj = (split m{/}, $rel, 2)[1];
+    _with_agents($account, sub {
+        my ($agents) = @_;
+        return unless $agents;
+        ui::_send_to($s, {machines => machine_lines($agents, $proj)});
+    });
+    return $sent;
 }
 
 1;

@@ -17,6 +17,7 @@ use JSON::XS ();
 use MIME::Base64 ();
 use File::Path ();
 use POSIX ();
+use Time::HiRes ();
 use utils ();
 use remote_tools ();
 
@@ -78,8 +79,127 @@ sub start {
     _make_dir($self->{work});
     _say("project $self->{bound} is the directory $self->{work}") if defined $self->{bound};
     _say("agent $self->{name} asks $self->{url}, work in $self->{work}, tools: ".join(', ', sort keys %{$self->{tools}}));
+    $self->{about} = about();
     $self->_announce();
     return $self;
+}
+
+# What this machine has, for the broker and the model: read cheaply (each probe optional; a probe that fails leaves its part
+# out), no host name, no user name, no path, no address, no environment. A string the broker would refuse (see
+# remote_hub.pm check_about) is left out here. Returns a hash ref, or undef when nothing was read.
+our $ABOUT_WORD = qr{\A[A-Za-z0-9 ._+()/@,:-]{1,80}\z};
+our @ABOUT_PROGRAMS = qw(gcc clang cmake make ninja cargo go node python3 perl java gradle adb arduino-cli nrfutil hipcc docker git openscad);
+
+sub _slurp {
+    my ($path) = @_;
+    my $fh;
+    unless (open($fh, '<', $path)) {
+        log::info("about: cannot read $path: $!") unless $!{ENOENT};
+        return undef;
+    }
+    local $/;
+    my $text = <$fh>;
+    log::info("about: cannot read $path: $!") unless defined $text;
+    close($fh) or log::info("about: cannot close $path: $!");
+    return $text;
+}
+
+# a program on PATH: its path, or undef
+sub _on_path {
+    my ($prog) = @_;
+    for my $dir (split /:/, $ENV{PATH} // '') {
+        next unless length $dir;
+        return "$dir/$prog" if -f "$dir/$prog" and -x _;
+    }
+    return undef;
+}
+
+# AMD: gfx_target_version 110501 is gfx1151 (major, minor and step; the step in hex)
+sub _gfx_word {
+    my ($v) = @_;
+    return sprintf('gfx%d%x%x', int($v / 10000), int($v / 100) % 100, $v % 100);
+}
+
+# the lines a program prints within $secs: it is killed (by its PID) when it takes longer; () on a failure
+sub _run_limited {
+    my ($prog, $secs, @args) = @_;
+    my $pid = open(my $ph, '-|', $prog, @args);
+    unless (defined $pid) {
+        log::info("about: cannot run $prog: $!");
+        return ();
+    }
+    my @lines;
+    my $done = eval {
+        local $SIG{ALRM} = sub { die "limit\n" };
+        Time::HiRes::ualarm($secs * 1_000_000);
+        @lines = <$ph>;
+        Time::HiRes::ualarm(0);
+        1;
+    };
+    Time::HiRes::ualarm(0);
+    unless ($done) {
+        kill('KILL', $pid) or log::info("about: cannot kill $prog ($pid): $!");
+        waitpid($pid, 0) or log::info("about: cannot wait for $prog ($pid): $!");
+        return ();
+    }
+    close($ph) or log::info("about: $prog gave no GPU names (exit ".($? >> 8).")");
+    return @lines;
+}
+
+sub _gpus {
+    my @gpus;
+    if (-e '/dev/kfd' and -r '/dev/kfd' and -w '/dev/kfd') {
+        for my $f (sort glob('/sys/class/kfd/kfd/topology/nodes/*/properties')) {
+            my $text = _slurp($f) // next;
+            my ($v) = $text =~ m/^gfx_target_version\s+(\d+)/m;
+            next unless defined $v and $v > 0;
+            my $w = _gfx_word($v);
+            push @gpus, $w unless grep {$_ eq $w} @gpus;
+        }
+    }
+    if (defined(my $smi = _on_path('nvidia-smi'))) {
+        for my $n (_run_limited($smi, 1.5, '--query-gpu=name', '--format=csv,noheader')) {
+            (my $w = lc($n // '')) =~ s/^\s+|\s+$//g;
+            $w =~ s/\s+/-/g;
+            push @gpus, substr($w, 0, 40) if length $w and $w =~ m/\A[a-z0-9._+-]+\z/;
+        }
+    }
+    return [@gpus[0 .. ($#gpus < 39 ? $#gpus : 39)]];
+}
+
+sub about {
+    my %a;
+    my $osrel = _slurp('/etc/os-release');
+    if (defined $osrel and $osrel =~ m/^PRETTY_NAME="?([^"\n]*)"?/m) { $a{os} = $1 }
+    my (undef, undef, undef, undef, $machine) = POSIX::uname();
+    $a{arch} = $machine if defined $machine;
+    my $cpuinfo = _slurp('/proc/cpuinfo');
+    if (defined $cpuinfo) {
+        my ($model) = $cpuinfo =~ m/^model name\s*:\s*(.*?)\s*$/m;
+        $a{cpu} = $model if defined $model;
+        my $n = () = $cpuinfo =~ m/^processor\s*:/mg;
+        $a{cores} = $n if $n;
+    }
+    my $meminfo = _slurp('/proc/meminfo');
+    if (defined $meminfo and $meminfo =~ m/^MemTotal:\s+(\d+)\s+kB/m) { $a{memory_gb} = int($1 / 1048576 + 0.5) }
+    my $gpus = _gpus();
+    $a{gpu} = $gpus if @$gpus;
+    my @progs = grep {defined _on_path($_)} @ABOUT_PROGRAMS;
+    $a{programs} = \@progs if @progs;
+    my @devs = sort map {m{([^/]+)\z} ? $1 : ()} (glob('/dev/ttyUSB*'), glob('/dev/ttyACM*'));
+    $a{devices} = \@devs if @devs;
+    my $version = utils::version();
+    $a{version} = $version if defined $version;
+    # the strings a broker would refuse are left out (the list keeps the others)
+    for my $k (qw(os arch cpu version)) {
+        delete $a{$k} if defined $a{$k} and $a{$k} !~ $ABOUT_WORD;
+    }
+    for my $k (qw(gpu programs devices)) {
+        next unless defined $a{$k};
+        my @ok = grep {m/\A[A-Za-z0-9 ._+()\/@,:-]{1,40}\z/} @{$a{$k}};
+        if (@ok) { $a{$k} = \@ok } else { delete $a{$k} }
+    }
+    return %a ? \%a : undef;
 }
 
 # the public form of the tools (name, description, parameters: no program, no flags) to the broker
@@ -87,7 +207,9 @@ sub _announce {
     my ($self) = @_;
     my @public = map {remote_tools::public_of($self->{tools}{$_})} sort keys %{$self->{tools}};
     # the bound project (its name) goes with the tools; a start without one clears it at the broker
-    my $body = $JSON->encode({tools => \@public, (defined $self->{bound} ? (project => $self->{bound}) : ())});
+    # what the machine has (about): read once at the start, sent with the tools; no about when none could be read
+    my $body = $JSON->encode({tools => \@public, (defined $self->{bound} ? (project => $self->{bound}) : ()),
+        (defined $self->{about} ? (about => $self->{about}) : ())});
     loop::http(method => 'POST', url => $self->{url} . '/agents/tools', data => $body,
         headers => $self->_headers("Content-Type: application/json"), timeout => 60, pin => $self->{pin},
         on_done => sub {

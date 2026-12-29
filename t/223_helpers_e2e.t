@@ -329,8 +329,9 @@ ok(helper_file('sb') && helper_file('sb')->{place} eq 'strix', "the strix helper
 
 # --- 4. no machine named, two agents connected: the error lists the machines ------------------------------------------
 is(use_helper('newone', 'none', "write x.txt"), 202, "a helper with no machine named");
-ok(wait_chat($chat, qr/several machines are connected: name one with machine \(machines: this server, pi, strix\)/, 60),
-    "the error lists the machines") or diag(slurp($chat) =~ s/\n/ | /gr);
+# the machines with what each has (the agent's about, stage 2): the cores of each agent show in the list
+ok(wait_chat($chat, qr/several machines are connected: name one with machine \(machines: this server; pi: connected, [^;)]*cores[^;)]*; strix: connected, [^;)]*cores/, 60),
+    "the error lists the machines with their cores") or diag(slurp($chat) =~ s/\n/ | /gr);
 ok(!helper_dir('newone'), "and no helper was made for it");
 
 # --- 5. the thinking level and the time zone reach the agent; a chat bound to strix uses helpers here and on pi -----

@@ -151,7 +151,7 @@ is($p, '', 'here is this server');
 is($p, 'strix', 'none is not a machine: the one connected agent is chosen');
 (my $np, $e) = helpers::choose_place('nowhere', \@agents, '', undef, 'builds');
 ok(!defined $np, 'an unknown machine is refused');
-like($e // '', qr/there is no machine 'nowhere'.*machines: this server, pi/, 'the refusal lists the machines');
+like($e // '', qr/there is no machine 'nowhere'.*machines: this server; pi: connected/, 'the refusal lists the machines');
 (undef, $e) = helpers::choose_place('pi-zero', \@agents, '', undef, 'builds');
 like($e // '', qr/not unique/, 'an ambiguous tag or prefix is refused, with the names');
 (undef, $e) = helpers::choose_place('pi-old', \@agents, '', undef, 'builds');
@@ -348,8 +348,9 @@ is(ref sent_to('chat-a')->[0]{services}, 'ARRAY', 'and what this server can do')
     no warnings 'redefine';
     local *ui::_agent_of_project = sub { 'strix' };
     local *tools::available = sub { $_[0] eq 'generate_image' or $_[0] eq 'search' };
+    clear_sent();
     helpers::hello('chat-a');
-    my $m = sent_to('chat-a')->[-1];
+    my ($m) = grep {exists $_->{helpers}} @{sent_to('chat-a')};
     is($m->{place}, 'strix', 'a chat on an agent is told its place');
     is_deeply($m->{services}, ['pictures', 'web search'], 'the services are the ones whose tools this server has');
 }
@@ -547,6 +548,68 @@ is(helpers::running($hs), 0, 'B3: and the task is over');
     my $text = helpers::machines_text(\@bound, 'alpha');
     like($text, qr/strix: connected, tags: arduino, has the checkout of alpha/, "the machines text says which has the checkout");
     unlike($text, qr/pi: connected[^\n]*checkout/, "and not the others");
+}
+
+# --- the machines' about (stage 2): the short form, a GPU or a program names the machine, the machines text ----------
+{
+    my $strix = {name => 'strix', online => 1, tags => ['regular'], project => 'alpha', about => {gpu => ['gfx1151'],
+        cores => 32, memory_gb => 125, os => 'Debian GNU/Linux 13 (trixie)', programs => ['gcc', 'cmake', 'hipcc', 'python3']}};
+    my $pi = {name => 'pi', online => 1, tags => ['arm'], about => {programs => ['gcc', 'nrfutil'], cores => 4}};
+    my $off = {name => 'old', online => 0, tags => [], about => {gpu => ['gfx90a']}};
+    is(helpers::_short($strix, 'alpha'),
+        'connected, gfx1151, 32 cores, 125 GB, Debian 13, has gcc cmake hipcc python3, tags: regular, has the checkout of alpha',
+        'the short form of an agent: GPU, cores, memory, OS, programs, tags and the checkout');
+    is(helpers::_short($pi, 'alpha'), 'connected, 4 cores, has gcc nrfutil, tags: arm', 'a short form without a GPU or a checkout');
+    is(helpers::_short({name => 'bare', online => 0, tags => []}, ''), 'not connected', 'an agent with no about is only its state');
+    is(helpers::machine_lines([$strix, $pi, $off], 'alpha')->[1],
+        'strix (gfx1151, 32 cores; gcc cmake hipcc python3; has the checkout of this project)',
+        'the machine line for the helper tool: connected machines only, the checkout named as this project');
+    is_deeply(helpers::machine_lines([$off], 'alpha'), [], 'no machine line for a machine not connected');
+    is(helpers::machine_lines([{name => 'bare', online => 1}], '')->[0], 'bare', 'a connected machine with no about is its name');
+    like(helpers::machines_hint([$strix, $pi]), qr/\Amachines: this server; pi: connected, 4 cores/, 'the machine list of a refusal has the short form');
+    like(helpers::machines_text([$strix], 'alpha'), qr/^strix: connected, gfx1151, 32 cores.*checkout of alpha$/m, 'the machines text of helpers shows the short form');
+
+    my @two = ($strix, $pi);
+    my ($p) = helpers::choose_place('gfx1151', \@two, '', undef, 'builds');
+    is($p, 'strix', 'a GPU word names the one connected agent that has it');
+    ($p) = helpers::choose_place('hipcc', \@two, '', undef, 'builds');
+    is($p, 'strix', 'a program name names the one connected agent that has it');
+    my (undef, $e) = helpers::choose_place('gfx90a', [$off, $pi], '', undef, 'builds');
+    like($e // '', qr/there is no machine 'gfx90a'/, 'a GPU word of a machine not connected does not name it');
+    my $pi2 = {name => 'pi2', online => 1, tags => [], about => {programs => ['gcc']}};
+    (undef, $e) = helpers::choose_place('gcc', [$pi, $pi2], '', undef, 'builds');
+    like($e // '', qr/the machine 'gcc' is not unique \(it has it: pi, pi2\)/, 'a program of two connected agents is refused with both names');
+    ($p) = helpers::choose_place('pi', [$pi, $pi2], '', undef, 'builds');
+    is($p, 'pi', 'a name still wins over a program word');
+}
+{
+    my $strix = {name => 'strix', online => 1, tags => [], project => 'alpha', about => {gpu => ['gfx1151'], cores => 32}};
+    my $pi = {name => 'pi', online => 1, tags => [], about => {programs => ['gcc']}};
+    local $AGENTS{acct1} = [$strix, $pi];
+    helpers::hello('chat-a');
+    my ($ml) = grep {exists $_->{machines}} @{sent_to('chat-a')};
+    ok($ml, 'a chat worker is sent the machines once, after its first message');
+    is_deeply($ml->{machines}, ['pi (gcc)', 'strix (gfx1151, 32 cores)'], 'its machine lines, by name');
+}
+{
+    my $many = [map {"m$_ (gfx1151, 4 cores)"} 1 .. 8];
+    tools::helper_place('strix', ['pictures'], undef);
+    tools::helper_machines($many);
+    my $d = $tools::TOOLS->{helper}{description};
+    my @names = $d =~ m/m(\d) \(gfx1151/g;
+    is(scalar @names, 5, 'the helper tool names five machines at most');
+    my ($list) = $d =~ m/connected now: (.*?)\. When the user/;
+    ok(defined $list && length($list) <= 600, 'and at most 600 characters of them');
+    like($d, qr/When the user says "the agent" they mean such a machine, not you/, 'the tool says what "the agent" means');
+    tools::helper_machines(['pi (gcc)', "bad\"line", 'x' x 300, 'strix (gfx1151)']);
+    $d = $tools::TOOLS->{helper}{description};
+    like($d, qr/connected now: pi \(gcc\); strix \(gfx1151\)\./, 'a line with other characters is left out, the others kept');
+    unlike($d, qr/bad/, 'the refused line does not reach the tool text');
+    tools::helper_machines([]);
+    unlike($tools::TOOLS->{helper}{description}, qr/connected now/, 'no machines: no sentence about them');
+    tools::helper_machines('x');
+    unlike($tools::TOOLS->{helper}{description}, qr/connected now/, 'a machines message that is not a list: no sentence');
+    tools::helper_place('', [], undef);
 }
 
 done_testing;

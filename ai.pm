@@ -10809,14 +10809,42 @@ sub _remote_tool {
 # job, so the chat goes on while the helper works; its report is the job's result. The worker never talks to the broker.
 # where this chat runs and what this server can do for it (the master says it, helpers::hello): the helper tool's text names
 # the services a chat on an agent does not have itself, so that a picture is asked from this server and not drawn by a script
+our %HELPER_LAST;  # the place and services of the last helpers message: the machines message (helper_machines) keeps them
 sub helper_place {
-    my ($place, $services) = @_;
+    my ($place, $services, $machines) = @_;
+    %HELPER_LAST = (place => $place, services => $services);
     my @s = grep {defined and !ref and m/\A[a-z0-9 ]{1,40}\z/i} @{ref $services eq 'ARRAY' ? $services : []};
     my $text = $HELPER_TEXT;
     $text .= ". IMPORTANT: this chat runs on the agent, and only the machine \"this server\" has the services for: ".join(', ', @s)
         .". When the user asks for one of these, call helper at once with machine \"this server\" (name it studio, for example) and pass"
         ." the wish on; do not make a substitute with a script" if length($place // '') and @s;
+    $text .= _machines_text($machines);
     $TOOLS->{helper}{description} = $text;
+    return;
+}
+
+# the machines message (helpers.pm machine_lines), once at a worker's start: the names of the connected machines and what
+# they have, in the helper tool's text. Five machines and 600 characters at most; a line with other characters is left out.
+sub _machines_text {
+    my ($machines) = @_;
+    return '' unless ref $machines eq 'ARRAY';
+    my @keep;
+    for my $l (@$machines) {
+        next unless defined $l and !ref $l and length $l <= 200 and $l =~ m{\A[A-Za-z0-9 ._+()/@,:;-]+\z};
+        last if @keep == 5;
+        my $line = join('; ', @keep, $l);
+        last if length(". The user's machines connected now: $line. When the user says \"the agent\" they mean such a machine, not you") > 600;
+        push @keep, $l;
+    }
+    return '' unless @keep;
+    return ". The user's machines connected now: ".join('; ', @keep)
+        .". When the user says \"the agent\" they mean such a machine, not you";
+}
+
+# the machines message: the helper tool's text with the machines (the place and the services are those of the last message)
+sub helper_machines {
+    my ($machines) = @_;
+    helper_place($HELPER_LAST{place}, $HELPER_LAST{services}, $machines);
     return;
 }
 

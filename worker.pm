@@ -197,6 +197,10 @@ sub _message {
         tools::helper_place($m->{place}, $m->{services});
         return;
     }
+    if (exists $m->{machines}) {
+        tools::helper_machines($m->{machines});
+        return;
+    }
     if (exists $m->{helper_result}) {
         tools::helper_answer($m->{helper_result});
         return;
