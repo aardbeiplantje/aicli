@@ -110,6 +110,10 @@ sub serve {
         # a sub-agent: something that takes a while
         @events = (sse({reasoning_content => "on it"}),
             sse({content => "///BASH_7c48+EO_dfd7\nsleep 2; echo \"$1-done by \$\$\"\nEO_dfd7\nBASH_7c48\n"}));
+    } elsif($last =~ m/^write (\S+)/){
+        # a bash call that writes the named file (in the chat's directory) and says so
+        @events = map {sse({content => $_})} "I will write it.\n",
+            "///BASH_7c48+EO_dfd7\nprintf 'written by the chat\\n' > $1 && echo e2e-written-\$((6*7))\nEO_dfd7\nBASH_7c48\n";
     } elsif($last =~ m/RESULT_d170\n(.*?)\n/s){
         @events = map {sse({content => $_})} "The tool said: $1", " (messages: ".scalar(@$msgs),
             ", model: ".($req->{model} // 'none'), ", auth: ".($h{authorization} // 'none').")";
