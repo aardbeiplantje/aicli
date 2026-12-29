@@ -80,6 +80,18 @@ sub write_atomic {
     return;
 }
 
+# the accounts with a project on an agent (the account of each binding), as a hash of them
+sub accounts_bound {
+    my ($base) = @_;
+    my $h = _read_bindings(bindings_file($base));
+    my %accounts;
+    for my $rel (grep {defined $h->{$_} and length $h->{$_}} keys %$h) {
+        my ($account) = $rel =~ m{\A([^/]+)/} or next;
+        $accounts{$account} = 1;
+    }
+    return \%accounts;
+}
+
 # the mirror of a session directory: {chat => base64, meta => base64} for the files it has, and no more than
 # $MIRROR_MAX bytes of each (a bigger one is left out; the caller logs it)
 sub files_of {
