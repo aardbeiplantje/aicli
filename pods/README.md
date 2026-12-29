@@ -12,7 +12,7 @@ container, and `entrypoint.sh` uses the same list.
 
 | file | what it is |
 |------|------------|
-| `Dockerfile` | the images: `fetch` (ai.pl from GitHub), `aicli` (slim Debian, or the ROCm image, with what ai.pl needs and ai.pl), `base` and the device stages |
+| `Dockerfile` | the images: `fetch` (ai.pl from GitHub), `code` (its files, the last layer of each image), `aicli` (slim Debian, or the ROCm image, with what ai.pl needs), `base` and the device stages |
 | `docker-bake.hcl` | the build definition of `base` (`docker buildx bake`) |
 | `run.sh`, `entrypoint.sh`, `usb-meter-nodes.sh` | the devices of a container (see their headers) |
 | `README.md` | this file |
@@ -57,7 +57,8 @@ docker push $AICLI_REGISTRY_HOST/aicli/pod-base:latest
 
 ## Device images
 
-Each device image is a stage of the `Dockerfile`, built `FROM base`, and an image
+Each device image is a stage of the `Dockerfile`, built `FROM aicli` (the runtime, not the base
+image: ai.pl is its last layer, so a new `AICLI_REF` rebuilds only that layer), and an image
 of `docker-bake.hcl`:
 
 | image | stage | what it adds |

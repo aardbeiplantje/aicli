@@ -7,9 +7,13 @@
 #
 # The layers, bottom up:
 #   fetch   the repository's files of AICLI_REF (curl is only here, not in the images)
-#   aicli   ROOT_IMAGE + the runtime packages of ai.pl + the user + ai.pl + the entrypoint
-#   base    aicli: the image of the bash target too
-#   arduino, android, rocm   aicli + their programs
+#   code    the files of ai.pl and the entrypoint, nothing else (a scratch stage)
+#   aicli   ROOT_IMAGE + the runtime packages of ai.pl + the user (no ai.pl yet)
+#   base    aicli + code: the image of the bash target too
+#   arduino, android, rocm   aicli + their programs + code
+#
+# code is the LAST layer of every image, so a new AICLI_REF rebuilds only that layer and the perl
+# check, not the packages and toolchains under it.
 #
 # docker-bake.hcl sets the build arguments: ROOT_IMAGE is the image the aicli layer is put on.
 
@@ -21,11 +25,12 @@ ARG FETCH_IMAGE=debian:trixie-slim
 # same ai.pl in every build until AICLI_REF is changed). Its layout is the one of the main image:
 # the modules at /, the templates and the web page under /ai. Copied into the images as /.
 FROM ${FETCH_IMAGE} AS fetch
-ARG AICLI_REPO=https://github.com/aardbeiplantje/aicli
-ARG AICLI_REF=8ea622acfb1e56b59344092c403e1131bee777b2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
+# (after the packages above, so a new AICLI_REF does not run them again)
+ARG AICLI_REPO=https://github.com/aardbeiplantje/aicli
+ARG AICLI_REF=1eef0804437289304dee7a86ede3bf6309ea9cbd
 RUN set -eux; \
     tmp=$(mktemp -d); \
     curl -fsSL "${AICLI_REPO}/archive/${AICLI_REF}.tar.gz" -o "$tmp/src.tar.gz"; \
@@ -38,6 +43,14 @@ RUN set -eux; \
         "$tmp/src/worker.pm" /out/; \
     cp -r "$tmp/src/ai" /out/ai; \
     rm -rf "$tmp"
+
+# code: the files of ai.pl's layer, as a stage of their own with nothing in it but them. Every image
+# copies it in as its LAST layer (see "code" in each target below), so a new AICLI_REF rebuilds only
+# that layer and the perl check of each image, not the packages and toolchains under it.
+FROM scratch AS code
+COPY --from=fetch /out/ /
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chmod=0755 usb-meter-nodes.sh /usr/local/bin/usb-meter-nodes
 
 # --------------------------------------------------------------------------
 # aicli: the runtime of ai.pl on ROOT_IMAGE. Packages: perl with the modules ai.pl loads (JSON::XS,
@@ -71,12 +84,6 @@ RUN set -eux; \
     echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/${USERNAME}"; \
     chmod 0440 "/etc/sudoers.d/${USERNAME}"
 
-# ai.pl and its files (from fetch), the device nodes of the entrypoint
-COPY --from=fetch /out/ /
-COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
-COPY --chmod=0755 usb-meter-nodes.sh /usr/local/bin/usb-meter-nodes
-RUN perl -cw /ai.pl
-
 USER ${USERNAME}
 ENV HOME=/home/${USERNAME} \
     PATH=/home/${USERNAME}/.local/bin:${PATH}
@@ -92,6 +99,9 @@ CMD []
 # --------------------------------------------------------------------------
 # base: the aicli layer on the slim Debian image; the bash target of docker-bake.hcl is this too
 FROM aicli AS base
+# code: ai.pl and its files, the device nodes of the entrypoint (the last layer, see "code" above)
+COPY --from=code / /
+RUN perl -cw /ai.pl
 
 # --------------------------------------------------------------------------
 # rocm: the aicli layer on the ROCm image (ROOT_IMAGE, see docker-bake.hcl) with a Python venv for the
@@ -139,13 +149,16 @@ RUN --mount=type=cache,target=/var/cache/pip-rocm,uid=${UID},gid=${GID} \
         "transformers==${TRANSFORMERS_VERSION}"
 # check that the stack imports (no GPU is needed for that)
 RUN python -c "import numpy, pyarrow, soundfile, PIL, transformers, torch, torchvision, torchaudio; print('torch', torch.__version__, 'hip', torch.version.hip, '| transformers', transformers.__version__, '| pyarrow', pyarrow.__version__)"
+# code: ai.pl (the last layer, see "code" above)
+COPY --from=code / /
+RUN perl -cw /ai.pl
 
 # --------------------------------------------------------------------------
 # arduino: arduino-cli with the ESP32 core, usb_logger for the JT-UM120 and FNIRSI USB power
 # meters (usb-multimeter from PyPI, via pipx; pyusb needs libusb), and nrfutil (Nordic), pinned by
 # sha256: the device command flashes the nRF52840 dongle's sniffer firmware, and ble-sniffer reads
 # its serial output. The devices come from run.sh (--arduino), not from the image.
-FROM base AS arduino
+FROM aicli AS arduino
 ARG USERNAME=agent
 ARG ARDUINO_CLI_VERSION=1.5.1
 ARG ARDUINO_BOARD_URLS="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
@@ -194,13 +207,17 @@ RUN echo "nrfutil refresh: ${NRFUTIL_REFRESH}" \
  && nrfutil device --help >/dev/null \
  && nrfutil ble-sniffer --help >/dev/null
 
+# code: ai.pl (the last layer, see "code" above)
+COPY --from=code / /
+RUN perl -cw /ai.pl
+
 # --------------------------------------------------------------------------
 # android: JDK 21 (trixie's; the current Android Gradle Plugin and Gradle 8.14 run on it), the SDK command-line tools with
 # one platform, build tools and platform-tools (adb), and Gradle. The SDK and Gradle live in the
 # user's home, so sdkmanager can add platforms without root. Phones are not reachable over USB
 # here (no device passthrough for them): use wireless debugging, adb pair and adb connect to the
 # phone's IP:port.
-FROM base AS android
+FROM aicli AS android
 ARG USERNAME=agent
 ARG ANDROID_CMDLINE_TOOLS=15859902
 ARG ANDROID_PLATFORM=android-35
@@ -231,3 +248,7 @@ RUN curl -fsSL -o "${HOME}/gradle.zip" \
  && unzip -q "${HOME}/gradle.zip" -d "${HOME}" \
  && rm "${HOME}/gradle.zip" \
  && gradle --version
+
+# code: ai.pl (the last layer, see "code" above)
+COPY --from=code / /
+RUN perl -cw /ai.pl
