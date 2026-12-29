@@ -58,7 +58,7 @@ sub new {
     }, $class;
 }
 
-sub _say { my ($msg) = @_; log::info("remote agent: $msg"); return }
+sub _say { my ($msg) = @_; log::audit("remote agent: $msg"); return }
 
 # the tools first (the broker keeps them: a call is checked against them), then the first poll;
 # then one poll after each job and each error
