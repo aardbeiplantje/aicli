@@ -30,7 +30,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 # (after the packages above, so a new AICLI_REF does not run them again)
 ARG AICLI_REPO=https://github.com/aardbeiplantje/aicli
-ARG AICLI_REF=fc021eb0e59da31fe23a95ea630a02148f2bcaf7
+ARG AICLI_REF=22ef8607a2acf6aefe7427f5c609eae572e0213d
 RUN set -eux; \
     tmp=$(mktemp -d); \
     curl -fsSL "${AICLI_REPO}/archive/${AICLI_REF}.tar.gz" -o "$tmp/src.tar.gz"; \
