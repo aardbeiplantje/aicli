@@ -105,6 +105,8 @@ services:
       AI_DIR: /workspace/.aicli
       AI_PROMPT_TEMPLATE: coder
       AI_BROKER_SOCKET: /run/aicli-broker/broker.sock
+      # the broker's agent listener: the chats of a project bound to an agent run there (remote_bind.pm, ui.pm)
+      AI_BROKER_AGENT_URL: http://broker:9100
       TMPDIR: /tmp
     working_dir: /workdir/projects
     volumes:
