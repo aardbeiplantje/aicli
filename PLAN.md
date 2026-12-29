@@ -339,13 +339,16 @@ wakes the chat, which tells the user the result. Later: "why did it fail yesterd
 *Built (helpers.pm; AGENTS.md "Helpers"):* the tools `helper` (a job) and `helpers` (the list, a name, a search); the master picks
 the place, keeps each helper's file and its last 20 tasks, queues (one running, ten waiting), starts the turn, ends the task
 with the helper's last answer after its task's message (or its last failure), fails the tasks of a worker that goes away, and
-stops a task at AI_HELPER_TIMEOUT. The account's settings and the thinking level go to an agent at its open. t/222 (94 checks)
-covers the master and the worker side with stand-ins.
+stops a task at AI_HELPER_TIMEOUT. The account's settings and the thinking level go to an agent at its open. t/222 (108 checks)
+covers the master and the worker side with stand-ins; t/223 (80 checks) runs the steps end to end with two agents, a broker and the web
+interface. Fixed after the first build: a restart shows a cut-off task as interrupted, a cancel before the turn is aborted at the turn's
+start, a failure keeps its reason, a report is bounded (24 KB to the chat, 64 KB in the file), the tools decode their arguments
+(a task with non-ASCII text came out double-encoded), the file of a helper on this server goes to the chat's session, and the page
+labels a helper "helper NAME (place)" with the UUID shortened.
 
-*Not built yet (stage 1):* t/223 (the two agents end to end, the page), the page's session select ("helper NAME (place)"), the
-page's stream for a helper's files (a picture a helper makes is not shown on the page yet), the first message of a remote
-worker is the hello after its mirror, and the page's stop of a helper's task. Not verified by a run: a helper on an agent (the
-remote path of `_worker_for`) and the thinking route on a session on an agent.
+*Not built or not verified yet (stage 1):* the page was checked by reading only (no browser here): the select label and the file
+event are in the page code and in t/223 through the event stream, not seen on screen. The page's stop of a helper's task, the
+tool-turns limit of a task (the time limit is built), and the first message of a remote worker is the hello after its mirror.
 
 **Stage 2. It picks the machine by itself.** At its start an agent tells what it has (OS, processor, memory, GPU, compilers and tools
 found, attached devices, its tags, the version of ai.pl). `helpers` shows it, and a short line of it is in the tool's description, so
