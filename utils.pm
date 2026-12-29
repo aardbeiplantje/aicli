@@ -62,6 +62,31 @@ sub http {
     return $$response;
 }
 
+# The version of this program: the commit and its date. An image has it in the file "version" next to the modules
+# (pods/Dockerfile writes it); a git checkout is asked. "unknown" when neither says.
+sub version {
+    require Cwd;
+    require POSIX;
+    my ($dir) = @_;
+    ($dir = Cwd::abs_path(__FILE__) // __FILE__) =~ s{/?[^/]*\z}{} unless defined $dir;
+    if (open(my $fh, '<', "$dir/version")) {
+        my $v = <$fh> // '';
+        close($fh);
+        $v =~ s/[^\x20-\x7e]//g;
+        return $v if $v =~ m/\S/;
+    }
+    return 'unknown' unless -e "$dir/.git";
+    my $pid = open(my $git, '-|') // return 'unknown';
+    if (!$pid) {
+        open(STDERR, '>', '/dev/null');
+        exec('git', '-C', $dir, 'log', '-1', '--abbrev=12', '--format=%h %cs') or POSIX::_exit(127);
+    }
+    my $v = <$git> // '';
+    close($git);
+    $v =~ s/\s+\z//;
+    return length($v) ? "$v (git)" : 'unknown';
+}
+
 # The proxy for a kind of request, undef for none:
 #   'ai'   the LLM API:           AI_PROXY,     else HTTPS_PROXY / HTTP_PROXY
 #   'web'  the web tools (fetch): AI_WEB_PROXY, else HTTPS_PROXY / HTTP_PROXY

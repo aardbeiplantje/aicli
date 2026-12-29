@@ -42,6 +42,7 @@ RUN set -eux; \
         "$tmp/src/remote_bind.pm" "$tmp/src/remote_hub.pm" "$tmp/src/remote_tools.pm" "$tmp/src/remote_tunnel.pm" "$tmp/src/tui.pm" "$tmp/src/utils.pm" "$tmp/src/ui.pm" \
         "$tmp/src/worker.pm" /out/; \
     cp -r "$tmp/src/ai" /out/ai; \
+    echo "$(printf %.12s "$AICLI_REF") $(date -u -r "$tmp/src/ai.pl" +%F)" > /out/version; \
     rm -rf "$tmp"
 
 # code: the files of ai.pl's layer, as a stage of their own with nothing in it but them. Every image

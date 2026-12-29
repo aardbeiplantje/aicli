@@ -260,6 +260,7 @@ if($::AGENT){
     local $SIG{INT}  = sub { $::LOOP = 0 };
     local $SIG{TERM} = sub { $::LOOP = 0 };
     $::LOOP = 1;
+    log::audit("remote agent $name: ai.pl version ".utils::version());
     # the start says whether the account's chats run here (the audit lines show on the terminal of a plain run)
     log::audit($chat_home ? "remote agent $name: chats on (the sessions of the account's projects run here)"
         : "remote agent $name: chats off (--no-chat)");
