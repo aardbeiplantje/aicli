@@ -283,113 +283,87 @@ open unless its own chat is ahead, and the model the page chooses is kept on the
 agent that goes away or starts again ends its sessions on the page at once. The sandbox is the
 device's own.
 
-### Plan: places (one project on several machines, the model switches between them)
+### Plan: helpers (the chat stays here, the agents work for it)
 
-Status: a plan (2026-12-29), nothing of it is built. It replaces the open items "Files between the two workspaces" and
-"Jobs and files of a device on the page" below when it is built.
+Status: a plan (2026-12-29, the user's direction), nothing of it is built. It replaced a first plan the same day, in which
+the chat itself moved from machine to machine (see "Not chosen" below).
 
-**Words.** A *place* is where a chat's tools run: "this server" or one agent of the account. A project has its *start
-place* (today's "runs on") and a list of *allowed places*. A session has its *current place*. Each place has its own
-working copy of the project (its own checkout); nothing is shared between them by itself.
+**The idea.** The user talks to one chat, and it always runs on this server. When a part of the work belongs on another
+machine (building a git repository on the ROCm box, a device on the Pi), the chat gives it to a *helper*: a chat of its own on
+that agent, with its own history, files and checkout. A project can have five things going on, and one of them is the helper
+"builds" on an agent. The user enrolls an agent once and manages nothing after that: the chat picks the machine, starts the
+helper, goes on with other work, and says what came back.
 
-**The choice made: the chat moves (a handover), the tools do not.** The model calls `switch_place`, the session's worker
-ends at that point and the worker of the other place goes on with the same turn. Compared with the other way, the chat
-staying on the server and each tool call naming its machine:
+**How it looks.** The user: "check that the firmware still builds". The chat finds the helper `builds` (it knows the checkout from
+yesterday), gives it the task, and says so in a line. The helper pulls, builds, repairs what it may, and reports. The report
+wakes the chat, which tells the user the result. Later: "why did it fail yesterday?" The chat looks it up in the helper's history.
 
-| | the chat moves | each call names a machine |
-|---|---|---|
-| the tools | unchanged, all of them work at any place | each one (edit, undo, diffs, jobs, pictures) needs a remote form |
-| two machines in one answer | one after the other, or a sub-agent per place (stage 5) | in one answer |
-| the model's part | one call, then it works as always | a machine name in every call: a small model forgets it |
-| built already | the worker on the agent, the chat's copy, the tunnel | only `remote_call` |
+**Who remembers what.** Sharing everything would fill the main chat with build logs, and sharing nothing would make it ask again. So:
 
-**What is there to build on.** `remote_chat.pm` opens a session on an agent and `remote_bind.pm` keeps the chat's copy
-(the newest copy wins). `run_turn` reads the chat file before each request, so a turn can go on in another process from
-the chat alone; `restart_turn` does that already for a failed request. `_apply_pending` in `ui.pm` does things "when the
-session's turn is over" (the model's own session switch and rename).
+- *A helper keeps its history* between tasks, days and restarts: on the agent, with a copy on this server (built: the
+  session's mirror). It is why a helper is better than today's sub-agent, which forgets everything after one task.
+- *The main chat gets the report*: what was done, the result, the commit, the files made, what is open. Not the log.
+- *The main chat can look further*: it reads or searches a helper's history when the report is not enough.
+- *The helper gets a brief*: the task, and what it needs from the conversation, written by the main chat. It can ask back: a
+  report may be a question, and the main chat answers it, or asks the user.
+- *The project knows its helpers*: name, machine, what it is for, the last task and result. A new session of the same
+  project finds them, so the knowledge is the project's and not one conversation's.
 
-**What is missing today, found while planning:**
+**What is there to build on.**
 
-- The agent has none of the service tools (pictures, sounds, speech, 3D, web search): they are offered by the addresses in
-  the environment (`AI_IMAGE_URL` and the others), which an agent does not have. The tunnel takes `/v1/...` with GET and
-  POST only, sends it all to the chat's provider, and stops an answer at 16 MB.
-- The files and the job list of an agent do not reach the page (`file`, `create`, `switch` and `rename` events are refused).
-- At an open the agent gets the chat, meta and the model, but not the account's settings (place, units, time zone, the vision and
-  speech models: sent only when they change) nor the session's thinking level.
-- The binding is the project's, so all its sessions run at one place.
-- Different tool lists cost time: with qwen4-35b-a3b the server's system prompt and tools are about 16,600 tokens, the
-  agent's 6,000, and the model server reads about 1,050 tokens/s (measured 2026-12-29: 5.8 s before the first token of a
-  fresh 6,049). The tools come first in the prompt, so a switch to another tool list reads the whole chat again.
+- The chat on an agent (`remote_chat.pm`): a session with its own history, bash, files and git, its model requests through the
+  tunnel, its copy here (`remote_bind.pm`). A helper is such a session, opened by the chat instead of by the page.
+- The jobs (`package jobs`): a slow tool answers at once with a job, the chat goes on, the page shows the progress, and the result
+  wakes an idle chat (`$jobs::WAKE`). A helper's task is such a job.
+- `remote_list` knows the account's agents and which are connected.
 
-**Stage 1. Everything works on an agent ("generate me a picture").**
+**The tools the model gets.** Few, and simple enough for a small model:
 
-- *Services through the tunnel.* A request names its service (`chat`, `image`, `audio`, `speech`, `3d`, `search`, `asr`), and the
-  master's host maps the name to its own address. The agent never names an address or a host. Each service has its list of
-  allowed methods and paths (DELETE for a job's cancel). The agent learns at the open which services there are.
-- *Large answers.* They are streamed with a bound on what waits in the hub, not on the whole (a GLB can be over 16 MB).
-- *Files to the page.* A file a tool offers is copied to the server's session directory, under its place
-  (`files/<place>/...`), never into the server's project: a file of the same name there is not touched. `GET /file` takes the
-  place. A limit per file and per session; a larger one is listed with its size and fetched on a click.
-- *Uploads.* A picture or file uploaded on the page goes to the session's current place, so "edit this picture" works.
-- *Jobs.* The `jobs` file joins the mirrored files, so the list and the finished jobs are there after a reload.
-- *The open.* The account's settings and the thinking level go with it.
-- Done when: "generate me a picture", an edit of an uploaded one, a sound and a 3D model work on an agent through the page.
+- `helper {name, task, machine?, files?}`: gives a task to a helper of the project; one that does not exist is made. No machine named:
+  the one it had, else the only one connected, else the call is answered with the list to choose from.
+- `helpers {name?, search?}`: the helpers and the machines (connected or not, their programs, GPU, tags, the state of the checkout);
+  with a name its last reports, or the lines of its history that match.
 
-**Stage 2. A session has its place.**
+**Stage 1. A helper does a task and reports.** The two tools, in the web interface.
 
-- The server keeps `place` in the session's directory. A new session begins at the project's start place. Two sessions of
-  one project can then run on two agents at the same time.
-- The menu: "runs on" for this session, "starts on" and the ticked allowed places for the project. The page's line and
-  each answer show the place when it is not the server.
-- An existing binding becomes the start place, with that agent allowed.
+- The worker asks the master for the helper's session (a new event); the master checks the account and opens it. Its end of turn is the
+  report, which goes back to the worker as the job's result. A stop of the job stops the helper's turn.
+- One task at a time per helper; a second one waits in its queue. Several helpers work at the same time.
+- A helper starts no helper (as a sub-agent starts no sub-agent), and a task has a limit of tool turns and time.
+- The agent goes away in the middle: the job ends with "interrupted" and what was done so far; the next task goes on in the same
+  history. A deploy of this server does the same for now (a job ends with its process).
+- The account's settings (time zone, units, the chosen models) and the thinking level go to the agent at the open: missing today.
+- Done when: "clone this repository on the agent and build it" works from the main chat with nothing chosen in a menu, a second task
+  the next day uses the same checkout, and the main chat did other work meanwhile.
 
-**Stage 3. The model switches: `switch_place` and `places`.**
+**Stage 2. It picks the machine by itself.** At its start an agent tells what it has (OS, processor, memory, GPU, compilers and tools
+found, attached devices, its tags, the version of ai.pl). `helpers` shows it, and a short line of it is in the tool's description, so
+that "build it with ROCm" finds the machine with ROCm. A short name for an agent (`rocm-box`): a UUID is hard to repeat for a model.
 
-- `places` lists the allowed places: name, connected or not, tags, a line of what it has (OS, the programs found, GPU,
-  the version of ai.pl), and the state of the project's checkout there (branch, commit, changes not committed). An agent
-  gets a short name the user sets: a UUID is hard for a model to repeat.
-- `switch_place {place, reason}`. The steps:
-  1. The source checks: no job of the session runs here (a local job would be lost), and it is the only call of the answer.
-     Else the call is refused with the reason.
-  2. The worker writes the call's result ("handing over"), sends the chat's copy and a `handover` event, and ends its turn
-     without another request.
-  3. The master checks the target (allowed, connected, same account), saves the new place, opens the session there and
-     sends `resume`.
-  4. The new worker appends what it found (its place, directory, branch, tools) to the call's result and goes on with the turn.
-  - When the target cannot be opened within 20 s, the session goes on at the source and the result says why: a turn is
-    never lost. A message typed meanwhile waits for the new worker.
-- A limit of switches per turn (5), so that a model cannot go round in circles.
-- *The same tools everywhere.* The master sends one list of tools and one system prompt for all the places of a session; what
-  differs is said in the switch's result. The start of the prompt stays the same, so the model server's cache holds and a
-  switch costs the new text only. A tool a place cannot run answers so.
-- The stop button works during a handover. A revert takes back the chat's exchanges, but only the files of the place it runs
-  at; for the others it names the files that stay.
+**Stage 3. Files, without being asked.** Files named in the task go along, and files a helper reports come back into the project
+here and show on the page (the next free name: nothing is overwritten). In pieces through the hub with a checksum and a size limit.
+Source code goes by git. Pictures, sound, speech and 3D stay tools of the main chat, which runs here: "generate me a picture" works as
+it always did, and the result can go to a helper as a file.
 
-**Stage 4. Files between places.** `transfer {paths, from, to}` for files and folders of the project: through the hub in pieces, with a
-checksum, shown before it replaces a changed file, kept in the undo journal. For source code git stays the way: each place on a
-branch of its own, pushed and pulled. Nothing is synchronised in the background: two places that changed one file would need
-a merge nobody asked for.
+**Stage 4. The page.** The helpers stand under the project's session, with their machine and what they do now. A click opens the
+helper's own conversation, live, and the user can write in it. The main chat is told what was said there.
 
-**Stage 5. Several agents at once.** The `agent` tool takes a `place`: the main chat gives a task to a sub-agent that runs at
-that place ("build it on the ROCm machine, run it on the Pi"), several at the same time, and gets their answers. It needs the
-stages 1 to 3 but no handover: the main chat stays where it is.
+**What happens to "runs on".** It stays as it is, for a chat directly on an agent. Nobody needs it for the above.
 
-**Security.** An agent's machine writes part of the chat the model reads (file contents, command output), so a harmful
-file at one place could make the model act at another. Therefore: only the places the user ticked for the project; the
-server checks each switch itself and does not trust the agent's event for it; a place gets its own requests, files and jobs only;
-an agent never gets a key; each switch is in the audit log and on the page. The server is one of the places and can be
-unticked too.
+**Security.** Any connected agent of the account can be used: the user enrolled it for that. The main chat sees only the report and what
+it looks up, marked as coming from that machine, so a harmful file there has less reach than with a chat that moves. An agent never gets
+a key, cannot reach another agent, and cannot make the main chat do anything but read. Each task is in the audit log. A destructive
+step (a force push, a deletion outside the checkout) is told to the helper as "report it, do not do it".
 
-**Tests.** t/216's setup with a second agent: a turn that goes server, agent A, agent B, server with a file made at each; the target
-down; the target dies during the handover; a switch to a place not allowed, or of another account; a running job; a
-message typed meanwhile; stop; the prompt's start the same before and after (byte for byte). And by hand: how often
-qwen4-35b-a3b picks the right place by itself.
+**Tests.** t/216's setup with a second agent: a task and its report; the same helper a second time (its history has the first task); two
+helpers at once; a question back; the agent gone in the middle, then again; a stop; another account's agent refused; a new session finds the
+helper. By hand, the part that decides whether it "just does": how often qwen4-35b-a3b uses a helper when it should, and does not when
+it should not, on about 20 requests, before stage 2 is started.
 
-**To decide** (the proposal is what is built when nothing else is said):
-
-1. Which places may the model use? Proposal: only the ticked ones, at first the project's start place alone.
-2. Does the page ask before a switch? Proposal: no, the ticks are the permission; the page shows each switch.
-3. Does the session stay at the new place after the answer? Proposal: yes, until the next switch.
+**Not chosen: the chat moves (`switch_place`).** One conversation that goes on at another machine, in the middle of an answer. It has no
+parallel work, puts all build logs in the main history, reads the whole prompt again at each switch (qwen4-35b-a3b: 5.8 s for 6,049 tokens,
+measured 2026-12-29; the server's prompt and tools are 16,600), needs the picture and sound services at each agent, and the user has to
+know where the chat is.
 
 ### Open
 
