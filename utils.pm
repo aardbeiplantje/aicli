@@ -459,6 +459,7 @@ use Time::HiRes ();
 our ($multi, $net);
 our %watch;            # file handles the loop reads from: fileno => {fh, cb}, see watch()
 our (%http, $http_seq); # running transfers
+our $kick = 0;          # rounds that do not wait: a new transfer has no socket to wait for until curl has run (see step)
 our %child;             # running children, by pid
 our @timers;            # [time, callback]
 our $on_tick;           # called every round, before the wait (status line)
@@ -576,6 +577,7 @@ sub http {
         $ch->setopt(curl::CURLOPT_PRIVATE(), $req->{key});
     }
     $multi->add_handle($ch);
+    $kick = 3;
     $http{$req->{key}} = $req;
     return $req;
 }
@@ -701,7 +703,16 @@ sub step {
                 vec($v, $_, 1) = 1 for @{$_ // []};
                 $v;
             } @sets[0 .. 2];
+            # WWW::Curl does not say when curl wants to run again (no timeout()): a transfer without a socket yet (a
+            # name lookup) is looked at soon, not after the whole wait
+            $t = 0.01 if $t > 0.01 and !grep {@{$_ // []}} @sets[0 .. 2];
         }
+    }
+    # a transfer that was just added: curl starts it now (with WWW::Curl it would start after the wait, up to 0.2 s for
+    # each request, and a chat through the tunnel makes one for each piece of an answer)
+    if($kick > 0){
+        $kick--;
+        $t = 0 if %http;
     }
     # only what is waited for here may be read below: a child that a callback
     # starts in this round can get the file descriptor number of a socket
