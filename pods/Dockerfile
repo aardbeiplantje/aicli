@@ -39,7 +39,7 @@ RUN set -eux; \
     mkdir -p /out; \
     install -m 0755 "$tmp/src/ai.pl" /out/ai.pl; \
     install -m 0644 "$tmp/src/ai.pm" "$tmp/src/highlight.pm" "$tmp/src/live_speech.pm" "$tmp/src/md.pm" "$tmp/src/remote_agent.pm" "$tmp/src/remote_chat.pm" \
-        "$tmp/src/remote_hub.pm" "$tmp/src/remote_tools.pm" "$tmp/src/remote_tunnel.pm" "$tmp/src/tui.pm" "$tmp/src/utils.pm" "$tmp/src/ui.pm" \
+        "$tmp/src/remote_bind.pm" "$tmp/src/remote_hub.pm" "$tmp/src/remote_tools.pm" "$tmp/src/remote_tunnel.pm" "$tmp/src/tui.pm" "$tmp/src/utils.pm" "$tmp/src/ui.pm" \
         "$tmp/src/worker.pm" /out/; \
     cp -r "$tmp/src/ai" /out/ai; \
     rm -rf "$tmp"
@@ -68,7 +68,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates perl libjson-xs-perl libwww-curl-perl libterm-readline-gnu-perl \
         bash grep findutils sudo \
+        git openssh-client curl patch diffutils file less jq make procps ripgrep \
  && rm -rf /var/lib/apt/lists/*
+# ssh for git (a clone of a new host, without a terminal to ask): the host is accepted and kept at once
+RUN install -d -m 0755 /etc/ssh/ssh_config.d \
+ && printf 'Host *\n    StrictHostKeyChecking accept-new\n' > /etc/ssh/ssh_config.d/aicli.conf
 
 # Non-root user with the requested UID/GID (docker-bake.hcl passes the host's, so files written
 # into a mounted workspace are the host user's). The ROCm image has an "ubuntu" user at uid 1000,
@@ -86,7 +90,8 @@ RUN set -eux; \
 
 USER ${USERNAME}
 ENV HOME=/home/${USERNAME} \
-    PATH=/home/${USERNAME}/.local/bin:${PATH}
+    PATH=/home/${USERNAME}/.local/bin:${PATH} \
+    AI_PROMPT_TEMPLATE=coder
 WORKDIR /home/${USERNAME}
 RUN mkdir -p "${HOME}/work"
 
