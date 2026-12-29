@@ -28,10 +28,18 @@ http {
         default 0;
         "Bearer ${SEARXNG_API_TOKEN}" 1;
     }
+    # the methods that pass: the page's, and an agent's DELETE of its own model request
+    map "$request_method $uri" $method_ok {
+        default                       0;
+        "~^(GET|POST) /"              1;
+        "~^DELETE /agents/tunnel/"    1;
+    }
     limit_req_zone $binary_remote_addr zone=searxng:10m rate=2r/s;
     # the API of flm (/api/flm/): queued, not refused, at a rate per client
     limit_req_zone $binary_remote_addr zone=flm_api:10m rate=5r/s;
     limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m;
+    # the agents' tunnel: a chat on an agent streams through it, a request for each small piece of an answer
+    limit_req_zone $binary_remote_addr zone=agents:10m rate=300r/s;
 
     # the live mic's WebSocket (/voice/live): the upgrade headers are hop by hop, so nginx passes
     # them on only when the client asks; any other request is sent with "Connection: close", as before
@@ -59,8 +67,8 @@ http {
         client_max_body_size    25m;  # /voice: a recording of about two minutes (the page limit is 20 MB)
         resolver                127.0.0.11 ipv6=off valid=3s;  # the docker DNS, for the name of the agent
 
-        # the methods the page uses
-        if ($request_method !~ ^(GET|POST)$) {
+        # the methods the page uses, and the DELETE of an agent that cancels its model request (remote_tunnel.pm)
+        if ($method_ok = 0) {
             return 444;
         }
 
@@ -145,8 +153,19 @@ http {
 
         # the agents (remote_agent.pm, the broker's listener): no login here, the agent's token is
         # its login. This is the broker's listener only; the web interface's routes are /agent/...
-        location /agents/ {
+        # an enrollment is limited as a login is (its token is a secret somebody could guess at)
+        location = /agents/enroll {
             limit_req zone=login burst=10 nodelay;
+            set $broker http://broker:9100;
+            proxy_pass $broker;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header X-Forwarded-For $remote_addr;
+        }
+        # the agents' polls, answers and tunnel: the broker checks the agent's token (32 random bytes) on each request
+        location /agents/ {
+            limit_req zone=agents burst=1000 nodelay;
             set $broker http://broker:9100;
             proxy_pass $broker;
             proxy_http_version 1.1;

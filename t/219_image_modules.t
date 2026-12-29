@@ -58,4 +58,24 @@ my @pmiss = grep { !$pod{$_} } @need;
 is_deeply(\@pmiss, [], "the pods' install line has every module it loads")
     or diag("missing: @pmiss");
 
+# nginx: the tunnel of the agents is not held to the login's rate (a chat makes many small requests); enrollment is
+{
+    open(my $fh, '<', "$FindBin::Bin/../nginx/nginx.conf.template") or die "nginx.conf.template: $!";
+    my $conf = do { local $/; <$fh> };
+    close($fh);
+    my ($enroll) = $conf =~ m/location = \/agents\/enroll \{(.*?)\n        \}/s;
+    my ($tunnel) = $conf =~ m/location \/agents\/ \{(.*?)\n        \}/s;
+    like($enroll // '', qr/limit_req zone=login /, "nginx: an enrollment has the login's rate");
+    like($tunnel // '', qr/limit_req zone=agents /, "nginx: the agents' tunnel has its own");
+    my ($map) = $conf =~ m/map "\$request_method \$uri" \$method_ok \{(.*?)\n    \}/s;
+    my @allow = map {qr/$_/} (($map // '') =~ m/"~([^"]+)"\s+1;/g);
+    my $passes = sub { my ($r) = @_; return scalar grep {$r =~ $_} @allow };
+    like($conf, qr/if \(\$method_ok = 0\) \{\s*return 444;/, "nginx: the methods are checked");
+    ok($passes->("DELETE /agents/tunnel/0123"), "nginx: an agent's cancel (DELETE) passes");
+    ok($passes->("GET /") && $passes->("POST /message"), "nginx: so do the page's GET and POST");
+    ok(!$passes->("DELETE /message") && !$passes->("PUT /agents/tunnel/1"), "nginx: and no other");
+    my ($rate) = $conf =~ m/zone=agents:\S+ rate=(\d+)r\/s;/;
+    ok(($rate // 0) >= 100, "nginx: enough for a chat that streams (".($rate // 0)."/s)");
+}
+
 done_testing();
