@@ -65,7 +65,7 @@ sub _say { my ($msg) = @_; log::info("remote agent: $msg"); return }
 sub start {
     my ($self) = @_;
     mkdir($self->{work}) unless -d $self->{work};
-    _say("agent $self->{name} asks $self->{url}");
+    _say("agent $self->{name} asks $self->{url}, work in $self->{work}, tools: ".join(', ', sort keys %{$self->{tools}}));
     $self->_announce();
     return $self;
 }
@@ -105,9 +105,12 @@ sub _poll {
 sub _polled {
     my ($self, $req) = @_;
     if (defined $req->{error} and $req->{code} != 204) {
-        log::error("remote agent: the broker did not answer the poll: ".($req->{error} // $req->{code}));
+        $self->{down} = 1;
+        log::error("remote agent: the broker did not answer the poll: ".($req->{error} // $req->{code}).", next poll in $RETRY s");
         return $self->_later();
     }
+    _say("the broker answers again") if $self->{down};
+    $self->{down} = 0;
     return $self->_poll() if $req->{code} == 204;
     my $job = eval {$JSON->decode($req->{body} // '')};
     if (ref($job) ne 'HASH' or !defined $job->{id}) {
@@ -178,6 +181,7 @@ sub _spawn {
     my $dir = "$self->{work}/$project";
     eval { File::Path::make_path($dir); 1 } or return $self->_result($id, 1, "cannot make $dir\n");
     _say("job $id: ".($what // $argv->[0])." in $project");
+    my $t0 = time;
     loop::spawn(sub {
         chdir($dir) or die "cannot enter $dir: $!\n";
         exec {$argv->[0]} @$argv;
@@ -187,7 +191,7 @@ sub _spawn {
         $out //= '';
         $out .= "[stopped: $why]\n" if length($why // '');
         my $code = length($why // '') ? 124 : $exit;
-        _say("job $id: exit $code");
+        _say("job $id: exit $code after ".(time - $t0)." s, ".length($out)." bytes of output");
         $self->_result($id, $code, $out);
     });
     return;
@@ -201,8 +205,11 @@ sub _result {
     loop::http(method => 'POST', url => $self->{url} . "/agents/result/$id", data => $body,
         headers => $self->_headers("Content-Type: application/json"), timeout => 60, pin => $self->{pin}, on_done => sub {
             my ($req) = @_;
-            log::error("remote agent: the broker did not take the result: ".($req->{error} // $req->{code}))
-                if defined $req->{error} or $req->{code} != 200;
+            if (defined $req->{error} or $req->{code} != 200) {
+                log::error("remote agent: the broker did not take the result of job $id: ".($req->{error} // $req->{code}));
+            } else {
+                _say("job $id: the broker took the result");
+            }
             $self->_poll();
         });
     return;
