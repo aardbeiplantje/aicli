@@ -260,6 +260,11 @@ if [ "${DO_CERTBOT:-0}" = 1 ]; then
                 --domains "$PUBLIC_DOMAIN" || exit $?
 fi
 
+# the pods: the default group of pods/docker-bake.hcl, which is the bash image only (the device images
+# are built by hand: docker buildx bake rocm, and so on)
+echo "building the pods bash image"
+(cd pods && DOCKER_PLATFORM=linux/amd64 docker buildx bake --pull) || { echo "deploy.sh: the pods build failed" >&2; exit 1; }
+
 echo "building and starting with docker compose"
 if [ "$#" -eq 0 ]; then
     set -- up -d --build
