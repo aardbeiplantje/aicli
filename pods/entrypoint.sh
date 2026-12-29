@@ -26,6 +26,24 @@ if [ "${USB_METERS:-0}" = 1 ]; then
     usb-meter-nodes -q || echo "entrypoint: usb-meter-nodes failed" >&2
 fi
 
+# The agent's work directory (ai.pl --agent): /work when it is a mount point (a volume or a
+# host directory mounted there). Not set in the Dockerfile: without a mount /work would be
+# lost with a --rm container, while $AI_DIR/work is in the home volume.
+if [ -z "${AI_AGENT_WORK:-}" ] && mountpoint -q /work; then
+    export AI_AGENT_WORK=/work
+fi
+
+# The credentials directory (${AI_DIR:-$HOME/.aicli}): a volume mounted under it is created by
+# docker as root, and ai.pl could not write agent.json there. Take over that one directory
+# (not its contents) with sudo, when we cannot write it. A failure is a message only: ai.pl
+# then says what it cannot write.
+aidir=${AI_DIR:-$HOME/.aicli}
+if [ -d "$aidir" ] && [ ! -w "$aidir" ]; then
+    echo "entrypoint: $aidir is not writable by $(id -un) (owner uid $(stat -c %u "$aidir" 2>/dev/null || echo '?')); taking it over with sudo" >&2
+    sudo -n chown "$(id -u):$(id -g)" "$aidir" \
+        || echo "entrypoint: sudo -n chown of $aidir failed; ai.pl will say what it cannot write" >&2
+fi
+
 # the arguments: none is ai.pl (the chat); options (-x, --flag ..., --agent) are ai.pl's;
 # anything else is run as a command (bash, bash -c ..., arduino-cli ...)
 if [ $# -eq 0 ]; then

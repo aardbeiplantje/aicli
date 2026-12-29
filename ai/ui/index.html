@@ -1273,7 +1273,7 @@
     agentsCall("/agent/token", {}).then(function (d) {
       agenttoken.value = d.token;
       agentenroll.hidden = false;
-      agentnote.textContent = "shown once: on the agent's machine, ai.pl --enroll TOKEN --broker https://" + location.host + "/ --tags TAGS (the name is a UUID unless --name is given; the tags say what the agent is for, and a job's tags must all be among them)";
+      agentnote.textContent = "shown once: in the directory for the agent, agent.sh --enroll TOKEN --broker https://" + location.host + "/ (else ai.pl --enroll TOKEN --broker https://" + location.host + "/ --tags TAGS: the name is a UUID unless --name is given; the tags say what the agent is for, and a job's tags must all be among them)";
     }).catch(function (err) { agentnote.textContent = String(err); });
   });
   document.getElementById("agentcopy").addEventListener("click", function () {

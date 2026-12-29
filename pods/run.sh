@@ -66,6 +66,12 @@
 #   AGENT_USER     user name inside the image        (default: agent)
 #   BUILDER        buildx builder to build with      (default: the active one)
 #   DOCKER_ARGS    extra "docker run" arguments, word-split
+#   WORKSPACE_DIR  the workspace's path in the container (default: /work/<name>, <name> the
+#                  workspace's directory name without .git)
+#   HOME_VOLUME    a docker volume mounted at the container user's home (default: none; the
+#                  agent's credentials and its work directory live there, see agent.sh)
+#   DETACH         1 runs in the background (-d, --restart unless-stopped) instead of --rm and
+#                  -i/-it (default: 0)
 #
 set -euo pipefail
 
@@ -125,7 +131,9 @@ ws_name=$(basename "$WORKSPACE")
 ws_name=${ws_name%.git}
 NAME=${NAME:-aicli-pod-$flavor-$(tr -c 'a-zA-Z0-9_.\n-' '-' <<<"$ws_name")}
 container_home=/home/$AGENT_USER
-container_ws=/work/$ws_name
+container_ws=${WORKSPACE_DIR:-/work/$ws_name}
+HOME_VOLUME=${HOME_VOLUME:-}
+detach=${DETACH:-0}
 
 # The image user can't be root; fall back to 1000 if run as root.
 uid=$(id -u); gid=$(id -g)
@@ -150,7 +158,6 @@ fi
 
 # shellcheck disable=SC2054  # commas in --tmpfs options are intentional
 args=(
-    --rm
     --init
     --name "$NAME"
     --hostname "$NAME"
@@ -161,10 +168,15 @@ args=(
     -e TERM="${TERM:-xterm-256color}"
 )
 
-if [ -t 0 ] && [ -t 1 ]; then
-    args+=(-it)
+if [ "$detach" = 1 ]; then
+    args+=(-d --restart unless-stopped)
 else
-    args+=(-i)
+    args+=(--rm)
+    if [ -t 0 ] && [ -t 1 ]; then
+        args+=(-it)
+    else
+        args+=(-i)
+    fi
 fi
 
 # Pass devices through and add whatever groups own them on *this* host
@@ -248,6 +260,9 @@ fi
 for g in "${!gids[@]}"; do
     args+=(--group-add "$g")
 done
+
+# The home volume goes before the .gitconfig mount: that one is a file inside the home
+[ -n "$HOME_VOLUME" ] && args+=(-v "$HOME_VOLUME:$container_home")
 
 # Optional extras
 [ -f "$HOME/.gitconfig" ] && args+=(-v "$HOME/.gitconfig:$container_home/.gitconfig:ro")
