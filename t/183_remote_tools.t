@@ -1,6 +1,6 @@
 #!/usr/bin/perl
-# the typed tools of a remote agent (remote_tools.pm): the agent's full specs (the program must be one
-# of its own, a mutating tool is refused, the parameters are checked), the public form the broker keeps
+# the typed tools of a remote agent (remote_tools.pm): the agent's full specs (the program is a name or a
+# path, a mutating tool is refused, the parameters are checked), the public form the broker keeps
 # (no program, no flags), the check of a call's arguments (types, ranges, choices, patterns, no leading
 # '-', unknown names), and the argv built from a call (fixed args, flags, positional values, booleans).
 use strict; use warnings;
@@ -14,7 +14,6 @@ use lib "$FindBin::Bin/..";
 use remote_tools;
 
 my $J = JSON::XS->new->canonical(1)->utf8;
-my %programs = (perl => 1, 'gitlab-runner' => 1);
 
 # a tool list as an agent's file has it
 my @list = (
@@ -29,7 +28,7 @@ my @list = (
             {name => 'word', type => 'string', required => 1},
         ], timeout => 30},
 );
-my $tools = remote_tools::load(\@list, programs => \%programs);
+my $tools = remote_tools::load(\@list);
 my $verify = $tools->{runner_verify};
 
 # the full specs
@@ -37,12 +36,14 @@ is($tools->{runner_list}{timeout}, 60, "a tool with no timeout: 60 seconds");
 is($verify->{timeout}, 30, "a tool's own timeout");
 is_deeply($tools->{runner_list}{params}, [], "a tool with no parameters has none");
 
-# the agent's own programs only
-eval { remote_tools::load([{name => 'x_y', description => 'd', program => 'bash', args => []}], programs => \%programs) };
-like($@, qr/its program is not one of the agent's programs \(--programs\): 'bash'/, "a program the agent does not run: refused");
+# the program is a name or a path, no shell words
+eval { remote_tools::load([{name => 'x_y', description => 'd', program => 'rm -rf', args => []}]) };
+like($@, qr/its program is a name or a path/, "a program with a space: refused");
+ok(remote_tools::load([{name => 'x_y', description => 'd', program => '/usr/bin/perl', args => []}])->{x_y},
+    "a program given as a path: taken");
 
 # a mutating tool is not built yet
-eval { remote_tools::load([{name => 'x_y', description => 'd', program => 'perl', mutates => 1}], programs => \%programs) };
+eval { remote_tools::load([{name => 'x_y', description => 'd', program => 'perl', mutates => 1}]) };
 like($@, qr/mutating tools are not built yet/, "a mutating tool: refused");
 
 # the names, the description, the timeout, the duplicates
@@ -57,10 +58,10 @@ for my $bad (
     [{name => 'ok', description => 'd', program => 'perl', params => [{name => 'p', type => 'integer', min => 5, max => 1}]}, qr/min <= max/],
     [{name => 'ok', description => 'd', program => 'perl', params => [{name => 'p', type => 'boolean'}]}, qr/needs its flag/],
 ) {
-    eval { remote_tools::load([$bad->[0]], programs => \%programs) };
+    eval { remote_tools::load([$bad->[0]]) };
     like($@, $bad->[1], "refused: ".(($bad->[0]{name} // '').": ".(($@ // '') =~ s/\n//r)));
 }
-eval { remote_tools::load([@list, @list], programs => \%programs) };
+eval { remote_tools::load([@list, @list]) };
 like($@, qr/it appears twice/, "two tools of one name: refused");
 
 # the public form: the name, the description and the parameters with their checks, no program and no flags
@@ -112,7 +113,7 @@ is_deeply(remote_tools::argv($verify, {word => 5, limit => 3}), ['gitlab-runner'
 # it does not have, and arguments that do not fit, are answered with a refusal and nothing is started
 {
     require remote_agent;
-    my $agent = remote_agent->new(url => 'https://broker.example', name => 'strix', programs => ['perl', 'gitlab-runner'],
+    my $agent = remote_agent->new(url => 'https://broker.example', name => 'strix',
         work => File::Temp::tempdir(CLEANUP => 1), token => 'agent-token-0123456789abcdef', tools => \@list);
     my @answers;
     no warnings 'redefine';

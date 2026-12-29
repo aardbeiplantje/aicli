@@ -84,7 +84,7 @@ if (!$agent_pid) {
     %ENV = (AI_DIR => "$tmp/ai", PATH => $ENV{PATH}, HOME => $tmp);
     open(STDERR, '>', "$tmp/agent.log");
     exec($^X, $ai_pl, '--agent', '--broker', "http://127.0.0.1:$agent_port", '--name', 'strix',
-        '--programs', 'perl', '--work', "$tmp/work", '--token', $TOKEN, '--tools', "$tmp/tools.json") or POSIX::_exit(127);
+        '--work', "$tmp/work", '--token', $TOKEN, '--tools', "$tmp/tools.json") or POSIX::_exit(127);
 }
 
 # a client's request: one JSON line to the Unix socket, the answer when the broker has it

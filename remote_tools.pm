@@ -13,8 +13,9 @@ package remote_tools;
 #   {"name": "verbose", "type": "boolean", "flag": "--debug"}   (a boolean is its flag when true)
 # A parameter with no flag is positional: its value goes into the argv in the order of the list.
 # A value is a string (a number for an integer, true or false for a boolean). An empty value is no
-# value. A value never starts with '-', so no option can be smuggled in. The program must be one of
-# the agent's own programs (--programs), and a mutating tool is refused: "mutates" is not built yet.
+# value. A value never starts with '-', so no option can be smuggled in. The program is a name or a
+# path, run with no shell; the agent's container is what limits it. A mutating tool is refused:
+# "mutates" is not built yet.
 #
 # The broker keeps the public form (public_of: the name, the description and the parameters, with
 # the effective pattern, and no program or flags) and checks a call against it. The agent checks the
@@ -34,10 +35,8 @@ sub _text_ok { my ($s, $max) = @_; return defined $s && !ref($s) && length($s) <
 sub _plain_list { my ($l) = @_; return ref($l) eq 'ARRAY' && !grep {ref($_) || !defined($_)} @$l }
 
 # the full specs of a tool list, for the agent: {name => spec}. Dies with the reason.
-# programs: a hash of the agent's own programs (name => 1)
 sub load {
-    my ($list, %o) = @_;
-    my $programs = $o{programs} // {};
+    my ($list) = @_;
     die "the tools are a list of tool objects\n" unless ref($list) eq 'ARRAY';
     die "at most $MAX_TOOLS tools\n" if @$list > $MAX_TOOLS;
     my %tools;
@@ -49,8 +48,8 @@ sub load {
         die "tool $name: mutating tools are not built yet (\"mutates\" is refused)\n" if $t->{mutates};
         die "tool $name: it appears twice\n" if $tools{$name};
         my $program = $t->{program};
-        die "tool $name: its program is not one of the agent's programs (--programs): '".($program // '')."'\n"
-            unless defined $program && !ref($program) && $programs->{$program};
+        die "tool $name: its program is a name or a path, '".($program // '')."'\n"
+            unless defined $program && !ref($program) && $program =~ m{\A[A-Za-z0-9._/+-]{1,200}\z};
         die "tool $name: its args are a list of words\n" unless _plain_list($t->{args} // []);
         my $timeout = $t->{timeout} // $DEFAULT_TIMEOUT;
         die "tool $name: a timeout of 1 to $MAX_TIMEOUT seconds\n"

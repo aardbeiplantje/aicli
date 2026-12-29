@@ -40,7 +40,7 @@ my $full = remote_tools::load([
             {name => 'word', type => 'string', required => 1},
         ]},
     {name => 'runner_list', description => 'the runners', program => 'perl', args => ['-e', '1']},
-], programs => {perl => 1});
+]);
 my @PUBLIC = map {remote_tools::public_of($_)} sort {$a->{name} cmp $b->{name}} values %$full;
 
 my $dir = File::Temp::tempdir(CLEANUP => 1);

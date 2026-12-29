@@ -28,7 +28,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 {
     no warnings 'once';
     require Getopt::Long;
-    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $programs, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat);
+    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat);
     my $ok = Getopt::Long::GetOptions(
         'help|h|?'    => \$help,
         'man'         => \$man,
@@ -45,7 +45,6 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         'chat'       => \$chat,
         'broker=s'   => \$broker,
         'name=s'     => \$agent_name,
-        'programs=s' => \$programs,
         'work=s'     => \$work,
         'token=s'    => \$token,
         'pin=s'      => \$pin,
@@ -83,19 +82,17 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
     }
     if($enroll){
         # enroll this machine as an agent: the broker gives the agent its token, kept in agent.json.
-        # With --programs the agent then runs at once (one command, enrollment and run); without
+        # With --agent too the agent then runs at once (one command, enrollment and run); without
         # it the run ends after the enrollment. Later starts need only --agent (the token is read).
         die "--enroll is a mode of its own: not with --ui, -p, -c or --new\n"
             if defined $ui or defined $::PROMPT or $continue or $new;
-        # the name defaults to a UUID, the tags to the programs' names (see remote_agent.pm)
+        # the name defaults to a UUID; the tags are what the agent is for (a job's tags match them)
         die "--enroll needs --broker URL (the enrollment token is its value)\n"
             unless length($broker // '');
-        die "--enroll needs --tags LIST, or --programs (their names are the tags)\n"
-            unless length($tags // '') or length($programs // '');
-        $agent = 1 if defined $programs;
+        die "--enroll needs --tags LIST (what the agent is for: a job's tags must all be among them)\n"
+            unless length($tags // '');
         $::ENROLL = {url => $broker, name => (length($agent_name // '') ? $agent_name : undef),
-            tags => (length($tags // '') ? [split /,/, $tags] : undef), programs => [split /,/, $programs // ''],
-            token => $enroll, pin => $pin};
+            tags => [split /,/, $tags], token => $enroll, pin => $pin};
     } elsif(defined $tags) {
         die "--tags is for --enroll\n";
     }
@@ -104,7 +101,6 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         # and the token come from the options or from the file of the enrollment (agent.json)
         die "--agent is a mode of its own: not with --ui, -p, -c or --new\n"
             if defined $ui or defined $::PROMPT or $continue or $new;
-        die "--agent needs --programs LIST (what it may run)\n" unless length($programs // '');
         # the typed tools (remote_tools.pm): a JSON list in a file, read here
         my $tools = [];
         if (defined $tools_file) {
@@ -116,11 +112,11 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
             die "--tools: $tools_file is a JSON list of tools ($@)\n" unless ref($tools) eq 'ARRAY';
         }
         die "--chat needs --agent (the chat of a device is an agent's)\n" if $chat and !$agent;
-        $::AGENT = {url => $broker, name => $agent_name, programs => [split /,/, $programs], work => $work,
+        $::AGENT = {url => $broker, name => $agent_name, work => $work,
             token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools, chat => $chat};
-    } elsif(defined $broker or defined $agent_name or defined $programs or defined $work or defined $token or defined $pin
+    } elsif(defined $broker or defined $agent_name or defined $work or defined $token or defined $pin
             or defined $tools_file) {
-        die "--broker, --name, --programs, --work, --token, --pin and --tools are for --agent, --tunnel-host or --enroll\n"
+        die "--broker, --name, --work, --token, --pin and --tools are for --agent, --tunnel-host or --enroll\n"
             unless $enroll or $tunnel_host;
     }
     if($tunnel_host){
@@ -217,14 +213,9 @@ if($::ENROLL){
             exit 1;
         }
         print "reusing $have->{name} (enrolled at $had; its token is in $BASE_DIR/agent.json)\n";
-        exit 0 unless $::AGENT;   # with --programs the agent runs now, with the token it has
+        exit 0 unless $::AGENT;   # with --agent the agent runs now, with the token it has
     } else {
         $e->{name} //= remote_agent::new_name();
-        $e->{tags} //= [remote_agent::tags_of_programs(@{$e->{programs}})];
-        if (!@{$e->{tags}}) {
-            print STDERR "--enroll: no tags (give --tags, or programs whose names are short lower-case words)\n";
-            exit 1;
-        }
         my $r = eval { remote_agent::enroll(url => $e->{url}, token => $e->{token}, name => $e->{name}, tags => $e->{tags}, pin => $e->{pin}) };
         if (!$r) {
             my $why = ($@ // 'unknown error') =~ s/\s+\z//r;
@@ -233,7 +224,7 @@ if($::ENROLL){
         }
         remote_agent::save_credentials("$BASE_DIR/agent.json", url => $e->{url}, name => $r->{name}, token => $r->{token});
         print "enrolled $r->{name} (tags: ".join(', ', @{$r->{tags}}).") at $e->{url}; its token is in $BASE_DIR/agent.json\n";
-        exit 0 unless $::AGENT;   # with --programs the agent runs now, with the token just saved
+        exit 0 unless $::AGENT;   # with --agent the agent runs now, with the token just saved
     }
 }
 if($::AGENT){
@@ -248,7 +239,7 @@ if($::AGENT){
     die "--agent needs a name (--name, or an enrollment)\n" unless length($name // '');
     die "--agent needs its token (an enrollment, --token or AI_AGENT_TOKEN)\n" unless length($token // '');
     my $agent = remote_agent->new(url => $url, name => $name,
-        programs => $::AGENT->{programs}, work => $::AGENT->{work} // "$BASE_DIR/work", token => $token,
+        work => $::AGENT->{work} // "$BASE_DIR/work", token => $token,
         pin => $::AGENT->{pin}, tools => $::AGENT->{tools});
     my $chat_home;
     if ($::AGENT->{chat}) {
@@ -439,8 +430,8 @@ the network you trust.
 =item B<--enroll TOKEN>
 
 Enroll this machine as an agent of the broker (C<--broker>). C<--name> defaults to a random UUID, and C<--tags>
-defaults to the names of the C<--programs> (short lower-case words). The agent's own token
-is kept in F<$AI_DIR/agent.json> (mode 0600). With C<--programs> the agent then runs at once, in the same
+is required: what the agent is for (a job's tags must all be among them). The agent's own token
+is kept in F<$AI_DIR/agent.json> (mode 0600). With C<--agent> the agent then runs at once, in the same
 run; without it the run ends after the enrollment. The next starts need only C<--agent> (the token is read
 from that file, so a container with a volume on C<$AI_DIR> keeps it).
 
@@ -449,13 +440,13 @@ from that file, so a container with a volume on C<$AI_DIR> keeps it).
 Run as a remote agent, for the jobs of a broker, instead of the chat. The agent
 asks the broker (C<--broker>) for a job, runs its program in its working
 directory (C<--work>, C<$AI_DIR/work> by default, one directory per project) and
-posts the output and the exit code. It needs C<--name> (the name the broker knows
-it by) and C<--programs> (a comma list: the only programs it runs, whatever the
-broker sends). C<--token> (or C<AI_AGENT_TOKEN>) is the agent's credential, from
+posts the output and the exit code. The agent's container is its limit: it runs what
+the broker sends, in there, and a job goes to it by its tags. It needs C<--name> (the
+name the broker knows it by). C<--token> (or C<AI_AGENT_TOKEN>) is the agent's credential, from
 its enrollment; it is sent with every request, over HTTPS. C<--pin> (optional) is
 C<sha256//BASE64> of the broker's public key: the request fails for another key, on top
 of the normal check of the certificate. C<--tools FILE> (optional) is a JSON list of typed tools the
-chat of the agent's account may call: a program of C<--programs> with fixed arguments and typed
+chat of the agent's account may call: a program with fixed arguments and typed
 parameters (see README.md, "Typed tools"). No model and no key: only the broker is talked to.
 
 =item B<--chat>

@@ -3,7 +3,7 @@
 # `ai.pl --agent` process that polls it with its token. (nginx in front is not here: the agent
 # would reach it over TLS, and the listener takes the same requests.) A job with the agent's
 # tags goes out, runs in the agent's project directory, and comes back with its output and exit
-# code. Refusals: the agent's own program list, a job with no tags, another account's project,
+# code. Refusals: a job with no tags, another account's project,
 # an operation the broker does not have any more.
 use strict; use warnings;
 
@@ -69,7 +69,7 @@ if (!$agent_pid) {
     %ENV = (AI_DIR => "$tmp/ai", PATH => $ENV{PATH}, HOME => $tmp);
     open(STDERR, '>', "$tmp/agent.log");
     exec($^X, $ai_pl, '--agent', '--broker', "http://127.0.0.1:$agent_port", '--name', 'strix',
-        '--programs', 'perl', '--work', "$tmp/work", '--token', $TOKEN) or POSIX::_exit(127);
+        '--work', "$tmp/work", '--token', $TOKEN) or POSIX::_exit(127);
 }
 
 # a client's call: one JSON line to the Unix socket, the answer comes when the agent has run it
@@ -97,8 +97,8 @@ my $where = ask({op => 'exec', project => 'acme/alpha', tags => ['arduino'],
 is(MIME::Base64::decode_base64($where->{output}), "$tmp/work/acme/alpha", "the job runs in the project's directory on the agent");
 
 my $bash = ask({op => 'exec', project => 'acme/alpha', tags => ['arduino'], argv => ['bash', '-c', 'echo no']});
-is($bash->{exit}, 126, "a program the agent does not run: refused by the agent");
-like(MIME::Base64::decode_base64($bash->{output}), qr/refused: bash is not a program of this agent/, "and says so");
+is($bash->{exit}, 0, "the agent runs what the broker sends, in its container (no program list)");
+is(MIME::Base64::decode_base64($bash->{output}), "no\n", "and its output comes back");
 
 my $notags = ask({op => 'exec', project => 'acme/alpha', argv => ['perl', '-v']});
 ok(!$notags->{ok}, "a job with no tags: refused by the broker");

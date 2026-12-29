@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 # the defaults of an agent's enrollment: the name is a random UUID (version 4) when none is given,
-# and the tags are the names of its programs (a path's last part, short lower-case words only)
+# and it has no program list any more: the tags are the enrollment's own (--tags), not the programs' names
 use strict; use warnings;
 
 use Test::More;
@@ -17,8 +17,6 @@ for (1 .. 50) {
 }
 is(scalar keys %seen, 50, "every name is new");
 
-my @t = remote_agent::tags_of_programs('bash', '/usr/bin/perl', 'arduino-cli', 'python3', 'usb_logger', 'Bad', 'bash');
-is_deeply(\@t, ['bash', 'perl', 'arduino-cli', 'python3'], "the tags are the programs' names, each once; invalid ones left out");
-is_deeply([remote_agent::tags_of_programs()], [], "no programs, no tags");
+ok(!remote_agent->can('tags_of_programs'), "no tags are made from programs");
 
 done_testing();

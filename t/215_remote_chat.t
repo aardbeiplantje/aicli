@@ -95,7 +95,7 @@ my $agent_log = "$tmp/agent.log";
 spawn_child('agent', sub {
     %ENV = (AI_DIR => "$tmp/agent-ai", PATH => $ENV{PATH}, HOME => $tmp);
     open(STDERR, '>', $agent_log);
-    exec($^X, $ai_pl, '--agent', '--chat', '--debug', '--broker', $base, '--name', 'strix', '--programs', 'bash',
+    exec($^X, $ai_pl, '--agent', '--chat', '--debug', '--broker', $base, '--name', 'strix',
         '--work', $work, '--token', $TOKEN{agent});
 });
 

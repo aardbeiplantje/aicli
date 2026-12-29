@@ -624,8 +624,8 @@ one JSON line per request:
 - `enroll_token`, `agents` and `agent_revoke`: a user's enrollment token, the user's agents, a
   revocation. The web interface's agents page uses them through `aicli.sh --broker`.
 
-Anything else is refused. The broker checks the shape of a request; the agent checks the program
-against its own `--programs`.
+Anything else is refused. The broker checks the shape of a request; the agent's container is what
+limits the programs it runs.
 
 Host setup: set `AI_PROJECTS` (the root of the local ai.pl's projects), `BROKER_UID` and
 `BROKER_GID` (the owner of the broker's socket).
@@ -638,12 +638,14 @@ broker never starts an agent: it has no devices, so the agent is started on its 
 with the devices it needs, and it connects back.
 
 ```
-ai.pl --agent --broker https://PUBLIC_DOMAIN/ --name strix --programs arduino-cli,python3 \
+ai.pl --agent --broker https://PUBLIC_DOMAIN/ --name strix \
       --work ~/aicli-work --token TOKEN        # or AI_AGENT_TOKEN in the environment
 ```
 
 - `--name`: the name the broker knows the agent by (`agents` in `broker.json`).
-- `--programs`: the only programs this agent runs, whatever the broker sends.
+- The agent runs what the broker sends, in its own container: the container (what is mounted,
+  what is installed) is the limit, not a list in the agent's options. A job goes to the agent by
+  its tags.
 - `--work`: the directory of the projects on the agent (`--work/<project>`). The agent runs
   the job's program there, with no shell. Nothing is checked out for it yet: the directory
   must hold the project.
@@ -660,23 +662,23 @@ The broker side is in `broker.json` (`token_sha256` is `sha256sum` of the token)
 ```
 
 A job names the tags it needs: an agent of the job's account with all of them runs it. The
-agent's own `--programs` decide what it runs. The broker listens for agents on `AI_BROKER_AGENT_LISTEN`
+The broker listens for agents on `AI_BROKER_AGENT_LISTEN`
 (host:port) when there are agents. Its requests come through nginx over HTTPS, with the public
 certificate; the token is the agent's whole credential.
 
 **Enrollment.** On the web page, "new enrollment token" shows a token once. On the agent's machine:
 
 ```
-ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name strix --tags arduino,gfx1151 --programs arduino-cli,python3 \
+ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name strix --tags arduino,gfx1151 \
   --work /home/agent/work
 ```
 
-Without `--name` the agent is named by a random UUID; without `--tags` its tags are the names of its
-`--programs` (short lower-case words only).
+Without `--name` the agent is named by a random UUID. `--tags` is required: the tags are what the agent is
+for, and a job's tags must all be among them.
 
-With `--programs` the agent runs at once after the enrollment (one command). Without it, the run ends
+With `--agent` the agent runs at once after the enrollment (one command). Without it, the run ends
 after the enrollment. The broker keeps the agent's name, its tags and the hash of its own token (not the token); the
-agent keeps its token in `$AI_DIR/agent.json` (mode 0600). After that, `ai.pl --agent --programs ...`
+agent keeps its token in `$AI_DIR/agent.json` (mode 0600). After that, `ai.pl --agent ...`
 needs no token on its command line. An enrollment token is used once: it enrolls one agent, and a new token (the page) is needed for the
 next. Revoking an agent does not make its token usable again. Enrolling again on the same machine (the same volume or the same `$AI_DIR`) reuses the
 agent in `agent.json` and makes no second one; a different name or broker is refused. The page lists the agents of the user, with a revoke
@@ -712,7 +714,7 @@ on the agent through the broker's mailboxes and bridges the page's socket to it.
 needs the master's key, and the agent needs no provider.
 
 ```
-ai.pl --agent --chat --broker https://PUBLIC_DOMAIN/ --name strix --programs bash --work /srv/work
+ai.pl --agent --chat --broker https://PUBLIC_DOMAIN/ --name strix --work /srv/work
 ```
 
 Still open: the page does not yet choose an agent for a project by itself (the binding of a project to
@@ -720,7 +722,7 @@ an agent is made by hand for now), and a session's files and jobs on the page co
 
 ### Typed tools
 
-An agent can offer tools to the chat of its account: a tool is one of the agent's programs with
+An agent can offer tools to the chat of its account: a tool is a program of the agent with
 fixed arguments and typed parameters, never a shell. The file (a JSON list, `--tools FILE`):
 
 ```json
@@ -736,7 +738,7 @@ fixed arguments and typed parameters, never a shell. The file (a JSON list, `--t
 ]
 ```
 
-- `program` must be one of the agent's `--programs`; the agent refuses a tool that is not.
+- `program` is a name or a path, run with no shell; the agent's container is what limits it.
 - A parameter with a `flag` is passed as `flag value` (a boolean as its flag when true); one
   without is positional, in the order of the list. A string is checked by its `pattern` (the
   default is a plain word) or its `enum`; an integer by `min` and `max`.

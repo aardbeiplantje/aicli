@@ -8,8 +8,8 @@ package remote_agent;
 # public CA). No certificate of the agent's own. A pin (--pin) is optional: the public key of the
 # server must be that one as well (it breaks at a renewal with a new key, so only when wanted).
 #
-# A job is a program and its arguments, never a shell. The agent runs only the programs of
-# its own --programs list, whatever the broker sends: a second check in front of the broker's.
+# A job is a program and its arguments, never a shell. The agent runs what the broker sends, in
+# its own container (that is its limit); a job goes to it by its tags (the broker's check).
 # Everything waits in the event loop (utils.pm): a poll, a job, a post.
 
 use strict; use warnings;
@@ -32,12 +32,9 @@ sub new {
     my $name = $a{name} // die "remote agent: a name is needed\n";
     die "remote agent: a name is letters, digits, '.', '_' or '-': '$name'\n"
         unless $name =~ m/\A[A-Za-z0-9][A-Za-z0-9._-]{0,62}\z/;
-    my @programs = @{$a{programs} // []};
-    die "remote agent: the programs it may run are a list (--programs bash,perl)\n" unless @programs;
     my $work = $a{work} // die "remote agent: a working directory is needed (--work DIR)\n";
-    my %programs = map {($_ => 1)} @programs;
-    # the typed tools (remote_tools.pm): each names one of the programs above, and the chat calls them by name
-    my $tools = remote_tools::load($a{tools} // [], programs => \%programs);
+    # the typed tools (remote_tools.pm): the chat calls them by name
+    my $tools = remote_tools::load($a{tools} // []);
     my $pin = $a{pin};
     if (defined $pin) {
         die "remote agent: a pin is sha256//BASE64 of the server's public key, '$pin'\n"
@@ -51,7 +48,6 @@ sub new {
     return bless {
         url       => $url,
         name      => $name,
-        programs  => \%programs,
         tools     => $tools,
         work      => $work,
         token     => $token,
@@ -139,11 +135,6 @@ sub _run {
         _say("job $id: not a job");
         return $self->_result($id, 2, "the job is not a program and its arguments\n");
     }
-    if (!$self->{programs}{$argv->[0]}) {
-        _say("job $id: refused, $argv->[0] is not in this agent's programs");
-        return $self->_result($id, 126, "refused: $argv->[0] is not a program of this agent (its programs: "
-            .join(', ', sort keys %{$self->{programs}}).")\n");
-    }
     return $self->_spawn($job, $argv, $job->{timeout} // 120);
 }
 
@@ -227,19 +218,6 @@ sub new_name {
     vec($b, 8, 8) = (ord(substr($b, 8, 1)) & 0x3f) | 0x80;   # variant 10
     my $h = unpack('H*', $b);
     return join '-', substr($h, 0, 8), substr($h, 8, 4), substr($h, 12, 4), substr($h, 16, 4), substr($h, 20, 12);
-}
-
-# tags that name what an agent can do, from its programs: the program's name (its last path part)
-# when it is a short lower-case word, each once
-sub tags_of_programs {
-    my @tags;
-    my %seen;
-    for my $p (@_) {
-        my ($base) = $p =~ m{([^/]+)\z};
-        next unless defined $base and $base =~ m/\A[a-z][a-z0-9-]{0,31}\z/;
-        push @tags, $base unless $seen{$base}++;
-    }
-    return @tags;
 }
 
 # Enrollment (once per machine): the user's enrollment token and the agent's name and tags go to

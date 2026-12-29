@@ -12,7 +12,7 @@ use utils ();
 use remote_agent;
 
 my $KEY = 'A' x 43 . '=';   # 43 base64 characters and the padding: the shape of a SHA-256 digest
-my $base = {url => 'https://example.org/agents', name => 'strix', programs => ['perl'], work => '/tmp', token => 'agent-token-0123456789abcdef'};
+my $base = {url => 'https://example.org/agents', name => 'strix', work => '/tmp', token => 'agent-token-0123456789abcdef'};
 
 ok(remote_agent->new(%$base), "an agent without a pin");
 ok(remote_agent->new(%$base, pin => "sha256//$KEY"), "an agent with a pin of the right shape");
