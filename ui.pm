@@ -43,7 +43,7 @@ our $MAX_BODY    = 1_000_000; # bytes of a request body
 our $MAX_VOICE   = 20_000_000; # bytes of a recording (16 kHz mono WAV: about 2 minutes)
 our $MAX_QUEUE   = 20;        # messages waiting at once
 our $MAX_PENDING = 1_000_000; # bytes not yet sent to a client before it is dropped
-our ($AGENT_URL, $AGENT_CHECK, %HOST, %HOST_WHY); # the remote projects (see "remote projects" below)
+our ($AGENT_URL, $AGENT_CHECK, %HOST, %HOST_WHY, %HOST_ASK); # the remote projects (see "remote projects" below)
 
 my %STATUS = (
     200 => 'OK', 201 => 'Created', 202 => 'Accepted', 303 => 'See Other', 400 => 'Bad Request',
@@ -380,25 +380,37 @@ sub _host_for {
         $HOST_WHY{$account} = $why;
         return $cb->($why);
     }
+    # one request in flight per account: the others wait for its answer (a second token would replace the first)
+    if ($HOST_ASK{$account}) { push @{$HOST_ASK{$account}}, $cb; return }
+    $HOST_ASK{$account} = [$cb];
     _broker_ask({op => 'host_token', user => $account}, sub {
         my ($r) = @_;
-        my $error = (!$r->{ok} or !length($r->{token} // '')) ? ($r->{error} // 'the broker gave no host token') : undef;
-        if (defined $error) {
-            log::audit("remote host of $account: $error") if ($HOST_WHY{$account} // '') ne $error;
-            $HOST_WHY{$account} = $error;
-            return $cb->($error);
-        }
-        return $cb->() if $HOST{$account};   # asked twice: the first one is kept
-        require remote_tunnel;
-        my $host = remote_tunnel::host->new(url => $AGENT_URL, token => $r->{token}, endpoint => $ai::MAIN_ENDPOINT,
-            key => do { no warnings 'once'; $ai::MAIN_KEY } // '', on_refused => sub { _host_refused($account) });
-        $HOST{$account} = {token => $r->{token}, host => $host};
-        delete $HOST_WHY{$account};
-        $host->start;
-        log::audit("remote host of $account is up");
-        return $cb->();
+        my $waiting = delete $HOST_ASK{$account} // [];
+        my $error = _host_made($account, $r);
+        for my $w (@$waiting) { defined $error ? $w->($error) : $w->() }
+        return;
     });
     return;
+}
+
+# the answer to host_token: the account's host is up (undef) or why not (the error text)
+sub _host_made {
+    my ($account, $r) = @_;
+    my $error = (!$r->{ok} or !length($r->{token} // '')) ? ($r->{error} // 'the broker gave no host token') : undef;
+    if (defined $error) {
+        log::audit("remote host of $account: $error") if ($HOST_WHY{$account} // '') ne $error;
+        $HOST_WHY{$account} = $error;
+        return $error;
+    }
+    return undef if $HOST{$account};
+    require remote_tunnel;
+    my $host = remote_tunnel::host->new(url => $AGENT_URL, token => $r->{token}, endpoint => $ai::MAIN_ENDPOINT,
+        key => do { no warnings 'once'; $ai::MAIN_KEY } // '', on_refused => sub { _host_refused($account) });
+    $HOST{$account} = {token => $r->{token}, host => $host};
+    delete $HOST_WHY{$account};
+    $host->start;
+    log::audit("remote host of $account is up");
+    return undef;
 }
 
 # the broker refused the host's token (it restarted and lost it): the host is made again, with a new token
@@ -428,14 +440,18 @@ sub _remote_connect {
             my ($a) = grep {$_->{name} eq $agent} @$agents;
             return _worker_gone($name, "the agent $agent is not connected; start it with ai.pl --agent")
                 unless $a and $a->{online};
-            my $page = remote_chat::open_session(url => $AGENT_URL, token => $HOST{$account}{token}, agent => $agent,
-                session => $name, project => $rel);
+            my ($page, $link) = remote_chat::open_session(url => $AGENT_URL, token => $HOST{$account}{token},
+                agent => $agent, session => $name, project => $rel);
             $w->{fh} = $page;
+            $w->{link} = $link;
+            $w->{reopened} = 1;
             $w->{buf} = '';
             $w->{started} = $a->{started} // 0;
             loop::watch($page, sub { _worker_read($name) });
             my $copy = eval {remote_bind::files_of("$ai::SESSIONS_DIR/$name")} // {};
-            _send_to($name, {mirror_in => $copy});
+            # the model of the session: the one the server keeps for it, else the server's own (the device has none)
+            my $model = _server_model($name) // $ai::SESSION_MODEL;
+            _send_to($name, {mirror_in => $copy, (defined $model ? (model => $model) : ())});
             my @early = @{$w->{early} // []};
             $w->{early} = [];
             _send_to($name, $_) for @early;
@@ -443,6 +459,30 @@ sub _remote_connect {
         });
     });
     return;
+}
+
+# the model id a session keeps on the server (its file "model"), or undef
+sub _server_model {
+    my ($name) = @_;
+    open(my $fh, '<', "$ai::SESSIONS_DIR/$name/model") or return undef;
+    my $m = <$fh>;
+    close($fh);
+    return undef unless defined $m;
+    $m = ai::clean_model_name($m);
+    return length($m) ? $m : undef;
+}
+
+# a model the page chose for a session on an agent: the server keeps it (its files, with this server's provider,
+# which is what the next open of the session starts with) and the running device takes it (no list of its own)
+sub _remote_model_set {
+    my ($name, $id) = @_;
+    my $why = ai::chat_model_error("$ai::MAIN_PROVIDER/$id");
+    return $why if defined $why;
+    my $dir = "$ai::SESSIONS_DIR/$name";
+    my $ok = eval { ai::spew("$dir/model", $id); ai::spew("$dir/provider", $ai::MAIN_PROVIDER); 1 };
+    return undef if $ok;
+    (my $err = $@ // 'unknown error') =~ s/\s+\z//;
+    return $err;
 }
 
 # the worker of a session that runs on an agent: no process here; its socket is made by _remote_connect
@@ -846,6 +886,8 @@ sub _send_to {
     my $w = $worker{$name} or return 0;
     # a remote session's socket is made later (_remote_connect): its messages wait for it
     if ($w->{remote} and !$w->{fh}) { push @{$w->{early}}, $msg; return 1 }
+    # a remote session: straight into its link (the page's end of the socket is read by this process only)
+    return $w->{link}->write($::JSON->encode($msg)."\n") ? 1 : 0 if $w->{remote} and $w->{link};
     return 0 unless $w->{fh};
     return print({$w->{fh}} $::JSON->encode($msg)."\n") ? 1 : 0;
 }
@@ -889,15 +931,22 @@ sub _ask_models {
 }
 
 # bytes from a worker: one event per line
+# the text of a remote session's end that the agent made (it started again, or went away): the page says to send again
+sub _remote_ended {
+    my ($w) = @_;
+    return undef unless $w->{remote};
+    return "the agent $w->{remote} ended the session (it started again or went away): send the message again";
+}
+
 sub _worker_read {
     my ($name) = @_;
     my $w = $worker{$name} or return;
     my $n = sysread($w->{fh}, my $buf, 65536);
     if (!defined $n) {
         return if $!{EINTR};
-        return _worker_gone($name);
+        return _worker_gone($name, _remote_ended($w));
     }
-    return _worker_gone($name) unless $n;
+    return _worker_gone($name, _remote_ended($w)) unless $n;
     $w->{buf} .= $buf;
     $w->{seen} = time();
     while ($w->{buf} =~ s/^([^\n]*)\n//) {
@@ -921,9 +970,11 @@ sub _worker_event {
             my ($written, $err) = remote_bind::store_files("$ai::SESSIONS_DIR/$name", $data);
             if (defined $err) {
                 log::audit("session $name: the mirror from the agent $w->{remote} refused: $err");
-            } elsif ($is_active) {
+            } elsif ($is_active and (!$w->{busy} or $w->{reopened})) {
+                # the end of a turn is not a redraw (the page has the turn); a copy after an open is shown
                 publish(history => _history_data($name));
             }
+            delete $w->{reopened};
             return;
         }
         if ($type =~ m/\A(?:create|switch|rename|file)\z/) {
@@ -1007,6 +1058,7 @@ sub _worker_gone {
     my ($name, $why) = @_;
     my $w = delete $worker{$name} or return;
     _apply_pending($name) unless $w->{closing};
+    $w->{link}->stop if $w->{link};   # the link of a session that is over (its agent is gone, or it ended) stops now
     if ($w->{fh}) {
         loop::unwatch($w->{fh});
         close($w->{fh});
@@ -2233,6 +2285,14 @@ sub _dispatch {
         return _json($cn, 400, {error => 'a JSON object with the id of the model is wanted'})
             unless defined $id and !ref($id) and $id =~ m/\S/ and length($id) <= 300;
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
+        my $remote = defined $active && $worker{$active} && $worker{$active}{remote};
+        if ($remote) {
+            my $why = _remote_model_set($active, $id);
+            return _json($cn, 400, {error => $why}) if defined $why;
+            my $q = _to_active({use_model => $id});
+            return _json($cn, 503, {error => "no session to switch the model of"}) unless defined $q;
+            return _json($cn, 202, {queued => $q});
+        }
         my $q = _to_active({model => $id});
         return _json($cn, 503, {error => "no session to switch the model of"}) unless defined $q;
         return _json($cn, 202, {queued => $q});
