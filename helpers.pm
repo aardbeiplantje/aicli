@@ -1,0 +1,599 @@
+package helpers;
+# The helpers of a project (PLAN.md, "Plan: helpers", stage 1). A helper is a session of the project with its own history,
+# files and checkout; it runs at a place: "" is this server, else an agent of the account (remote_chat.pm). The main chat gives
+# it a task through its worker (ai.pm, the tools helper and helpers). The worker's events reach this module (ui.pm,
+# _worker_event), which picks the machine, starts the helper's turn, and sends the report back to the asking worker, where
+# it is the result of the task's job (package jobs). The worker never talks to the broker.
+#
+# This module is the master's side only, and it trusts nothing a worker or an agent sends: each event is checked here, and the
+# account and the project always come from the master's own data (ai::session_project), never from the message. A helper's
+# files are written by the master (its "helper" file, remote_bind::write_atomic); a worker keeps only its own history.
+#
+# A helper's file "helper" (JSON): {name, place, parent, made, tasks: [{tid, id, task, at, ended, state, report, machine}]},
+# with the last $KEEP tasks. The state of a running task lives in %RUN; the file says "running" until it ends.
+use strict; use warnings;
+use JSON::XS ();
+use Time::HiRes ();
+use remote_bind ();
+
+our $TASK_MAX = 64 * 1024;     # bytes of a task
+our $QUEUE_MAX = 10;           # tasks waiting for one helper
+our $KEEP = 20;                # tasks a helper's file keeps
+our $REPORT_MAX = 16 * 1024;   # bytes of the reports the helpers tool gives for a name
+our $PROGRESS_GAP = 2;         # seconds between two progress lines to the asker
+our $PROGRESS_CHARS = 120;     # characters of one progress line
+our $JOBS_WAIT = 15;           # seconds an idle helper waits for undelivered job results with no job running
+our $NAME_RX = qr/\A[a-z0-9][a-z0-9_-]{0,31}\z/;
+our $ID_RX = qr/\A[0-9a-f]{8,64}\z/;
+
+our %RUN;      # helper session => the task that runs there {tid, id, asker, state, started, progress_at, cancelled}
+our %QUEUE;    # helper session => [the tasks waiting, in order]
+our %BY;       # "asker\0id" => the task {tid, asker, helper, ...} while it waits or runs (the asking worker's id)
+our %FAILED;   # helper session => the text of its last failure in the current task (the report when its turn has none)
+
+sub timeout_limit {
+    my $n = $::ORIG_ENV{AI_HELPER_TIMEOUT};
+    return defined $n && $n =~ m/\A\d+\z/ && $n > 0 ? 0 + $n : 7200;
+}
+
+# --- the names and the machines --------------------------------------------------------------------------------------
+
+# a helper's name as the model gave it: lower case, spaces to dashes; undef when it is not a name
+sub clean_name {
+    my ($s) = @_;
+    return undef unless defined $s and !ref $s;
+    (my $n = lc $s) =~ s/^\s+|\s+$//g;
+    $n =~ s/\s+/-/g;
+    return $n =~ $NAME_RX ? $n : undef;
+}
+
+# the machine's word as given: undef for none (empty, none, /, auto), else the trimmed word, lower case
+sub machine_word {
+    my ($m) = @_;
+    return undef unless defined $m and !ref $m;
+    (my $w = lc $m) =~ s/^\s+|\s+$//g;
+    return undef if $w eq '' or $w =~ m{\A(?:none|/|auto)\z};
+    return $w;
+}
+
+sub _label { my ($place) = @_; return length($place // '') ? $place : 'this server' }
+
+# the machines as the page and the model read them: this server, then the agents of the account
+sub machines_text {
+    my ($agents) = @_;
+    my @lines = ("this server: here");
+    for my $a (sort {$a->{name} cmp $b->{name}} @{$agents // []}) {
+        my @tags = @{$a->{tags} // []};
+        push @lines, "$a->{name}: ".($a->{online} ? 'connected' : 'not connected')
+            .(@tags ? ', tags: '.join(', ', @tags) : '');
+    }
+    return join("\n", @lines);
+}
+
+# the place a machine word names: '' for this server, else an agent's name (exact, then a unique prefix of at least 4
+# characters, then a unique tag). Returns (place) or (undef, why). Connection is checked by the caller.
+sub named_place {
+    my ($word, $agents) = @_;
+    return '' if $word =~ m{\A(?:this server|server|here|local)\z};
+    my @names = map {$_->{name}} @{$agents // []};
+    my ($exact) = grep {lc $_ eq $word} @names;
+    return $exact if defined $exact;
+    if (length($word) >= 4) {
+        my @pre = grep {index(lc $_, $word) == 0} @names;
+        return $pre[0] if @pre == 1;
+        return (undef, "the machine '$word' is not unique: ".join(', ', @pre)) if @pre > 1;
+    }
+    my @tag = grep {my $a = $_; grep {lc $_ eq $word} @{$a->{tags} // []}} @$agents;
+    return $tag[0]{name} if @tag == 1;
+    return (undef, "the machine '$word' is not unique (its tags match ".join(', ', map {$_->{name}} @tag).")") if @tag > 1;
+    return (undef, "there is no machine '$word'");
+}
+
+# The place of a task, from the machine given, the helper's place (undef: no helper yet), and the chat's place. Returns
+# (place) or (undef, why). Pure: the agents come in. The rules are the plan's: a named machine is used (the helper keeps
+# its place); with none, a helper keeps its own place, else the one connected agent other than the chat's place, else this
+# server when the chat runs on an agent; several connected agents are a question for the model (the list is the reason).
+sub choose_place {
+    my ($given, $agents, $asker, $helper, $name) = @_;
+    my $word = machine_word($given);
+    if (defined $word) {
+        my ($place, $why) = named_place($word, $agents);
+        return (undef, "$why. ".machines_hint($agents)) unless defined $place;
+        if ($place ne '') {
+            my ($a) = grep {$_->{name} eq $place} @$agents;
+            return (undef, "the agent $place is not connected now: start it with ai.pl --agent. ".machines_hint($agents))
+                unless $a and $a->{online};
+        }
+        return (undef, "the helper '$name' runs on "._label($helper).": use another name for a helper on ".._label($place))
+            if defined $helper and $helper ne $place;
+        return ($place, undef);
+    }
+    return ($helper, undef) if defined $helper and $helper ne $asker;
+    return (undef, "the helper '$name' runs at the place of this chat: name the machine to use it (".machines_hint($agents).")")
+        if defined $helper;
+    my @c = grep {$_->{online} and $_->{name} ne $asker} @{$agents // []};
+    return ($c[0]{name}, undef) if @c == 1;
+    return ('', undef) if !@c and $asker ne '';
+    return (undef, "no agent is connected for the task: start one with ai.pl --agent, or name this server (machine: this server)")
+        if !@c;
+    return (undef, "several machines are connected: name one with machine (".machines_hint($agents).")");
+}
+
+sub machines_hint {
+    my ($agents) = @_;
+    my @c = map {$_->{name}.($_->{online} ? '' : ' (not connected)')} sort {$a->{name} cmp $b->{name}} @{$agents // []};
+    return 'machines: this server'.(@c ? ', '.join(', ', @c) : '');
+}
+
+# --- the helper's file and its sessions ------------------------------------------------------------------------------
+
+my $JSON = JSON::XS->new->canonical(1)->utf8;
+
+sub _file { my ($s) = @_; return "$ai::SESSIONS_DIR/$s/helper" }
+
+# a helper's record, or undef when the session is not a helper's
+sub record {
+    my ($s) = @_;
+    return undef unless ai::valid_session_name($s // '');
+    my $text = ai::slurp(_file($s)) // return undef;
+    my $h = eval {$JSON->decode($text)};
+    return ref $h eq 'HASH' ? $h : undef;
+}
+
+# the record written, with the error returned (the caller logs it); the file keeps the last $KEEP tasks
+sub _save {
+    my ($s, $rec) = @_;
+    my @t = @{$rec->{tasks} // []};
+    splice(@t, 0, @t - $KEEP) if @t > $KEEP;
+    $rec->{tasks} = \@t;
+    my $ok = eval {remote_bind::write_atomic(_file($s), $JSON->encode($rec)); 1};
+    log::audit("helper $s: its file cannot be written: ".(($@ // '') =~ s/\s+\z//r)) unless $ok;
+    return $ok ? undef : 'the file cannot be written';
+}
+
+# the place of a session that is a helper: its place (possibly ''), or undef for any other session
+sub place_of {
+    my ($s) = @_;
+    my $rec = record($s) or return undef;
+    return $rec->{place} // '';
+}
+
+# the helper of a project by its name: its session, or undef
+sub find {
+    my ($rel, $name) = @_;
+    for my $s (@{ai::get_sessions()}) {
+        next unless (ai::session_project($s) // '') eq $rel;
+        my $rec = record($s) or next;
+        return $s if ($rec->{name} // '') eq $name;
+    }
+    return undef;
+}
+
+# the session's chat as the master keeps it (the mirror, or the local chat), its messages in order
+sub _messages {
+    my ($s) = @_;
+    my $text = ai::slurp("$ai::SESSIONS_DIR/$s/chat") // return ();
+    my @m;
+    for my $line (split /\n/, $text) {
+        my $r = eval {$JSON->decode($line)};
+        push @m, $r if ref $r eq 'HASH';
+    }
+    return @m;
+}
+
+sub _text_of {
+    my ($m) = @_;
+    my $c = $m->{content};
+    return '' unless defined $c;
+    return $c unless ref $c;
+    return join('', map {ref $_ eq 'HASH' ? ($_->{text} // '') : ''} @$c) if ref $c eq 'ARRAY';
+    return '';
+}
+
+# the report of a task: the last answer of the helper after the task's own message (found by its marker); undef when none
+sub _report {
+    my ($s, $tid) = @_;
+    my @m = _messages($s);
+    my $start;
+    for my $i (reverse 0 .. $#m) {
+        next unless ($m[$i]{role} // '') eq 'user' and index(_text_of($m[$i]), "[helper task $tid]") >= 0;
+        $start = $i;
+        last;
+    }
+    return undef unless defined $start;
+    for my $i (reverse $start + 1 .. $#m) {
+        next unless ($m[$i]{role} // '') eq 'assistant';
+        my $t = _text_of($m[$i]);
+        return $t if $t =~ m/\S/;
+    }
+    return undef;
+}
+
+# --- the events of the workers (ui.pm, _worker_event) -----------------------------------------------------------------
+
+sub _reply {
+    my ($asker, $msg) = @_;
+    return unless $ui::worker{$asker};   # the asker is gone: its report is in the helper's file
+    ui::_send_to($asker, $msg);
+    return;
+}
+
+# a request of a worker: task, list or cancel. $asker is the worker's session, from the master's own table.
+sub from_worker {
+    my ($asker, $req) = @_;
+    return unless ref $req eq 'HASH';
+    my $id = $req->{id};
+    my $op = $req->{op} // '';
+    return log::audit("session $asker: a helper request without a valid id is refused")
+        unless defined $id and !ref $id and $id =~ $ID_RX;
+    return _reply($asker, {helper_result => {id => $id, error => "the helper request is not known: $op"}})
+        unless $op =~ m/\A(?:task|list|cancel)\z/;
+    return _cancel($asker, $id) if $op eq 'cancel';
+    return _list($asker, $id, $req) if $op eq 'list';
+    return _task($asker, $id, $req);
+}
+
+# the account and the project of a session: the master's own data. undef when it is not an account's project.
+sub _account_of {
+    my ($s) = @_;
+    my $rel = ai::session_project($s) // '';
+    my $account = ui::_project_account($rel);
+    return ($rel, $account);
+}
+
+sub _fail {
+    my ($asker, $id, $why) = @_;
+    _reply($asker, {helper_result => {id => $id, error => $why}});
+    return;
+}
+
+sub _task {
+    my ($asker, $id, $req) = @_;
+    return _fail($asker, $id, "a helper starts no helper: this chat is a helper's") if defined record($asker);
+    my ($rel, $account) = _account_of($asker);
+    return _fail($asker, $id, "helpers are for the projects of an account") unless defined $account;
+    my $name = clean_name($req->{name});
+    return _fail($asker, $id, "a helper name is needed: 1 to 32 letters, digits, - or _ (for example builds)")
+        unless defined $name;
+    my $task = $req->{task};
+    return _fail($asker, $id, "the task is empty") unless defined $task and !ref $task and $task =~ m/\S/;
+    return _fail($asker, $id, "the task is longer than ".int($TASK_MAX / 1024)." KB: put the detail in a file of the project")
+        if length($task) > $TASK_MAX;
+    my $given = $req->{machine};
+    return _fail($asker, $id, "the machine is a word") if defined $given and ref $given;
+    my $helper = find($rel, $name);
+    my $asker_place = ui::_agent_of_project($rel) // '';
+    my $hplace = defined $helper ? place_of($helper) : undef;
+    _with_agents($account, sub {
+        my ($agents, $why) = @_;
+        return _fail($asker, $id, "the agents of the account cannot be asked now: $why")
+            if !defined $agents and defined machine_word($given) and machine_word($given) !~ m{\A(?:this server|server|here|local)\z};
+        my ($place, $err) = choose_place($given, $agents // [], $asker_place, $hplace, $name);
+        return _fail($asker, $id, $err) unless defined $place;
+        if (!defined $helper) {
+            $helper = _make($asker, $rel, $name, $place);
+            return _fail($asker, $id, "the helper '$name' cannot be made") unless defined $helper;
+        }
+        my $q = $QUEUE{$helper} //= [];
+        return _fail($asker, $id, "the helper '$name' has $QUEUE_MAX tasks waiting: wait for one to end")
+            if @$q >= $QUEUE_MAX;
+        my $tid = _hex(12);
+        my $rec = {tid => $tid, id => $id, asker => $asker, helper => $helper, task => $task, state => 'queued',
+            at => time(), place => $place};
+        $BY{"$asker\0$id"} = $rec;
+        push @$q, $rec;
+        my $file = record($helper) // {name => $name, place => $place, parent => $asker, made => time(), tasks => []};
+        push @{$file->{tasks}}, {tid => $tid, task => $task, at => time(), state => 'queued', machine => _label($place)};
+        _save($helper, $file);
+        log::audit("helper $name: task $tid queued at "._label($place)." (asked by $asker)");
+        _next($helper);
+    });
+    return;
+}
+
+# the agents of an account, asked when the broker can be asked: $cb->(\@agents) or $cb->(undef, why)
+sub _with_agents {
+    my ($account, $cb) = @_;
+    return $cb->([]) unless ui::broker_configured();
+    ui::_agents_of($account, sub {
+        my ($agents, $why) = @_;
+        return $cb->(undef, $why) unless defined $agents;
+        $cb->($agents);
+    });
+    return;
+}
+
+# a new helper: its session in the project, made as a new session is (no page switch), with its place in the file
+sub _make {
+    my ($asker, $rel, $name, $place) = @_;
+    my $dir = ai::project_path($rel);
+    my $s;
+    for (1 .. 5) {
+        my $try = "helper-$name-"._hex(8);
+        next if -e "$ai::SESSIONS_DIR/$try";
+        $s = $try;
+        last;
+    }
+    return undef unless defined $s;
+    my $ok = eval {
+        ai::in_project($dir, sub { ai::init_session($s) });
+        ai::spew("$ai::SESSIONS_DIR/$s/cwd", "$dir\n");
+        1;
+    };
+    if (!$ok) {
+        log::audit("helper $name cannot be made: ".(($@ // '') =~ s/\s+\z//r));
+        return undef;
+    }
+    return undef if _save($s, {name => $name, place => $place, parent => $asker, made => time(), tasks => []});
+    log::audit("helper $name made as $s at "._label($place)." (asked by $asker)");
+    ui::publish_each(sessions => sub { ui::_sessions_data($_[0]) });
+    return $s;
+}
+
+sub _hex { my ($n) = @_; return join '', map {sprintf '%x', int rand 16} 1 .. $n }
+
+# the next queued task of a helper starts when none runs: its worker, the model the asking chat has (when the helper has none),
+# and the task's message, with the preamble that tells the helper what its answer is
+sub _next {
+    my ($s) = @_;
+    return if $RUN{$s};
+    my $q = $QUEUE{$s} or return;
+    my $rec = shift @$q or return;
+    delete $QUEUE{$s} unless @$q;
+    my $w = ui::_worker_for($s);
+    if (!$w) {
+        return _finish($s, $rec, 'failed', "the helper cannot be started at "._label($rec->{place}));
+    }
+    $rec->{state} = 'running';
+    $rec->{started} = Time::HiRes::time();
+    $rec->{progress_at} = 0;
+    $RUN{$s} = $rec;
+    delete $FAILED{$s};
+    _prepare($s, $rec->{asker});
+    _set_state($s, $rec->{tid}, 'running');
+    ui::_send_to($s, {text => _text($rec)});
+    $w->{pending}++;
+    my $limit = timeout_limit();
+    loop::timer($limit, sub {
+        my $cur = $RUN{$s};
+        return unless $cur and $cur->{tid} eq $rec->{tid};
+        ui::_send_to($s, {abort => 1});
+        _finish($s, $cur, 'failed', "the task ran longer than $limit seconds (AI_HELPER_TIMEOUT) and was stopped");
+    });
+    log::audit("helper ".(_name_of($s))." starts task $rec->{tid} at "._label($rec->{place})." (asked by $rec->{asker})");
+    return;
+}
+
+sub _name_of { my ($s) = @_; my $r = record($s); return $r ? $r->{name} : $s }
+
+# the helper has the model and provider of the asking chat when it has its own none yet
+sub _prepare {
+    my ($s, $asker) = @_;
+    my $dir = "$ai::SESSIONS_DIR/$s";
+    return if -s "$dir/model";
+    for my $f (qw(model provider)) {
+        my $v = ai::slurp("$ai::SESSIONS_DIR/$asker/$f") // next;
+        next unless length $v;
+        ai::spew("$dir/$f", $v);
+    }
+    return;
+}
+
+sub _text {
+    my ($rec) = @_;
+    return "[helper task $rec->{tid}]\n"
+        ."This is a task from the main chat of the project. The user does not see this chat, and the main chat sees your work only "
+        ."through your last answer. Work it out without asking back for what you can find out yourself. Do not force-push, and do not "
+        ."delete anything outside the project's directory: report such a step instead of doing it. Your last answer is the report: "
+        ."what was done, the result, the commit ids, the files made with their paths, and what is still open.\n\nTask:\n"
+        .$rec->{task};
+}
+
+sub _set_state {
+    my ($s, $tid, $state, $extra) = @_;
+    my $file = record($s) or return;
+    for my $t (@{$file->{tasks} // []}) {
+        next unless ($t->{tid} // '') eq $tid;
+        $t->{state} = $state;
+        $t->{ended} = time() if $state =~ m/\A(?:done|failed|cancelled)\z/;
+        %$t = (%$t, %$extra) if $extra;
+    }
+    _save($s, $file);
+    return;
+}
+
+# a task is over: its state and report are kept, the asking chat gets the report (or the error) as the task's result, and the
+# helper's next task starts
+sub _finish {
+    my ($s, $rec, $state, $text) = @_;
+    return unless $rec and !$rec->{done};
+    $rec->{done} = 1;
+    $rec->{state} = $state;
+    $rec->{ended} = Time::HiRes::time();
+    delete $RUN{$s} if $RUN{$s} and $RUN{$s}{tid} eq $rec->{tid};
+    delete $BY{"$rec->{asker}\0$rec->{id}"};
+    my $secs = sprintf '%.0f', $rec->{ended} - ($rec->{started} // $rec->{at} // $rec->{ended});
+    if ($state eq 'done') {
+        my $label = _label($rec->{place});
+        _set_state($s, $rec->{tid}, 'done', {report => $text});
+        _reply($rec->{asker}, {helper_result => {id => $rec->{id}, text => "helper "._name_of($s)." on $label:\n$text"}});
+    } else {
+        _set_state($s, $rec->{tid}, $state, {report => $text});
+        _reply($rec->{asker}, {helper_result => {id => $rec->{id}, error => $text}}) unless $state eq 'cancelled';
+    }
+    log::audit("helper "._name_of($s)." task $rec->{tid} $state after $secs s");
+    _next($s);
+    return;
+}
+
+# the helper's worker's turn ended or its job results came: when nothing of the task is left, the task is over (the report
+# is the helper's last answer), a failure when there is none; undefined jobs wait $JOBS_WAIT seconds, then the task ends
+sub check {
+    my ($s) = @_;
+    my $rec = $RUN{$s} or return;
+    my $w = $ui::worker{$s} or return;
+    return if $w->{busy} or $w->{pending};
+    if ($rec->{cancelled}) {
+        return _finish($s, $rec, 'cancelled', 'cancelled');
+    }
+    my $jobs = $w->{jobs} // 0;
+    if ($jobs > 0) {
+        my $running = grep {($_->{state} // '') eq 'running'} @{$w->{joblist}{list} // []};
+        return if $running;   # the job's end comes to the chat, and checks again
+        $rec->{jobs_since} //= time();
+        if (time() - $rec->{jobs_since} < $JOBS_WAIT) {
+            loop::timer($JOBS_WAIT, sub { check($s) });
+            return;
+        }
+    }
+    my $report = _report($s, $rec->{tid});
+    if (defined $report) {
+        return _finish($s, $rec, 'done', $report);
+    }
+    my $why = $FAILED{$s} // 'the helper gave no answer';
+    return _finish($s, $rec, 'failed', $why);
+}
+
+sub running { my ($s) = @_; return $RUN{$s} ? 1 : 0 }
+
+# the helper's turn failed: its text is what the task says when the helper gives no answer
+sub note_failed {
+    my ($s, $text) = @_;
+    return unless $RUN{$s} and defined $text and !ref $text;
+    $FAILED{$s} = substr($text, 0, 500);
+    return;
+}
+
+# the helper's progress: the tool it runs, at most one line each $PROGRESS_GAP seconds, clipped
+sub progress {
+    my ($s, $data) = @_;
+    my $rec = $RUN{$s} or return;
+    my $now = Time::HiRes::time();
+    return if $now - ($rec->{progress_at} // 0) < $PROGRESS_GAP;
+    my $line = (split /\n/, ($data->{text} // ''))[0] // '';
+    $line =~ s/\s+\z//;
+    return unless length $line;
+    $rec->{progress_at} = $now;
+    _reply($rec->{asker}, {helper_progress => {id => $rec->{id}, text => substr($line, 0, $PROGRESS_CHARS)}});
+    return;
+}
+
+# the helper's worker is gone (its agent went away, or it ended): the running task and the waiting ones fail
+sub worker_gone {
+    my ($s, $why) = @_;
+    my $tail = "its history is kept: give the task again to go on";
+    my $text = (defined $why && length $why ? $why : "the helper stopped")."; $tail";
+    # the queue goes first: a task that ends starts the next one, and there is no worker to start it on
+    my $rec = delete $RUN{$s};
+    my @waiting = @{delete $QUEUE{$s} // []};
+    _finish($s, $rec, 'failed', $text) if $rec and !$rec->{cancelled};
+    _finish($s, $_, 'failed', $text) for @waiting;
+    return;
+}
+
+# the asking chat asked to stop a task: a waiting one goes at once, a running one is stopped (its turn is ended, the next task
+# starts when it has ended: see check)
+sub _cancel {
+    my ($asker, $id) = @_;
+    my $rec = $BY{"$asker\0$id"} or return;
+    my $s = $rec->{helper};
+    if ($rec->{state} eq 'queued') {
+        my $q = $QUEUE{$s} // [];
+        @$q = grep {$_ != $rec} @$q;
+        delete $QUEUE{$s} unless @$q;
+        _set_state($s, $rec->{tid}, 'cancelled');
+        $rec->{done} = 1;
+        delete $BY{"$asker\0$id"};
+        log::audit("helper "._name_of($s)." task $rec->{tid} cancelled while it waited");
+        return;
+    }
+    $rec->{cancelled} = 1;
+    ui::_send_to($s, {abort => 1});
+    check($s) unless $ui::worker{$s} and ($ui::worker{$s}{busy} or $ui::worker{$s}{pending});
+    return;
+}
+
+# the helpers tool's list: the machines and the project's helpers; with a name, its last tasks; with a search, the lines of
+# its history that contain the text. The helper must be in the asker's project.
+sub _list {
+    my ($asker, $id, $req) = @_;
+    my ($rel, $account) = _account_of($asker);
+    return _fail($asker, $id, "helpers are for the projects of an account") unless defined $account;
+    my $name = length(($req->{name} // '')) ? clean_name($req->{name}) : undef;
+    return _fail($asker, $id, "the helper name is not a name: 1 to 32 letters, digits, - or _")
+        if length(($req->{name} // '')) and !defined $name;
+    if (defined $name) {
+        my $s = find($rel, $name) or return _fail($asker, $id, "there is no helper '$name' in this project");
+        my $search = $req->{search};
+        return _reply($asker, {helper_result => {id => $id, text => _search($s, $search)}})
+            if defined $search and !ref $search and length $search;
+        return _reply($asker, {helper_result => {id => $id, text => _history_of($s)}});
+    }
+    _with_agents($account, sub {
+        my ($agents) = @_;
+        my @lines = ("machines:", map {"  $_"} split /\n/, machines_text($agents // []));
+        push @lines, "  (the agents could not be asked)" unless defined $agents;
+        push @lines, "helpers of this project:";
+        my $any = 0;
+        for my $s (sort @{ai::get_sessions()}) {
+            next unless (ai::session_project($s) // '') eq $rel;
+            my $rec = record($s) or next;
+            $any = 1;
+            my $tasks = $rec->{tasks} // [];
+            my $last = @$tasks ? $tasks->[-1] : {};
+            my $state = $RUN{$s} ? 'running' : ($QUEUE{$s} ? 'queued '.scalar(@{$QUEUE{$s}}) : 'idle');
+            my $task = _clip($last->{task} // '', 120);
+            my $rep = _clip($last->{report} // '', 120);
+            push @lines, "  $rec->{name}: on "._label($rec->{place}).", $state".(length $task ? "; last task: $task" : '')
+                .(length $rep ? "; last report: $rep" : '');
+        }
+        push @lines, "  (none yet: a task makes one)" unless $any;
+        _reply($asker, {helper_result => {id => $id, text => join("\n", @lines)."\n"}});
+    });
+    return;
+}
+
+sub _clip { my ($t, $n) = @_; $t =~ s/\s+/ /g; $t =~ s/\s+\z//; return length($t) > $n ? substr($t, 0, $n - 3).'...' : $t }
+
+sub _history_of {
+    my ($s) = @_;
+    my $rec = record($s) or return '';
+    my @t = @{$rec->{tasks} // []};
+    @t = @t[-3 .. -1] if @t > 3;
+    my @out = ("helper ".($rec->{name} // $s)." on "._label($rec->{place}).", its last tasks:");
+    for my $t (reverse @t) {
+        push @out, "task $t->{tid} ($t->{state}, ".(_label($rec->{place})).")", "  asked: ".($t->{task} // '');
+        push @out, "  report: ".($t->{report} // '(none)');
+    }
+    my $text = join("\n", @out)."\n";
+    $text = substr($text, 0, $REPORT_MAX)."\n[clipped]\n" if length($text) > $REPORT_MAX;
+    return $text;
+}
+
+sub _search {
+    my ($s, $needle) = @_;
+    my $lc = lc $needle;
+    my @hits;
+    for my $m (_messages($s)) {
+        my $role = $m->{role} // '';
+        next unless $role =~ m/\A(?:user|assistant)\z/;
+        for my $line (split /\n/, _text_of($m)) {
+            next unless index(lc $line, $lc) >= 0;
+            push @hits, "$role: "._clip($line, 300);
+            return join("\n", @hits)."\n" if @hits >= 50;
+        }
+    }
+    return @hits ? join("\n", @hits)."\n" : "no line of the history has '$needle'\n";
+}
+
+# the first message to a worker (ui.pm, when it starts one): a helper's own worker is told its name and that it has no
+# helpers; a session of an account's project may use them; anything else may not
+sub hello {
+    my ($s) = @_;
+    my $rec = record($s);
+    return ui::_send_to($s, {helpers => 0, is_helper => $rec->{name}}) if $rec;
+    my (undef, $account) = _account_of($s);
+    return ui::_send_to($s, {helpers => defined $account ? 1 : 0});
+}
+
+1;

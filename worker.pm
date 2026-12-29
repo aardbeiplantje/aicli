@@ -183,6 +183,25 @@ sub _use_model {
 
 sub _message {
     my ($m) = @_;
+    # the helpers (helpers.pm): what this session is, first of all; the answers of its requests to the master
+    if (exists $m->{is_helper}) {
+        # a helper's own worker: it starts no helper (the tools are off, see ai.pm)
+        $ai::IS_HELPER = (defined $m->{is_helper} and !ref $m->{is_helper}) ? $m->{is_helper} : '';
+        $ai::HELPERS = 0;
+        return;
+    }
+    if (exists $m->{helpers}) {
+        $ai::HELPERS = $m->{helpers} ? 1 : 0;
+        return;
+    }
+    if (exists $m->{helper_result}) {
+        tools::helper_answer($m->{helper_result});
+        return;
+    }
+    if (exists $m->{helper_progress}) {
+        tools::helper_progress($m->{helper_progress});
+        return;
+    }
     if (exists $m->{mirror_in}) {
         # the master's copy of the session (its open's first message), then the model the master's session has
         _mirror_in($m->{mirror_in});

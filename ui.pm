@@ -345,6 +345,7 @@ sub _broker_ask {
 # token the broker makes for it (host_token). The broker's agent listener is AI_BROKER_AGENT_URL.
 require remote_bind;
 require remote_chat;
+require helpers;   # the helpers of a project (helpers.pm): their tasks, their places, their reports
 # the broker's agent listener, the masters' hosts (%HOST, by account) and their last reasons: declared at the top
 $AGENT_CHECK = 15;   # seconds between the checks of the remote sessions' agents and of the hosts
 
@@ -461,6 +462,10 @@ sub _remote_connect {
             # the model of the session: the one the server keeps for it, else the server's own (the device has none)
             my $model = _server_model($name) // $ai::SESSION_MODEL;
             _send_to($name, {mirror_in => $copy, (defined $model ? (model => $model) : ())});
+            # the account's settings and the session's thinking level: the agent's copies (a change is sent later)
+            _send_to($name, {account => ai::account_read($account)});
+            my $thinking = _server_thinking($name);
+            _send_to($name, {thinking => $thinking}) if defined $thinking;
             my @early = @{$w->{early} // []};
             $w->{early} = [];
             _send_to($name, $_) for @early;
@@ -479,6 +484,27 @@ sub _server_model {
     return undef unless defined $m;
     $m = ai::clean_model_name($m);
     return length($m) ? $m : undef;
+}
+
+# the thinking level the server keeps for a session (its file "thinking": /thinking sets it), or undef for the default
+sub _server_thinking {
+    my ($name) = @_;
+    my $t = ai::slurp("$ai::SESSIONS_DIR/$name/thinking") // return undef;
+    $t =~ s/\s+//g;
+    return length($t) ? $t : undef;
+}
+
+# the thinking level of a session kept in the server's copy of the session (its file "thinking", as the worker keeps it)
+sub _thinking_kept {
+    my ($name, $level) = @_;
+    my $file = "$ai::SESSIONS_DIR/$name/thinking";
+    if ($level eq 'default') {
+        return unless -e $file;
+        unlink($file) or log::audit("session $name: its thinking file cannot be removed: $!");
+        return;
+    }
+    eval {ai::spew($file, $level); 1} or log::audit("session $name: its thinking cannot be kept: ".(($@ // '') =~ s/\s+\z//r));
+    return;
 }
 
 # a model the page chose for a session on an agent: the server keeps it (its files, with this server's provider,
@@ -521,7 +547,8 @@ sub _end_worker {
 # session refuses it (409). Returns (code, error) on a refusal, else ().
 sub _set_project_agent {
     my ($rel, $agent) = @_;
-    my @sessions = @{_project_sessions($rel)};
+    # a helper's session is not the project's chat: its task does not refuse the binding, and the binding does not end it
+    my @sessions = grep {!ai::helper_info($_)} @{_project_sessions($rel)};
     return (409, "a session of '$rel' is busy: wait for its answer first")
         if grep {$worker{$_} and ($worker{$_}{busy} or $worker{$_}{pending})} @sessions;
     my $err = remote_bind::set_agent($ai::BASE_DIR, $rel, $agent);
@@ -820,10 +847,11 @@ sub _worker_for {
         return $worker{$name} = {fake => 1, busy => 0, pending => 0, seen => time(), closing => 0};
     }
     return undef unless ai::valid_session_name($name // '') and -d "$ai::SESSIONS_DIR/$name";
-    # a project bound to an agent runs there: no worker process here (see _remote_worker_for)
+    # a project bound to an agent runs there: no worker process here (see _remote_worker_for). A helper runs at the place its
+    # file names (helpers.pm), which may be this server while its project's chat runs on an agent
     my $rel = ai::session_project($name);
-    my $agent = _agent_of_project($rel);
-    return _remote_worker_for($name, $rel, $agent) if defined $agent and length $agent;
+    my $agent = helpers::place_of($name) // _agent_of_project($rel);
+    return _worker_hello($name, _remote_worker_for($name, $rel, $agent)) if defined $agent and length $agent;
     require worker;
     require Socket;
     socketpair(my $mine, my $theirs, Socket::AF_UNIX(), Socket::SOCK_STREAM(), Socket::PF_UNSPEC())
@@ -849,6 +877,13 @@ sub _worker_for {
     my $w = {pid => $pid, fh => $mine, buf => '', busy => 0, pending => 0, seen => time(), closing => 0};
     $worker{$name} = $w;
     loop::watch($mine, sub { _worker_read($name) });
+    return _worker_hello($name, $w);
+}
+
+# the worker's first message: whether its session may use helpers, or what it is (helpers.pm)
+sub _worker_hello {
+    my ($name, $w) = @_;
+    helpers::hello($name);
     return $w;
 }
 
@@ -867,7 +902,7 @@ sub _home {
     my ($acct) = @_;
     return unless defined $acct;
     return if defined $active and _owns($acct, _active_rel());
-    my ($newest) = grep {_owns($acct, $_->{project})} @{ai::session_choices()};
+    my ($newest) = grep {_owns($acct, $_->{project}) and !$_->{helper}} @{ai::session_choices()};
     return _activate($newest->{name}) if $newest;
     my ($first) = grep {_owns($acct, $_)} @{ai::project_dirs()};
     return _project($first) if defined $first;
@@ -883,7 +918,7 @@ sub _project {
         $last_error = "there is no project '$rel'";
         return 0;
     }
-    my ($newest) = grep {$_->{project} eq $rel} @{ai::session_choices()};
+    my ($newest) = grep {$_->{project} eq $rel and !$_->{helper}} @{ai::session_choices()};
     return _activate($newest->{name}) if $newest;
     return _activate(undef, new => 1, project => $rel);
 }
@@ -972,6 +1007,13 @@ sub _worker_event {
     my $type = $ev->{event} // return;
     my $data = ref($ev->{data}) eq 'HASH' ? $ev->{data} : {};
     my $is_active = defined $active && $name eq $active;
+    # a helper's request (helpers.pm checks and answers it; the page does not show it) and the progress of a helper's tool
+    # for the asking chat
+    if ($type eq 'helper') {
+        helpers::from_worker($name, $data);
+        return;
+    }
+    helpers::progress($name, $data) if $type eq 'tool';
     if ($w->{remote}) {
         # a session on an agent: the device's copy of the chat is kept here (remote_bind.pm). The events that name
         # paths or make sessions are the device's own, so they are not taken: they are not this server's to do
@@ -997,6 +1039,7 @@ sub _worker_event {
         $w->{jobs} = $data->{pending} // 0;
         $w->{joblist} = {list => $data->{list} // [], now => $data->{now} // time()};
         publish(jobs => $w->{joblist}) if $is_active;
+        helpers::check($name);  # a helper whose only work left is its job results ends its task
         return;
     }
     if ($type eq 'jobdetail') {
@@ -1046,6 +1089,7 @@ sub _worker_event {
         $w->{pending}-- if $start and $w->{pending} > 0;
         publish_each(busy => sub { {list => _busy_list($_[0])} });
         _apply_pending($name) if !$start and !$w->{pending};
+        helpers::check($name) if !$start;   # a helper's task is over when its turn ended with nothing left
     } elsif ($type eq 'state') {
         $model_of{$name} = $data->{model} // '';
     } elsif ($type eq 'model') {
@@ -1056,6 +1100,7 @@ sub _worker_event {
         publish(models => _models_out()) if $is_active;
         return;
     }
+    helpers::note_failed($name, $data->{text}) if $type eq 'failed'; # a helper's task says it when the helper gives no answer
     return publish(failed => $data, session => $name) if $type eq 'failed'; # a session's failure: its account
     return unless $is_active;
     return publish(state => _master_state()) if $type eq 'state';
@@ -1066,6 +1111,7 @@ sub _worker_event {
 sub _worker_gone {
     my ($name, $why) = @_;
     my $w = delete $worker{$name} or return;
+    helpers::worker_gone($name, $why);  # a helper's task fails with the reason (nothing for any other session)
     _apply_pending($name) unless $w->{closing};
     $w->{link}->stop if $w->{link};   # the link of a session that is over (its agent is gone, or it ended) stops now
     if ($w->{fh}) {
@@ -1147,7 +1193,7 @@ sub _idle_check {
     my $now = time();
     for my $name (keys %worker) {
         my $w = $worker{$name};
-        next if $w->{busy} or $w->{closing} or $w->{fake} or ($w->{jobs} // 0);
+        next if $w->{busy} or $w->{closing} or $w->{fake} or ($w->{jobs} // 0) or helpers::running($name);
         next if defined $active and $name eq $active;
         next if $now - $w->{seen} < $IDLE;
         _stop_worker($name);
@@ -1253,7 +1299,7 @@ sub _is_project {
 # the newest session, else the first project; undef when the account has no other project
 sub _other_project {
     my ($rel, $acct) = @_;
-    my ($newest) = grep {$_->{project} ne $rel and _owns($acct, $_->{project})} @{ai::session_choices()};
+    my ($newest) = grep {$_->{project} ne $rel and _owns($acct, $_->{project}) and !$_->{helper}} @{ai::session_choices()};
     return $newest->{project} if $newest;
     my ($first) = grep {$_ ne $rel and _owns($acct, $_)} @{ai::project_dirs()};
     return $first;
@@ -2315,6 +2361,8 @@ sub _dispatch {
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
         my $q = _to_active({thinking => $level});
         return _json($cn, 503, {error => "no session to set the thinking of"}) unless defined $q;
+        # a session on an agent keeps its level here too: the next open of it sends the level (_remote_connect)
+        _thinking_kept($active, $level) if $worker{$active} and $worker{$active}{remote};
         return _json($cn, 202, {queued => $q});
     }
     # a file for the active session's project, kept in its uploads/ (a new name when that one is taken): the

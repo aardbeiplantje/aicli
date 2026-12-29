@@ -661,6 +661,8 @@ sub malformed_error {
 # request and the model's calls come back in tool_calls.
 our $ONE_SHOT = 0; # set by one_shot(): -p
 our $IN_AGENT = 0; # set while a sub-agent builds its request
+our $HELPERS = 0;  # set by the master (helpers.pm) for a chat of an account's project: the helper and helpers tools
+our $IS_HELPER = ''; # a helper's own worker: its name (it starts no helper)
 our $AGENT_TOOLS;  # while it does: the tools it may use (a hash of names), undef for all but agent and image
 our $LAST_OUTPUT; # the whole output of the last execute_tool (undef when it was not kept: a job, or a sub-agent's run)
 # the calls the server made itself, from the stream: each has an id (its result
@@ -3422,12 +3424,26 @@ sub session_choices {
         next if $i->{empty} and $s ne $AI_SESSION;
         my $cwd = slurp("$SESSIONS_DIR/$s/cwd") // '';
         chomp $cwd;
-        push @out, {name => $s, age => $i->{age}, first => clip_text($i->{first}, 60), cwd => $cwd,
+        my $row = {name => $s, age => $i->{age}, first => clip_text($i->{first}, 60), cwd => $cwd,
             project => session_project($s)};
+        my $helper = helper_info($s);
+        $row->{helper} = $helper if $helper;
+        push @out, $row;
     }
     @out = sort {$a->{age} <=> $b->{age}} @out;
     splice(@out, 50) if @out > 50;
     return \@out;
+}
+
+# a helper's session (helpers.pm): {name, place} from its file "helper", or undef for any other session. The page's
+# "newest session" choices leave helpers out: a helper is switched to on purpose, never by a default.
+sub helper_info {
+    my ($s) = @_;
+    return undef unless valid_session_name($s // '');
+    my $text = slurp("$SESSIONS_DIR/$s/helper") // return undef;
+    my $h = eval {$::JSON->decode($text)};
+    return undef unless ref $h eq 'HASH' and defined $h->{name} and !ref $h->{name};
+    return {name => $h->{name}, place => ($h->{place} // '')};
 }
 
 sub format_age {
@@ -7095,6 +7111,29 @@ EOb
         required => ["agent", "tool"],
         available => sub {_remote_available() ? 1 : 0},
     },
+    helper => {
+        job => 1, # a job (package jobs): the call answers at once, the helper's report is the result when it is done
+        description => "give a task to a helper: a session of this project with its own history, its own files and checkout, that runs at a machine (this server, or an agent of the account). Use it for work that belongs on another machine (building or testing a git repository there), or for a longer separate piece of work that should keep its own history. The task must stand on its own: the helper does not see this chat, so put in what it needs (the repository, the branch, what to build, what to report). Give the same name again to go on with a helper that knows the work. The machine is optional: without it the helper keeps its machine, else the one connected agent is used; when several are connected, the answer lists them and you name one. Do not wait or poll: the report comes into this chat by itself, and the chat goes on meanwhile. Stop a task with the job tool",
+        syntax => "///HELPER_3e8a+EO_6a1c+EO_0b7f+EO_d25e\n{{name}}\nEO_6a1c[LENGTH({{name}})]\n{{task}}\nEO_0b7f[LENGTH({{task}})]\n{{machine}}\nEO_d25e[LENGTH({{machine}})]\nHELPER_3e8a",
+        properties  => {
+            "name"    => {type => "string", description => "The helper's name: letters, digits, - or _, for example builds. The same name is the same helper with its history"},
+            "task"    => {type => "string", description => "What the helper does, in full: the repository, the commands, what to report"},
+            "machine" => {type => "string", description => "Optional: this server, or an agent's name (or a unique part of it, or a tag). Empty when the helper keeps its machine"},
+        },
+        required => ["name", "task"],
+        # only in the web interface, for a chat of an account's project, and not from a helper
+        available => sub {($ai::HELPERS and !$ai::IN_AGENT and $ai::IS_HELPER eq '') ? 1 : 0},
+    },
+    helpers => {
+        description => "the helpers of this project and the machines: which machines are connected, and each helper with its machine, its state, its last task and report. With a name: its last three tasks and their reports. With a search text too: the lines of its history that contain the text. A helper's report is the result of its task; this tells what a helper did before",
+        syntax => "///HELPERS_c41d+EO_9f02+EO_4b6e\n{{name}}\nEO_9f02[LENGTH({{name}})]\n{{search}}\nEO_4b6e[LENGTH({{search}})]\nHELPERS_c41d",
+        properties  => {
+            "name"   => {type => "string", description => "A helper's name, as the helper tool took it; empty for the list of machines and helpers"},
+            "search" => {type => "string", description => "Text to find in the helper's history (not case sensitive); empty for its last tasks"},
+        },
+        required => [],
+        available => sub {($ai::HELPERS and !$ai::IN_AGENT and $ai::IS_HELPER eq '') ? 1 : 0},
+    },
     };
 
     # derive from the syntax: the tag (BASH_7c48, also the name of the sub that
@@ -10749,6 +10788,96 @@ sub _remote_tool {
     $start->(sub {($r, $over) = ($_[0], 1)});
     loop::run(sub {$over});
     return &{$finish}($r);
+}
+
+# --- helpers (helpers.pm is the master's side; PLAN.md, "Plan: helpers") ---
+# The worker asks the master over its socket: the event "helper" carries the request (ui::publish). The master's answers come
+# back as the messages helper_result (tools::helper_answer) and helper_progress (tools::helper_progress). The helper tool is a
+# job, so the chat goes on while the helper works; its report is the job's result. The worker never talks to the broker.
+our %HELPER_WAIT; # id => {done => sub, note => sub}: the calls that wait for the master's answer
+
+sub _helper_id { return join '', map {sprintf '%x', int rand 16} 1 .. 16 }
+
+# a helper's name as the model gave it (spaces to dashes; the master checks it again)
+sub _helper_name {
+    my ($raw) = @_;
+    my $n = lc utils::trim($raw // '');
+    $n =~ s/\s+/-/g;
+    die "a helper name is needed: 1 to 32 letters, digits, - or _ (for example builds)\n"
+        unless $n =~ m/\A[a-z0-9][a-z0-9_-]{0,31}\z/;
+    return $n;
+}
+
+# helper {name, task, machine}: a task of a helper, a job: the call answers at once and the report comes as its result
+sub helper_3e8a {
+    my ($t_args) = @_;
+    my $name = _helper_name($t_args->[0]);
+    my $task = $t_args->[1] // '';
+    die "the task is empty: say what the helper does\n" unless $task =~ m/\S/;
+    die "the task is longer than 64 KB: put the detail in a file of the project\n" if length($task) > 64 * 1024;
+    my $machine = utils::trim($t_args->[2] // '');
+    my $id = _helper_id();
+    my $req = {op => 'task', id => $id, name => $name, task => $task, (length $machine ? (machine => $machine) : ())};
+    return bless({
+        start => sub {
+            my ($done, $note) = @_;
+            $HELPER_WAIT{$id} = {done => $done, note => $note};
+            ui::publish(helper => $req);
+        },
+        # the report (or the error) is the job's result; an error ends the job as a failure
+        finish => sub {
+            my ($r) = @_;
+            die "$r->{error}\n" if ref $r eq 'HASH' and defined $r->{error};
+            return ref $r eq 'HASH' ? $r->{text} : $r;
+        },
+        cancel => sub {
+            delete $HELPER_WAIT{$id};
+            ui::publish(helper => {op => 'cancel', id => $id});
+        },
+    }, 'tools::job');
+}
+
+# helpers {name, search}: the machines and the project's helpers; with a name its last tasks, with a search the lines of its
+# history that contain it. The master answers; this waits for the answer in the loop, 30 seconds at most.
+sub helpers_c41d {
+    my ($t_args) = @_;
+    my $raw = utils::trim($t_args->[0] // '');
+    my $name = length $raw ? _helper_name($raw) : '';
+    my $search = utils::trim($t_args->[1] // '');
+    my $id = _helper_id();
+    my ($over, $r, $late);
+    $HELPER_WAIT{$id} = {done => sub { ($r) = @_; $over = 1 }};
+    ui::publish(helper => {op => 'list', id => $id, name => $name, (length $search ? (search => $search) : ())});
+    loop::timer(30, sub { $late = 1 });
+    loop::run(sub { $over or $late });
+    if (!$over) {
+        delete $HELPER_WAIT{$id};
+        die "the master did not answer in 30 seconds\n";
+    }
+    die "$r->{error}\n" if defined $r->{error};
+    return $r->{text} // '';
+}
+
+# the master's answer to a request: the task's report or its error, or the list's text
+sub helper_answer {
+    my ($r) = @_;
+    return unless ref $r eq 'HASH' and defined $r->{id} and !ref $r->{id};
+    my $w = delete $HELPER_WAIT{$r->{id}} or return; # cancelled, or not asked here
+    if (defined $r->{error}) {
+        $w->{done}->({error => "".$r->{error}});
+    } else {
+        $w->{done}->({text => "".($r->{text} // '')});
+    }
+    return;
+}
+
+# the helper's progress: a line of what it does now, shown as the job's progress
+sub helper_progress {
+    my ($p) = @_;
+    return unless ref $p eq 'HASH' and defined $p->{id} and !ref $p->{id};
+    my $w = $HELPER_WAIT{$p->{id}} or return;
+    $w->{note}->(progress => substr("".($p->{text} // ''), 0, 120)) if $w->{note};
+    return;
 }
 
 # the agents of an account and their tools, as remote_list says them
