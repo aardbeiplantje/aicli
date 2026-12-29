@@ -373,8 +373,7 @@ a checksum, 64 MB a file, 10 files and 200 MB a task each way, 60 s without a pi
 next free name with link(), and its temporary file goes when the transfer fails or is abandoned. Still open: a file of a helper on
 this server for a chat on an agent is copied into the agent's project only when the chat's place is that agent (the tests cover
 strix and pi); the page does not show the transfers' progress except as the task's progress lines; a file over 64 MB is not
-sent. `pods/Dockerfile`'s AICLI_REF is still the stage-2 commit, which has no `helper_files.pm`: t/189 checks 6 and 7 fail until the
-pin moves to the commit that has it. Source code goes by git. Pictures, sound, speech and 3D stay tools of the main chat, which runs here: "generate me a picture"
+sent. Source code goes by git. Pictures, sound, speech and 3D stay tools of the main chat, which runs here: "generate me a picture"
 works as it always did, and the result can go to a helper as a file.
 
 **Stage 4. The page.** The helpers stand under the project's session, with their machine and what they do now. A click opens the
