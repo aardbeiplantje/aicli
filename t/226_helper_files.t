@@ -385,6 +385,7 @@ is_deeply([helper_files::parse_files("Files: old.txt\nmore\nFiles: new.txt, new.
 is_deeply([helper_files::parse_files("Files:\n- `x.txt`\n- \"y z.csv\"\n\nafter\n")], ['x.txt', 'y z.csv'], 'a list under Files:');
 is_deeply([helper_files::parse_files("no files here\n")], [], 'a report with no Files line names none');
 is_deeply([helper_files::parse_files(undef)], [], 'no report: none');
+is_deeply([helper_files::parse_files("done\nFiles: $_\n")], [], "Files: $_ names none") for 'none', 'None.', '(none)', 'n/a', '-';
 
 # a check of a path of the project: the size, or the reason
 is(helper_files::check_local($ROOT{chat}, 'docs/a.bin'), 1000, 'check_local: the size of a file of the project');

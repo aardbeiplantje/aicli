@@ -122,7 +122,7 @@ sub parse_files {
     for my $i (@items) {
         (my $p = $i) =~ s/\A\s+|\s+\z//g;
         $p =~ s/\A[`"']+|[`"']+\z//g;
-        next if $p eq '' or $p =~ m/[\x00-\x1f\x7f]/;
+        next if $p eq '' or $p =~ m/[\x00-\x1f\x7f]/ or $p =~ m{\A(?:\(?none\)?\.?|n/a|/|-)\z}i;   # ("Files: none")
         next if $seen{$p}++;
         push @out, $p;
     }

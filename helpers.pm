@@ -568,6 +568,7 @@ sub _bring_in {
             my ($res) = @_;
             return unless $RUN{$s} and $RUN{$s} == $rec;   # the task is over already
             delete $rec->{copying};
+            return _finish($s, $rec, 'cancelled', 'cancelled') if $rec->{cancelled};
             if (my ($bad) = grep {defined $_->{error}} @$res) {
                 return _finish($s, $rec, 'failed', "file $bad->{path} cannot be sent: $bad->{error}");
             }
