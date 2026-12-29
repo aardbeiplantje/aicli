@@ -28,7 +28,7 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 {
     no warnings 'once';
     require Getopt::Long;
-    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat);
+    my ($help, $man, $continue, $new, $ui, $ui_bind, $tls_cert, $tls_key, $agent, $broker, $agent_name, $work, $token, $pin, $enroll, $tags, $tools_file, $tunnel_host, $chat, $no_chat);
     my $ok = Getopt::Long::GetOptions(
         'help|h|?'    => \$help,
         'man'         => \$man,
@@ -42,7 +42,8 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
         'tls-key=s'  => \$tls_key,
         'agent'      => \$agent,
         'tunnel-host' => \$tunnel_host,
-        'chat'       => \$chat,
+        'chat'       => \$chat,      # accepted: the chats of an agent are on by default (see --no-chat)
+        'no-chat'    => \$no_chat,
         'broker=s'   => \$broker,
         'name=s'     => \$agent_name,
         'work=s'     => \$work,
@@ -112,8 +113,10 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
             die "--tools: $tools_file is a JSON list of tools ($@)\n" unless ref($tools) eq 'ARRAY';
         }
         die "--chat needs --agent (the chat of a device is an agent's)\n" if $chat and !$agent;
+        die "--no-chat is for --agent (the chats of a device are an agent's)\n" if $no_chat and !$agent;
+        # the chats of the agent's account run here unless --no-chat (--chat is what it was before: the same)
         $::AGENT = {url => $broker, name => $agent_name, work => $work,
-            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools, chat => $chat};
+            token => $token // $::ORIG_ENV{AI_AGENT_TOKEN}, pin => $pin, tools => $tools, chat => ($no_chat ? 0 : 1)};
     } elsif(defined $broker or defined $agent_name or defined $work or defined $token or defined $pin
             or defined $tools_file) {
         die "--broker, --name, --work, --token, --pin and --tools are for --agent, --tunnel-host or --enroll\n"
@@ -257,6 +260,9 @@ if($::AGENT){
     local $SIG{INT}  = sub { $::LOOP = 0 };
     local $SIG{TERM} = sub { $::LOOP = 0 };
     $::LOOP = 1;
+    # the start says whether the account's chats run here (the audit lines show on the terminal of a plain run)
+    log::audit($chat_home ? "remote agent $name: chats on (the sessions of the account's projects run here)"
+        : "remote agent $name: chats off (--no-chat)");
     $agent->start();
     $chat_home->start() if $chat_home;
     loop::run(sub { !$::LOOP });
@@ -449,9 +455,13 @@ of the normal check of the certificate. C<--tools FILE> (optional) is a JSON lis
 chat of the agent's account may call: a program with fixed arguments and typed
 parameters (see README.md, "Typed tools"). No model and no key: only the broker is talked to.
 
-=item B<--chat>
+=item B<--no-chat>
 
-With C<--agent>: the agent also runs the chats of its account. Each session the master of the web
+With C<--agent>, the agent runs the chats of its account, and that is the default: there is nothing
+to enable. C<--no-chat> turns them off (the agent then only runs the jobs of the broker). C<--chat>
+is still accepted and means the same as the default. The start line says whether the chats are on.
+
+With C<--agent> the agent also runs the chats of its account. Each session the master of the web
 interface opens on the agent (a project of the account, C<account/project>) is a chat in a worker of
 its own, on the agent's machine: its files, its bash and its jobs are the agent's. The chat's model
 requests go through the broker to a tunnel host of the same account (C<--tunnel-host>), so the agent
