@@ -15,6 +15,7 @@ container, and `entrypoint.sh` uses the same list.
 | `Dockerfile` | the images: `fetch` (ai.pl from GitHub), `code` (its files, the last layer of each image), `aicli` (slim Debian, or the ROCm image, with what ai.pl needs), `base` and the device stages |
 | `docker-bake.hcl` | the build definition of `base` (`docker buildx bake`) |
 | `run.sh`, `entrypoint.sh`, `usb-meter-nodes.sh` | the devices of a container (see their headers) |
+| `../agent.sh` | an agent for the current directory: `run.sh` with the home volume and `ai.pl --agent` (see its header) |
 | `README.md` | this file |
 
 ## The base image
@@ -74,5 +75,16 @@ the flavor passed in.
 
 The entrypoint (`entrypoint.sh`) makes the device nodes that `run.sh` asks for, then runs
 `ai.pl`: the chat with no arguments, its options (`--agent`, `-p`, `--ui`, ...) with options,
-or the command given (`bash`, `bash -c ...`). Each image is an `ai.pl` container. The device images as remote agents (`ai.pl --agent`
+or the command given (`bash`, `bash -c ...`). Two things for an agent's home (`AI_DIR`, `~/.aicli`):
+when `/work` is a mount point and `AI_AGENT_WORK` is not set, it sets `AI_AGENT_WORK=/work` (the agent's
+work directory; not in the Dockerfile, since without a mount `$AI_DIR/work` in the volume is the one to use);
+and when `AI_DIR` is not writable by the user (docker made a volume under it as root), it runs
+`sudo -n chown` on that one directory (not its contents), with a message on stderr; a failure is a message,
+and `ai.pl` then says what it cannot write.
+
+`run.sh` takes three more environment settings for an agent: `WORKSPACE_DIR` (the path in the container,
+default `/work/<name>`), `HOME_VOLUME` (a docker volume mounted at the user's home, none by default) and
+`DETACH=1` (`-d --restart unless-stopped` instead of `--rm` and `-i`). `agent.sh` in the repository root
+runs an agent for a directory with them: `agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/` once,
+then `agent.sh` (see README.md, "Enrollment"). Each image is an `ai.pl` container. The device images as remote agents (`ai.pl --agent`
 with their tags) come next: see PLAN.md, "a thin ai.pl image, device images per kind of hardware".
