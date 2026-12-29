@@ -287,6 +287,7 @@
     </div>
     <div class="group">
       <label>project <select id="project" aria-label="project" title="project"></select></label>
+      <label id="runsonlabel" hidden>runs on <select id="runson" aria-label="runs on" title="where the project runs: this server, or an agent of yours"></select></label>
       <div class="admin projadmin">
         <input id="newproject" aria-label="new project name" placeholder="new project name" maxlength="63" autocomplete="off">
         <button type="button" id="projcreate">create</button>
@@ -1191,6 +1192,8 @@
   }
   function setAgents(d) {
     agentlist.textContent = "";
+    runsonAgents = d.agents || [];
+    runsonDraw();
     (d.agents || []).forEach(function (a) {
       var li = document.createElement("li");
       var label = document.createElement("span");
@@ -1210,6 +1213,53 @@
       agentlist.appendChild(li);
     });
   }
+  // where the project runs: this server, or one of the login's agents (an offline one is marked). The select is
+  // shown for a login with an agent only. A choice is the project's (POST /project/agent); the page's state says
+  // which agent the active session's project runs on, and the agents are read again when the project changes.
+  var runson = document.getElementById("runson");
+  var runsonLabel = document.getElementById("runsonlabel");
+  var runsonAgents = [];
+  var runsonAgent = "";
+  var runsonProject = null;
+  function agentShort(a) {
+    // an agent named by a UUID is shown by its first 8 characters, with its tags
+    var name = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i.test(a.name) ? a.name.replace(/-/g, "").slice(0, 8) : a.name;
+    return name + ((a.tags || []).length ? " (" + a.tags.join(", ") + ")" : "");
+  }
+  function runsonDraw() {
+    runson.textContent = "";
+    var none = document.createElement("option");
+    none.value = "";
+    none.textContent = "this server";
+    runson.appendChild(none);
+    runsonAgents.forEach(function (a) {
+      var o = document.createElement("option");
+      o.value = a.name;
+      o.textContent = agentShort(a) + (a.online ? "" : " (offline)");
+      runson.appendChild(o);
+    });
+    // the project's agent, when it is no agent of this login (it was revoked): shown, so the choice is visible
+    if (runsonAgent && !runsonAgents.some(function (a) { return a.name === runsonAgent; })) {
+      var gone = document.createElement("option");
+      gone.value = runsonAgent;
+      gone.textContent = runsonAgent + " (not connected)";
+      runson.appendChild(gone);
+    }
+    runson.value = runsonAgent;
+    runsonLabel.hidden = runsonAgents.length === 0 && !runsonAgent;
+  }
+  function runsonSet(agent) {
+    runsonAgent = agent || "";
+    runsonDraw();
+  }
+  runson.addEventListener("change", function () {
+    var agent = runson.value;
+    if (!project.value) { add("error", "the root is no project: select one"); runsonDraw(); return; }
+    projAsk("/project/agent", { project: project.value, agent: agent }).then(function (res) {
+      if (res.ok) { runsonSet(agent); add("usage", "the project runs on " + (agent || "this server")); }
+      else { projFail(res); runsonDraw(); }
+    }).catch(function (err) { add("error", String(err)); runsonDraw(); });
+  });
   document.getElementById("agentnew").addEventListener("click", function () {
     agentsCall("/agent/token", {}).then(function (d) {
       agenttoken.value = d.token;
@@ -1435,6 +1485,9 @@
   }, 1000);
 
   function setState(s) {
+    // the project's agent (the "runs on" select); the agents are read again when the project changes
+    if (s.project !== runsonProject) { runsonProject = s.project; agentsLoad(); }
+    runsonSet(s.project_agent);
     setCurrent(s.model);
     setThinking(s.thinking);
     if (s.session !== currentSession) { currentSession = s.session; jobsOpen = {}; jobDetails = {}; }
