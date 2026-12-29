@@ -31,6 +31,13 @@ package remote_hub;
 # A job is a program and its arguments for a kind's tags (an agent has the tags, the broker
 # sends it to one of them that is not busy). One job per agent at a time. A job waits JOB_WAIT
 # seconds for an agent; an agent that takes it has timeout + GRACE seconds to answer.
+#
+# The internal host. The web master (ui.pm) is a host of its account's chats on agents, the same as an agent
+# that serves the tunnel: it asks for a token with host_token (broker.pl), which makes the agent
+# _master-<account> in memory (internal_name, tag tunnel, never saved, never listed, never sent an exec or
+# a call). A second request replaces the token, so the master asks once at a time (ui.pm _host_for). The
+# master's host polls the tunnel as an agent does (remote_tunnel.pm). A broker that restarts has none: the
+# master asks again when its host is refused (403, on_refused) or its poll ends.
 
 use strict; use warnings;
 use JSON::XS ();
@@ -54,7 +61,7 @@ our $TUNNEL_MAX  = 16 * 1024 * 1024;   # the answer of one request, in bytes
 our $TUNNEL_BODY = 8 * 1024 * 1024;    # the body an agent sends with a request (a chat's whole conversation)
 our $TUNNEL_CHUNK = 256 * 1024;        # a host posts its answer in pieces of this size, at most
 our %TUNNEL_HEADER = map {($_ => 1)} qw(content-type accept anthropic-version);
-our $MAIL_MAX  = 8 * 1024 * 1024;      # the bytes of a mailbox not read yet, at most (see "The mailboxes")
+our $MAIL_MAX  = 12 * 1024 * 1024;      # the bytes of a mailbox not read yet, at most (see "The mailboxes")
 our $MAIL_IDLE = 600;                  # seconds an empty mailbox nobody reads is kept
 
 # agents: name => {tags => [...], token_sha256 => hex} (from the config and the state file)
@@ -288,6 +295,16 @@ sub http {
         # the agent announces its tools at each start: the time of the announcement is its start (the master
         # checks it, see "A lost agent" in the README)
         $self->{started}{$name} = $now;
+        # the sessions of its last start are over: their mailboxes close now (their readers, the master's pages,
+        # hear it at once). The control mailbox stays, and so does a mailbox no start of the agent has touched.
+        for my $key (sort keys %{$self->{mail}}) {
+            my ($ag, $ses) = split m{/}, $key;
+            next unless defined $ses and $ag eq $name and $ses ne '_ctl';
+            my $m = $self->{mail}{$key};
+            next unless $m->{agent_seen} and !$m->{closed};
+            $m->{closed} = 1;
+            $self->_mail_readers($key, $m);
+        }
         $self->_save;
         return $send->(200, $JSON->encode({ok => JSON::XS::true(), tools => scalar @$tools}));
     }
@@ -611,6 +628,7 @@ sub _mail_http {
     return $send->(403, _err('not a reader of this mailbox')) if $method eq 'GET' and !$reader_ok;
     my $m = $self->{mail}{$key} //= {base => 0, buf => '', closed => 0, readers => [], last => $now};
     $m->{last} = $now;
+    $m->{agent_seen} = 1 if $me_agent;   # the agent has read from or written to it (its start closes it, see tools)
     if ($method eq 'POST') {
         return $send->(410, _err('the mailbox is closed')) if $m->{closed};
         my $r = eval {$JSON->decode($req->{body} // '')};
