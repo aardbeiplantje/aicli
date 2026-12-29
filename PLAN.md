@@ -274,12 +274,22 @@ session picks the agent per call. Still open for it: mutating tools (a flag and 
 confirmation on the page first), a tool's output that is a file (a streamed route, not the
 broker's JSON), and the terminal chat (only the web interface has the tools for now).
 
-Next: the device's own workspace for a project. The file and shell tools run on the agent
-in the project's directory there (one home per project: the master or one agent), the
-model and its key stay on the master, and the sandbox is the agent's own landlock.
+Built: a project's chats on its agent. A project is bound to one home: this server, or an
+agent (`POST /project/agent`, the "runs on" choice on the page). Its chats run on the agent
+(the session's directory, its files and bash under `--work`); the model requests go through
+the tunnel to this server's provider, so the device needs no key. The server keeps a copy of
+each session's chat and meta (the session mirror, `remote_bind.pm`), the device takes it at each
+open unless its own chat is ahead, and the model the page chooses is kept on the server. An
+agent that goes away or starts again ends its sessions on the page at once. The sandbox is the
+device's own.
 
 Open:
 
+- **Files between the two workspaces.** A session on an agent works in the agent's copy of the
+  project; the server's project is not synchronised with it (only the chat is). Moving files
+  either way is not designed.
+- **Jobs and files of a device on the page.** The page shows the chat of a device's session;
+  the jobs it runs and the files it makes are not listed there yet.
 - **The checkout on the agent.** A job carries a commit the agent should check out,
   but the agent does not check it out yet: it runs the program in its own work
   directory, empty by default (AGENTS.md, "Not built yet").

@@ -32,6 +32,7 @@ Three ideas shape everything else:
 | `auth.pl` | the web logins (PAM) and the JWT that nginx checks on each request | `auth.pl` |
 | `broker.pl` | the control plane of the remote agents: it routes jobs, runs no program, holds no project | `broker.pl`, `remote_hub.pm` |
 | `ai.pl --agent` | a remote agent on a machine with devices: it polls the broker for jobs and runs their programs in its own work directory | `remote_agent.pm` |
+| a chat on an agent | the page's worker is a mailbox bridge to the agent (`open_session`); the agent runs the session as a worker of its own, its model requests through the tunnel; the server keeps a copy of the session's chat and meta | `remote_chat.pm`, `remote_bind.pm`, `worker.pm` (`_mirror_in`), `ui.pm` (`_remote_connect`) |
 
 The web master forks one worker per session, and the worker runs the same chat loop as the terminal. Its input comes
 from the socket instead of the HTTP routes, and its events go back over the same socket. A worker holds the API key,

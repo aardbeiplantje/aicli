@@ -707,18 +707,34 @@ ai.pl --tunnel-host                                                             
 
 The agent's own token is its credential, and the broker keeps only its hash.
 
-The chat of an agent runs on the agent: `ai.pl --agent --chat` runs each session the page opens on it
-as a worker (the session's directory, its project under `--work`, its tools on the device), and its
-model requests go to the tunnel. The page's side is the master (`remote_chat.pm`): it opens a session
-on the agent through the broker's mailboxes and bridges the page's socket to it. Nothing of the chat
-needs the master's key, and the agent needs no provider.
+### A chat on an agent (a project bound to a device)
+
+A project can run its chats on an agent: a device of the same account (a machine with `ai.pl --agent`). Its
+chats then run on the device: the session's directory, its files and its bash calls are the device's, under
+`--work`. The model requests still go through the tunnel to this server's provider, so the device needs no key
+and no provider of its own. Two commands, once and then each time the device starts:
 
 ```
-ai.pl --agent --chat --broker https://PUBLIC_DOMAIN/ --name strix --work /srv/work
+ai.pl --enroll TOKEN --broker https://PUBLIC_DOMAIN/ --name strix --tags chat --agent --work /srv/work   # once
+ai.pl --agent --work /srv/work                                                                          # each start
 ```
 
-Still open: the page does not yet choose an agent for a project by itself (the binding of a project to
-an agent is made by hand for now), and a session's files and jobs on the page come from the agent.
+The chats of an agent are on by default; `--no-chat` turns them off (the agent then only runs typed tools
+and jobs). Then, on the web page, the project's "runs on" choice names the agent (or "this server" to go back).
+The page's side is this server (`remote_chat.pm`, `remote_bind.pm`): it opens a session on the agent through the
+broker's mailboxes, and keeps a copy of each session's chat and meta in its own session directory. The
+conversation is one on both sides: the device takes the server's copy at each open unless its own chat is
+ahead of it. A model the page chooses for a session is kept on this server and the device takes it at once.
+
+If the agent is not connected, a message gets a clear failure and nothing runs; a project bound to this
+server runs here. When the agent starts again, its sessions end on the page at once: send the message again.
+
+The agent's git and ssh are the device's: an ssh key for git remotes, and `git config user.name` and
+`user.email` for commits, are set on the device (the pod image has git and openssh-client, not the keys).
+The chat's bash runs under the device's sandbox (`AI_SANDBOX_READ`, `AI_SANDBOX_WRITE`, as on any machine).
+
+Still open: the files of a session exchanged between the two workspaces (the device's work directory and this
+server's project), a checkout job, and the jobs and files of a device shown on the page.
 
 ### Typed tools
 
