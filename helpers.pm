@@ -104,7 +104,7 @@ sub choose_place {
             return (undef, "the agent $place is not connected now: start it with ai.pl --agent. ".machines_hint($agents))
                 unless $a and $a->{online};
         }
-        return (undef, "the helper '$name' runs on "._label($helper).": use another name for a helper on ".._label($place))
+        return (undef, "the helper '$name' runs on "._label($helper).": use another name for a helper on " . _label($place))
             if defined $helper and $helper ne $place;
         return ($place, undef);
     }

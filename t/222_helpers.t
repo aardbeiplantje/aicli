@@ -1,0 +1,406 @@
+#!/usr/bin/perl
+# The helpers (helpers.pm) with stand-ins, no processes: the machine's choice (each rule of the plan), the names and the
+# words, the queue (one task at a time, at most 10 waiting), the end of a task (the report is the helper's last answer after
+# its task's message; a failure when there is none), a helper's worker that goes away, cancels, the progress lines, the
+# time limit, and the events a worker may not send (another account's project, a helper's own chat, huge or badly typed
+# requests). The UI's worker table, its sends and its agents are stand-ins: the module is the same code the web interface runs.
+use strict; use warnings;
+
+use Test::More;
+use FindBin;
+use lib "$FindBin::Bin/..";
+use File::Temp ();
+use File::Path ();
+use JSON::XS ();
+
+my $TMP = File::Temp::tempdir('helpers_XXXXXX', DIR => $ENV{TMPDIR} // '/tmp', CLEANUP => 1);
+my $ROOT = "$TMP/root";
+my $J = JSON::XS->new->canonical(1)->utf8;
+
+$ENV{AI_HELPER_TIMEOUT} = 7200;
+require ai;
+require ui;   # the module under test (helpers.pm) is required by ui.pm
+
+$ai::ROOT = $ROOT;
+$ai::SESSIONS_DIR = "$TMP/sessions";
+$ai::BASE_DIR = "$TMP/state";
+File::Path::make_path($ai::SESSIONS_DIR, "$ai::BASE_DIR", "$ROOT/acct1/proj", "$ROOT/acct2/other");
+
+# --- stand-ins: the page's workers and sends, the broker's agents, the session setup -----------------------------
+our @SENT;           # [session, message] as the master sent them
+our %AGENTS;         # account => the agents the broker gives it
+our $BROKER = 1;
+our $FEED = 0;     # 1: the master's answers go to the worker side (tools::helper_answer) in this process
+{
+    no warnings 'redefine';
+    *ui::_send_to = sub {
+        my ($name, $msg) = @_;
+        push @SENT, [$name, $msg];
+        # a worker's side: the answers go to its tools (ai.pm), as the worker's socket delivers them
+        tools::helper_answer($msg->{helper_result}) if $FEED and exists $msg->{helper_result};
+        tools::helper_progress($msg->{helper_progress}) if $FEED and exists $msg->{helper_progress};
+        return 1;
+    };
+    # the page's worker: made once, and its first message is the hello (ui.pm, _worker_hello)
+    *ui::_worker_for = sub {
+        my ($name) = @_;
+        return $ui::worker{$name} if $ui::worker{$name};
+        $ui::worker{$name} = {fake => 1, busy => 0, pending => 0, jobs => 0, seen => time(), closing => 0};
+        helpers::hello($name);
+        return $ui::worker{$name};
+    };
+    *ui::broker_configured = sub { $BROKER ? 1 : 0 };
+    *ui::_agents_of = sub {
+        my ($account, $cb) = @_;
+        $cb->([@{$AGENTS{$account} // []}]);
+    };
+    *ui::publish_each = sub { return };
+    *ui::publish = sub { return };
+    *ai::init_session = sub {
+        my ($s) = @_;
+        my $dir = "$ai::SESSIONS_DIR/$s";
+        File::Path::make_path($dir);
+        open(my $fh, '>', "$dir/chat") or die "chat: $!"; close($fh);
+        return;
+    };
+    *ai::in_project = sub { my ($dir, $code) = @_; return $code->() };
+}
+
+sub sent_to { my ($name) = @_; return [map {$_->[1]} grep {$_->[0] eq $name} @SENT] }
+sub last_sent { my ($name, $key) = @_; my @m = grep {exists $_->{$key}} @{sent_to($name)}; return $m[-1] }
+sub clear_sent { @SENT = () }
+
+sub make_chat {
+    my ($s, $rel) = @_;
+    my $dir = "$ai::SESSIONS_DIR/$s";
+    File::Path::make_path($dir);
+    open(my $fh, '>', "$dir/cwd") or die "cwd: $!"; print {$fh} "$ROOT/$rel\n"; close($fh);
+    return $s;
+}
+
+# a chat's messages, as the helper's worker writes them: the task's message, then the answers
+sub write_chat {
+    my ($s, @msgs) = @_;
+    my $dir = "$ai::SESSIONS_DIR/$s";
+    File::Path::make_path($dir);
+    open(my $fh, '>', "$dir/chat") or die "chat: $!";
+    print {$fh} $J->encode($_)."\n" for @msgs;
+    close($fh);
+    return;
+}
+
+# the task id the master gave the helper: the marker in its task message
+sub tid_of {
+    my ($s) = @_;
+    for my $m (reverse @{sent_to($s)}) {
+        next unless defined $m->{text} and $m->{text} =~ m/\[helper task ([0-9a-f]{12})\]/;
+        return $1;
+    }
+    return undef;
+}
+
+sub asked {
+    my ($asker, $id, %req) = @_;
+    helpers::from_worker($asker, {op => 'task', id => $id, %req});
+    return;
+}
+
+sub answers { my ($asker) = @_; return grep {exists $_->{helper_result}} @{sent_to($asker)} }
+
+# the helper's turn ends (the page's worker: busy and pending are its own counts): the task is over when nothing is left
+sub end_turn { my ($s) = @_; $ui::worker{$s}{busy} = 0; $ui::worker{$s}{pending} = 0; helpers::check($s); return }
+
+# the askers: their workers are in the table while their jobs run (a job keeps its worker, ai.pm and ui.pm)
+$ui::worker{$_} = {fake => 1, busy => 0, pending => 0, jobs => 1, seen => time(), closing => 0} for qw(chat-a chat-b chat-root);
+make_chat('chat-a', 'acct1/proj');
+make_chat('chat-b', 'acct2/other');
+make_chat('chat-root', 'acct1');       # the account's own directory is no project: its helpers are refused
+%AGENTS = (
+    acct1 => [
+        {name => 'strix', online => 1, started => 1, tags => ['rocm', 'gfx1151']},
+        {name => 'pi', online => 1, started => 2, tags => ['arm', 'pi-zero']},
+        {name => 'pi-old', online => 0, started => 3, tags => ['pi-zero']},
+    ],
+    acct2 => [],
+);
+my $ID = 0;
+sub next_id { return sprintf('%016x', ++$ID) }
+
+# --- the machine's choice (pure) ------------------------------------------------------------------------------------
+my @agents = @{$AGENTS{acct1}};
+my ($p, $e);
+($p) = helpers::choose_place('strix', \@agents, '', undef, 'builds');
+is($p, 'strix', 'a named agent is used');
+($p) = helpers::choose_place('STRI', \@agents, '', undef, 'builds');
+is($p, 'strix', 'a unique prefix of at least 4 characters is a name');
+($p) = helpers::choose_place('rocm', \@agents, '', undef, 'builds');
+is($p, 'strix', 'a unique tag is a machine');
+($p) = helpers::choose_place('this server', \@agents, 'strix', undef, 'builds');
+is($p, '', '"this server" is the empty place, also from an agent\'s chat');
+($p) = helpers::choose_place('here', \@agents, 'strix', undef, 'builds');
+is($p, '', 'here is this server');
+($p) = helpers::choose_place('none', [{name => 'strix', online => 1, tags => []}], '', undef, 'builds');
+is($p, 'strix', 'none is not a machine: the one connected agent is chosen');
+(my $np, $e) = helpers::choose_place('nowhere', \@agents, '', undef, 'builds');
+ok(!defined $np, 'an unknown machine is refused');
+like($e // '', qr/there is no machine 'nowhere'.*machines: this server, pi/, 'the refusal lists the machines');
+(undef, $e) = helpers::choose_place('pi-zero', \@agents, '', undef, 'builds');
+like($e // '', qr/not unique/, 'an ambiguous tag or prefix is refused, with the names');
+(undef, $e) = helpers::choose_place('pi-old', \@agents, '', undef, 'builds');
+like($e // '', qr/not connected/, 'a named agent that is not connected is refused');
+($p) = helpers::choose_place(undef, [{name => 'strix', online => 1, tags => []}], '', undef, 'builds');
+is($p, 'strix', 'with one connected agent and no machine named, that agent');
+($p) = helpers::choose_place(undef, [{name => 'strix', online => 1, tags => []}], 'strix', undef, 'builds');
+is($p, '', 'a chat on the only agent runs its helper on this server');
+($p) = helpers::choose_place(undef, [], '', undef, 'builds');
+ok(!defined $p, 'no agent connected, a chat on this server: an error');
+like($e // '', qr/ai\.pl --agent/, 'the error says how to start one');
+($p) = helpers::choose_place(undef, [], 'strix', undef, 'builds');
+is($p, '', 'no agent connected, a chat on an agent: this server');
+(undef, $e) = helpers::choose_place(undef, \@agents, '', undef, 'builds');
+like($e // '', qr/several machines.*pi.*strix/, 'several connected and none named: the error lists them');
+($p) = helpers::choose_place(undef, \@agents, '', 'pi', 'builds');
+is($p, 'pi', 'a helper keeps its own place when no machine is named');
+(undef, $e) = helpers::choose_place(undef, \@agents, 'pi', 'pi', 'builds');
+like($e // '', qr/runs at the place of this chat/, 'a helper at the chat\'s place needs the machine named');
+($p) = helpers::choose_place('pi', \@agents, 'strix', 'pi', 'builds');
+is($p, 'pi', 'a named machine for a helper at that machine is fine');
+(undef, $e) = helpers::choose_place('strix', \@agents, '', 'pi', 'builds');
+like($e // '', qr/runs on pi: use another name/, 'a helper on another machine is not moved: another name');
+
+is(helpers::clean_name(' Builds Nightly '), 'builds-nightly', 'a name: lower case, spaces to dashes');
+ok(!defined helpers::clean_name('../etc'), 'a name with a slash is refused');
+ok(!defined helpers::clean_name('x' x 33), 'a name longer than 32 is refused');
+ok(!defined helpers::clean_name(['x']), 'a name that is not a string is refused');
+ok(!defined helpers::machine_word('/'), 'a slash is no machine');
+ok(!defined helpers::machine_word('AUTO'), 'auto is no machine');
+
+# --- the task: made, queued, started, the report -------------------------------------------------------------------
+clear_sent();
+asked('chat-a', next_id(), name => 'builds', machine => 'strix', task => 'Build the firmware in the checkout and report the result.');
+my @res = answers('chat-a');
+is(scalar @res, 0, 'a task answers nothing at once: the report comes as the job\'s result');
+my ($hs) = grep {/\Ahelper-builds-[0-9a-f]{8}\z/} do {opendir(my $d, $ai::SESSIONS_DIR); readdir($d)};
+ok(defined $hs, 'a helper session of the project is made, named helper-NAME-HEX');
+my $rec = helpers::record($hs);
+is($rec->{name}, 'builds', 'the helper file has the name');
+is($rec->{place}, 'strix', 'the machine named is the helper\'s place');
+ok(defined helpers::place_of($hs), 'the helper is found by its file');
+is(helpers::place_of('chat-a'), undef, 'a chat is no helper');
+my $tid = tid_of($hs);
+ok(defined $tid, 'the helper got its task, with its task id');
+is(last_sent($hs, 'helpers')->{helpers}, 0, 'the helper is told it is a helper (no helpers of its own) before its task');
+is(helpers::running($hs), 1, 'the task runs');
+
+# the helper answers: its last answer after the task is the report
+write_chat($hs,
+    {role => 'user', content => "[helper task $tid]\nBuild it."},
+    {role => 'assistant', content => 'Building.'},
+    {role => 'assistant', content => "Built: commit abc123, file out/fw.bin."},
+);
+end_turn($hs);
+my @done = answers('chat-a');
+is(scalar @done, 1, 'the report goes to the asking chat as the task\'s result');
+like($done[0]{helper_result}{text} // '', qr/\Ahelper builds on strix:\nBuilt: commit abc123/, 'the report starts with the helper and its machine');
+is(helpers::running($hs), 0, 'the task is over');
+is(helpers::record($hs)->{tasks}[-1]{state}, 'done', 'the helper file keeps the task as done');
+like(helpers::record($hs)->{tasks}[-1]{report}, qr/commit abc123/, 'and its report');
+
+# the same helper a second time: its history is the same session, its task goes on
+clear_sent();
+asked('chat-a', next_id(), name => 'builds', task => 'Build it again.');
+my $tid2 = tid_of($hs);
+ok(defined $tid2 && $tid2 ne $tid, 'the second task has its own id in the same helper');
+is(helpers::record($hs)->{tasks}[-1]{state}, 'running', 'the file has the second task running');
+
+# a failure: the helper gives no answer
+write_chat($hs, {role => 'user', content => "[helper task $tid]\nBuild it."}, {role => 'assistant', content => "Built: commit abc123."},
+    {role => 'user', content => "[helper task $tid2]\nBuild it again."});
+helpers::note_failed($hs, 'the model timed out');
+end_turn($hs);
+my @errs = grep {defined $_->{helper_result}{error}} @{sent_to('chat-a')};
+is(scalar @errs, 1, 'a task with no answer fails: the asking chat gets the error');
+like($errs[-1]{helper_result}{error} // '', qr/timed out/, 'the error is the helper\'s last failure');
+is(helpers::record($hs)->{tasks}[-1]{state}, 'failed', 'the file says failed');
+
+# --- the queue: one at a time, at most 10 waiting -------------------------------------------------------------------
+clear_sent();
+$ui::worker{$hs}{busy} = 0;
+asked('chat-a', next_id(), name => 'builds', task => 'first');
+my $first = tid_of($hs);
+asked('chat-a', next_id(), name => 'builds', task => 'second');
+is(scalar(grep {defined $_->{text} and $_->{text} =~ /second/} map {$_->[1]} @SENT), 0, 'a second task waits while the first runs');
+for my $i (3 .. 12) { asked('chat-a', next_id(), name => 'builds', task => "task $i") }
+my @refused = grep {defined $_->{helper_result}{error} and $_->{helper_result}{error} =~ /tasks waiting/} @{sent_to('chat-a')};
+is(scalar @refused, 1, 'the eleventh waiting task is refused: ten wait at most');
+write_chat($hs, {role => 'user', content => "[helper task $first]\nfirst"}, {role => 'assistant', content => 'first done'});
+end_turn($hs);
+ok((grep {defined $_->{text} and $_->{text} =~ /second/} map {$_->[1]} @SENT) == 1, 'the next task starts when the first ends');
+
+# the helper's worker goes away: the running and waiting tasks fail with the reason
+clear_sent();
+helpers::worker_gone($hs, 'the agent strix is not connected');
+my @gone = grep {defined $_->{helper_result}{error}} @{sent_to('chat-a')};
+ok(scalar(@gone) >= 1, 'a worker that goes away fails its running task');
+like($gone[0]{helper_result}{error} // '', qr/give the task again to go on/, 'the reason says the history is kept and what to do');
+is(scalar(keys %helpers::QUEUE), 0, 'nothing is left waiting');
+is(helpers::running($hs), 0, 'nothing runs');
+
+# --- cancels ---------------------------------------------------------------------------------------------------------
+$ui::worker{$hs} = {fake => 1, busy => 0, pending => 0, jobs => 0, seen => time(), closing => 0};
+clear_sent();
+my $cid = next_id();
+asked('chat-a', $cid, name => 'builds', task => 'a long one');
+my $ctid = tid_of($hs);
+$ui::worker{$hs}{busy} = 1;
+helpers::from_worker('chat-a', {op => 'cancel', id => $cid});
+ok((grep {exists $_->{abort}} map {$_->[1]} grep {$_->[0] eq $hs} @SENT) >= 1, 'a running task is stopped: the helper gets abort');
+is(helpers::running($hs), 1, 'the running task waits for the turn to end before it is over');
+end_turn($hs);
+is(helpers::running($hs), 0, 'once the turn has ended the task is cancelled');
+is(helpers::record($hs)->{tasks}[-1]{state}, 'cancelled', 'and the file says cancelled');
+
+# --- progress: a line at most every 2 seconds, clipped ---------------------------------------------------------------
+clear_sent();
+my $pid = next_id();
+asked('chat-a', $pid, name => 'builds', task => 'progress');
+my $ptid = tid_of($hs);
+$ui::worker{$hs}{busy} = 1;
+helpers::progress($hs, {text => "bash: make " . ("x" x 200) . "\nmore"});
+helpers::progress($hs, {text => 'second line at once'});
+my @prog = grep {exists $_->{helper_progress}} @{sent_to('chat-a')};
+is(scalar @prog, 1, 'two progress lines at once: one is sent');
+ok(length($prog[0]{helper_progress}{text}) <= 120, 'the line is clipped to 120 characters');
+write_chat($hs, {role => 'user', content => "[helper task $ptid]\nprogress"}, {role => 'assistant', content => 'ok'});
+end_turn($hs);
+
+# --- the events a worker may not send ---------------------------------------------------------------------------------
+clear_sent();
+helpers::from_worker('chat-b', {op => 'task', id => next_id(), name => 'x', task => 'no agent here'});
+my @no = grep {defined $_->{helper_result}{error}} @{sent_to('chat-b')};
+is(scalar @no, 1, 'a project of another account gets its own agents only');
+like($no[0]{helper_result}{error} // '', qr/no machine|agent|machines/, 'and a machine it does not have is refused');
+clear_sent();
+helpers::from_worker('chat-a', {op => 'task', id => 'nothex', name => 'x', task => 'bad id'});
+is(scalar @{sent_to('chat-a')}, 0, 'an id that is not hex is dropped: it cannot be answered');
+clear_sent();
+asked('chat-a', next_id(), name => 'x' x 40, task => 'too long a name');
+like(sent_to('chat-a')->[0]{helper_result}{error} // '', qr/name is needed/, 'a bad name is refused');
+asked('chat-a', next_id(), name => 'builds', task => ' ');
+like(sent_to('chat-a')->[-1]{helper_result}{error} // '', qr/task is empty/, 'an empty task is refused');
+asked('chat-a', next_id(), name => 'builds', task => 'x' x (64 * 1024 + 1));
+like(sent_to('chat-a')->[-1]{helper_result}{error} // '', qr/longer than 64 KB/, 'a task over 64 KB is refused');
+asked('chat-a', next_id(), name => ['builds'], task => 'a list is not a name');
+like(sent_to('chat-a')->[-1]{helper_result}{error} // '', qr/name is needed/, 'a name that is a list is refused');
+clear_sent();
+helpers::from_worker('chat-root', {op => 'task', id => next_id(), name => 'x', task => 'no project'});
+like(sent_to('chat-root')->[0]{helper_result}{error} // '', qr/projects of an account/, 'a chat that is in no project of an account has no helpers');
+clear_sent();
+asked($hs, next_id(), name => 'builds', task => 'from a helper');
+like(sent_to($hs)->[0]{helper_result}{error} // '', qr/starts no helper/, 'a helper starts no helper');
+ok(!grep({exists $_->{helpers} and $_->{helpers}} @{sent_to($hs)}), 'and a helper is never told it may use helpers');
+clear_sent();
+helpers::from_worker('chat-a', {op => 'nonsense', id => next_id()});
+like(sent_to('chat-a')->[0]{helper_result}{error} // '', qr/not known/, 'an unknown op is refused');
+
+# the list: the machines and the project's helpers, with a name the last tasks and a search of the history
+clear_sent();
+helpers::from_worker('chat-a', {op => 'list', id => next_id()});
+my $list = sent_to('chat-a')->[-1]{helper_result}{text} // '';
+like($list, qr/strix: connected/, 'the list names the connected agents');
+like($list, qr/builds: on strix, idle/, 'and the helpers of the project');
+clear_sent();
+helpers::from_worker('chat-a', {op => 'list', id => next_id(), name => 'builds', search => 'progress'});
+like(sent_to('chat-a')->[-1]{helper_result}{text} // '', qr/user: progress/, 'a search finds the lines of the history');
+clear_sent();
+helpers::from_worker('chat-a', {op => 'list', id => next_id(), name => 'nobody'});
+like(sent_to('chat-a')->[-1]{helper_result}{error} // '', qr/no helper 'nobody'/, 'an unknown name is refused');
+clear_sent();
+helpers::from_worker('chat-b', {op => 'list', id => next_id(), name => 'builds'});
+like(sent_to('chat-b')->[-1]{helper_result}{error} // '', qr/no helper 'builds'/, 'another account\'s project does not see the helper');
+
+# --- the hello: what a worker is told first -----------------------------------------------------------------------
+clear_sent();
+helpers::hello('chat-a');
+is(sent_to('chat-a')->[0]{helpers}, 1, 'a project of an account may use helpers');
+helpers::hello($hs);
+is_deeply(sent_to($hs)->[-1], {helpers => 0, is_helper => 'builds'}, 'a helper\'s worker is told its name, with no helpers');
+
+# --- the time limit ---------------------------------------------------------------------------------------------------
+{
+    local $ENV{AI_HELPER_TIMEOUT} = 1;
+    local $::ORIG_ENV{AI_HELPER_TIMEOUT} = 1;
+    clear_sent();
+    $ui::worker{$hs}{busy} = 1;
+    asked('chat-a', next_id(), name => 'builds', task => 'a task that runs too long');
+    my $t0 = time;
+    my $over;
+    loop::timer(2, sub { $over = 1 });
+    loop::run(sub { $over });
+    my @late = grep {defined $_->{helper_result}{error} and $_->{helper_result}{error} =~ /longer than 1 seconds/} @{sent_to('chat-a')};
+    is(scalar @late, 1, 'a task past AI_HELPER_TIMEOUT is stopped and fails');
+    ok(grep({exists $_->{abort}} map {$_->[1]} grep {$_->[0] eq $hs} @SENT), 'the helper is told to stop');
+    $ui::worker{$hs}{busy} = 0;
+}
+
+# --- the worker's side (ai.pm, package tools) with the master in this process ---------------------------------------
+{
+    no warnings 'redefine';
+    local *ui::publish = sub {
+        my ($type, $data) = @_;
+        helpers::from_worker('chat-a', $data) if $type eq 'helper';
+        return;
+    };
+    local $FEED = 1;
+    {
+        local $ai::HELPERS = 1;
+        local $ai::IS_HELPER = '';
+        ok($tools::TOOLS->{helper} && tools::available('helper'), 'the helper tool is there for a chat of an account');
+        ok(tools::available('helpers'), 'and the helpers tool');
+    }
+    {
+        local $ai::HELPERS = 1;
+        local $ai::IS_HELPER = 'builds';
+        ok(!tools::available('helper'), 'a helper\'s own chat has no helper tool');
+    }
+    {
+        local $ai::HELPERS = 0;
+        ok(!tools::available('helper'), 'a chat of no account\'s project has none');
+    }
+    my $bad = eval {tools::helper_3e8a(['Bad/Name', 'x', ''])};
+    like($@, qr/name is needed/, 'the worker checks the name too');
+    my $job = tools::helper_3e8a(['builds', 'Build it on strix again.', 'strix']);
+    isa_ok($job, 'tools::job', 'the helper tool is a job');
+    my $got;
+    $job->{start}->(sub { $got = $_[0] }, sub { });
+    my $hs2 = helpers::find('acct1/proj', 'builds');
+    ok(defined $hs2 && $hs2 eq $hs, 'the same helper is used by name (its history is kept)');
+    my $tid2 = tid_of($hs);
+    write_chat($hs,
+        {role => 'user', content => "[helper task $tid2]\nBuild it on strix again."},
+        {role => 'assistant', content => 'Rebuilt: ok, commit def456.'});
+    end_turn($hs);
+    is(ref $got, 'HASH', 'the report is the job\'s result, through the asking worker');
+    my $text = eval {$job->{finish}->($got)};
+    like($text // '', qr/Rebuilt: ok, commit def456/, 'the job\'s text is the report');
+    my $list = tools::helpers_c41d(['', '']);
+    like($list, qr/machines:.*helpers of this project:.*builds:/s, 'the helpers tool answers at once with the list');
+    my $one = tools::helpers_c41d(['builds', '']);
+    like($one, qr/helper builds on strix, its last tasks/, 'the helpers tool with a name gives its tasks');
+    like(eval {tools::helpers_c41d(['Bad Name/', ''])} // $@, qr/name is needed/, 'a bad name is refused by the worker');
+}
+
+# the worker's first messages (worker.pm): what its session is
+{
+    require worker;
+    worker::_message({is_helper => 'builds', helpers => 0});
+    is($ai::IS_HELPER, 'builds', 'a helper\'s worker knows its name');
+    is($ai::HELPERS, 0, 'and has no helpers');
+    worker::_message({helpers => 1});
+    is($ai::HELPERS, 1, 'a chat of an account\'s project has helpers');
+    $ai::IS_HELPER = '';
+    worker::_message({helpers => 0});
+    is($ai::HELPERS, 0, 'the helpers are off again when the master says so');
+}
+
+done_testing;
