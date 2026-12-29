@@ -64,7 +64,7 @@ sub _say { my ($msg) = @_; log::audit("remote agent: $msg"); return }
 # then one poll after each job and each error
 sub start {
     my ($self) = @_;
-    mkdir($self->{work}) unless -d $self->{work};
+    _make_dir($self->{work});
     _say("agent $self->{name} asks $self->{url}, work in $self->{work}, tools: ".join(', ', sort keys %{$self->{tools}}));
     $self->_announce();
     return $self;
@@ -225,6 +225,56 @@ sub new_name {
     vec($b, 8, 8) = (ord(substr($b, 8, 1)) & 0x3f) | 0x80;   # variant 10
     my $h = unpack('H*', $b);
     return join '-', substr($h, 0, 8), substr($h, 8, 4), substr($h, 12, 4), substr($h, 16, 4), substr($h, 20, 12);
+}
+
+# A directory that must be made (the work directory): made when missing, a failure dies with the call and the path
+sub _make_dir {
+    my ($dir) = @_;
+    return if -d $dir;
+    File::Path::make_path($dir, {error => \my $err});
+    if (@$err) {
+        my ($path, $msg) = %{$err->[0]};
+        die "remote agent: cannot make the directory $dir: $msg (at $path)\n";
+    }
+    die "remote agent: cannot make the directory $dir: it is not a directory afterwards\n" unless -d $dir;
+    return;
+}
+
+# Dies unless a file can really be written and removed in $dir: a temporary file beside the file
+# that is wanted. $what says what the directory is for; the message names the directory, the
+# reason, the owner's uid of the directory and our uid, and $note (e.g. "the token was not used").
+sub _check_dir_writable {
+    my ($dir, $what, $note) = @_;
+    my $owner = (stat($dir))[4];
+    my $who = defined $owner ? "owned by uid $owner" : "not statable: $!";
+    my $fail = sub {
+        my ($reason) = @_;
+        die "remote agent: cannot keep $what in $dir: $reason ($dir is $who, this process runs as uid $>"
+            .(length($note // '') ? "; $note" : "").")\n";
+    };
+    $fail->("not a directory") unless -d $dir;
+    my $tmp = "$dir/.aicli-write-check.$$";
+    open(my $fh, '>', $tmp) or $fail->("cannot create $tmp: $!");
+    my $wrote = print {$fh} "ok\n";
+    my $closed = close($fh);
+    $fail->("cannot write $tmp: $!") unless $wrote and $closed;
+    unlink($tmp) or $fail->("cannot remove $tmp: $!");
+    return 1;
+}
+
+# the credentials file's directory (agent.json beside it), checked before the enrollment consumes the token
+sub check_credentials_dir {
+    my ($file) = @_;
+    my ($dir) = $file =~ m{\A(.*)/[^/]*\z};
+    $dir = '.' unless defined $dir and length $dir;
+    return _check_dir_writable($dir, "the agent's credentials", "the enrollment token was not used");
+}
+
+# the work directory of --agent: made when missing, then checked by writing a file in it
+sub check_work_dir {
+    my ($dir) = @_;
+    _make_dir($dir);
+    return _check_dir_writable($dir, "the agent's work directory", "the agent did not start");
 }
 
 # Enrollment (once per machine): the user's enrollment token and the agent's name and tags go to

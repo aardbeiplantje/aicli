@@ -137,6 +137,12 @@ $::DEBUG = $::ORIG_ENV{DEBUG} || 0;
 
 # init/setup
 my $BASE_DIR = $::ORIG_ENV{AI_DIR} // (glob('~/.aicli'))[0];
+if ($::AGENT) {
+    # the agent's work directory: --work, else AI_AGENT_WORK (the container's /work), else AI_DIR/work
+    $::AGENT->{work} = length($::AGENT->{work} // '') ? $::AGENT->{work}
+        : length($::ORIG_ENV{AI_AGENT_WORK} // '') ? $::ORIG_ENV{AI_AGENT_WORK}
+        : "$BASE_DIR/work";
+}
 -d "$BASE_DIR"
     or mkdir $BASE_DIR
     or die "Failed to create $BASE_DIR: $!\n";
@@ -196,6 +202,15 @@ require ai;
 
 # the key is not readable through /proc by the tools' processes (see sandbox::not_dumpable)
 sandbox::not_dumpable();
+if($::AGENT){
+    # the work directory is made and checked before anything else (an enrollment consumes its token)
+    require remote_agent;
+    my $ok = eval { remote_agent::check_work_dir($::AGENT->{work}); 1 };
+    unless ($ok) {
+        print STDERR $@;
+        exit 1;
+    }
+}
 if($::ENROLL){
     # the enrollment: the user's token, the agent's name and tags; the agent's own token is kept
     # in agent.json, and this run ends
@@ -219,6 +234,12 @@ if($::ENROLL){
         exit 0 unless $::AGENT;   # with --agent the agent runs now, with the token it has
     } else {
         $e->{name} //= remote_agent::new_name();
+        # the credentials must be kept before the broker is asked: it consumes the token
+        my $kept = eval { remote_agent::check_credentials_dir("$BASE_DIR/agent.json"); 1 };
+        unless ($kept) {
+            print STDERR $@;
+            exit 1;
+        }
         my $r = eval { remote_agent::enroll(url => $e->{url}, token => $e->{token}, name => $e->{name}, tags => $e->{tags}, pin => $e->{pin}) };
         if (!$r) {
             my $why = ($@ // 'unknown error') =~ s/\s+\z//r;
@@ -242,7 +263,7 @@ if($::AGENT){
     die "--agent needs a name (--name, or an enrollment)\n" unless length($name // '');
     die "--agent needs its token (an enrollment, --token or AI_AGENT_TOKEN)\n" unless length($token // '');
     my $agent = remote_agent->new(url => $url, name => $name,
-        work => $::AGENT->{work} // "$BASE_DIR/work", token => $token,
+        work => $::AGENT->{work}, token => $token,
         pin => $::AGENT->{pin}, tools => $::AGENT->{tools});
     my $chat_home;
     if ($::AGENT->{chat}) {
@@ -255,12 +276,13 @@ if($::AGENT){
         require remote_chat;
         remote_tunnel::client->new(url => $url, token => $token, pin => $::AGENT->{pin})->install;
         $chat_home = remote_chat->new(url => $url, name => $name, token => $token, pin => $::AGENT->{pin},
-            work => $::AGENT->{work} // "$BASE_DIR/work");
+            work => $::AGENT->{work});
     }
     local $SIG{INT}  = sub { $::LOOP = 0 };
     local $SIG{TERM} = sub { $::LOOP = 0 };
     $::LOOP = 1;
     log::audit("remote agent $name: ai.pl version ".utils::version());
+    log::audit("remote agent $name: work directory ".$agent->{work});
     # the start says whether the account's chats run here (the audit lines show on the terminal of a plain run)
     log::audit($chat_home ? "remote agent $name: chats on (the sessions of the account's projects run here)"
         : "remote agent $name: chats off (--no-chat)");
@@ -446,7 +468,7 @@ from that file, so a container with a volume on C<$AI_DIR> keeps it).
 
 Run as a remote agent, for the jobs of a broker, instead of the chat. The agent
 asks the broker (C<--broker>) for a job, runs its program in its working
-directory (C<--work>, C<$AI_DIR/work> by default, one directory per project) and
+directory (C<--work>, else C<AI_AGENT_WORK>, else C<$AI_DIR/work>; one directory per project) and
 posts the output and the exit code. The agent's container is its limit: it runs what
 the broker sends, in there, and a job goes to it by its tags. It needs C<--name> (the
 name the broker knows it by). C<--token> (or C<AI_AGENT_TOKEN>) is the agent's credential, from
@@ -1228,6 +1250,14 @@ Default: 20. The main loop has its own limit, B<AI_MAX_TURNS>.
 
 Number of sub-agents that work at the same time. Default: 4. Not used with
 FastFlowLM, which has no sub-agents.
+
+=item B<AI_AGENT_WORK>
+
+The working directory of C<--agent> when C<--work> is not given: the directory the
+jobs run in. Empty or unset: C<$AI_DIR/work>. The pod's entrypoint sets it to C</work>
+when that is a mount point (see pods/README.md). The directory is made when it is
+missing and checked by writing a file in it before the agent starts (or enrolls): an
+error names it and the reason, and exits 1.
 
 =item B<AI_AGENT_VIEW>
 
