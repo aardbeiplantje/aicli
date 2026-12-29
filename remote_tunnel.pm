@@ -182,10 +182,10 @@ sub start { my ($self) = @_; $self->_read if $self->{read}; return $self }
 # bytes to the other side, in order (a post at a time, pieces of at most CHUNK)
 sub write {
     my ($self, $bytes) = @_;
-    return if $self->{closing} or $self->{stopped} or !length($bytes // '');
+    return 0 if $self->{closing} or $self->{stopped} or !length($bytes // '');
     push @{$self->{wq}}, $bytes;
     $self->_pump;
-    return;
+    return 1;
 }
 
 # the end of what this side writes
@@ -229,6 +229,15 @@ sub _pump {
             $self->{posting} = 0;
             $self->{cur} = undef;
             return if $self->{stopped};
+            if (!defined $q->{error} and ($q->{code} // 0) == 413) {
+                # too big for the hub: posting it again would not help, so the link ends here
+                log::error("mailbox $self->{key}/$self->{write}: the hub refused a piece as too big (HTTP 413): the link ends");
+                $self->{wq} = [];
+                $self->{sending} = undef;
+                $self->stop;
+                $self->_end_read;
+                return;
+            }
             if (defined $q->{error} or $q->{code} != 200) {
                 # the piece goes back to the front and is posted again
                 if (defined $self->{sending}) { unshift @{$self->{wq}}, $self->{sending}; $self->{sending} = undef }
@@ -332,6 +341,8 @@ sub attach {
             # the socket's end: the stream ends (its writing side)
             loop::unwatch($fh);
             $mail->close_write if defined $a{write};
+            # the link ends after 30 s: the other side has its close by then (a link of a gone agent is stopped at once)
+            loop::timer(30, sub { $mail->stop });
             return;
         }
         $mail->write($buf);
@@ -359,7 +370,7 @@ sub new {
     my $endpoint = $a{endpoint} // die "tunnel host: the provider's endpoint is needed\n";
     $endpoint =~ s{/+\z}{};
     return bless {url => $url, token => $a{token} // die("tunnel host: the token is needed\n"), pin => $a{pin},
-        endpoint => $endpoint, key => $a{key} // "", active => {}, served => 0,
+        endpoint => $endpoint, key => $a{key} // '', active => {}, served => 0,
         on_refused => $a{on_refused}, stopped => 0, cur => undef}, $class;
 }
 
@@ -380,13 +391,13 @@ sub _auth { my ($self, @more) = @_; return ["Authorization: Bearer $self->{token
 sub _poll {
     my ($self) = @_;
     return if $self->{stopped};
-    $self->{cur} = loop::http(method => "GET", url => "$self->{url}/agents/tunnel/poll", data => "", headers => $self->_auth(),
+    $self->{cur} = loop::http(method => 'GET', url => "$self->{url}/agents/tunnel/poll", data => '', headers => $self->_auth(),
         timeout => $POLL_WAIT + 10, pin => $self->{pin}, on_done => sub {
             my ($q) = @_;
             $self->{cur} = undef;
             return if $self->{stopped};
             return $self->_poll if $q->{code} == 204;
-            if ($q->{code} == 403 and ref($self->{on_refused}) eq "CODE") {
+            if ($q->{code} == 403 and ref($self->{on_refused}) eq 'CODE') {
                 # the hub does not know this host's token (a broker restart): the owner asks for a new one, quietly
                 $self->stop;
                 return $self->{on_refused}->();

@@ -14,7 +14,7 @@ use MIME::Base64 ();
 
 my $JSON = JSON::XS->new->canonical(1)->utf8;
 
-our $MIRROR_MAX = 6 * 1024 * 1024;   # bytes of one file of a session's mirror
+our $MIRROR_MAX = 4 * 1024 * 1024;   # bytes of one file of a session's mirror
 our @MIRROR_FILES = qw(chat meta);   # the only file names a mirror has
 
 # the bindings file of a master's state directory

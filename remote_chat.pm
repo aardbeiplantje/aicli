@@ -163,9 +163,11 @@ sub open_session {
     my $ctl = remote_tunnel::mail->new(url => $a{url}, token => $a{token}, pin => $a{pin},
         key => "$a{agent}/_ctl", write => 'up');
     $ctl->write($JSON->encode({open => $a{session}, project => $a{project}, mail => $mail, at => time})."\n");
-    remote_tunnel::attach($bridge, url => $a{url}, token => $a{token}, pin => $a{pin},
+    my $link = remote_tunnel::attach($bridge, url => $a{url}, token => $a{token}, pin => $a{pin},
         key => "$a{agent}/$mail", write => 'up', read => 'down');
     $page->autoflush(1);
-    return $page;
+    # list context: the link too, so the master writes to the agent through it (no blocking write to the page's
+    # end, which only this process reads: a large write would wait for itself)
+    return wantarray ? ($page, $link) : $page;
 }
 1;
