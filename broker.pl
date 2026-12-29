@@ -13,6 +13,8 @@
 #   {"op":"call","project":"acme/alpha","agent":"strix","tool":"runner_list","arguments":{},"session":"s1"}
 #                                                   a typed tool of one agent (remote_tools.pm)
 #   {"op":"remote_tools","user":"<account>"}        the account's agents, connected or not, and their tools
+#   {"op":"host_token","user":"<account>"}          the web master's host of the account: {token, name}; a new
+#                                                   one replaces the old (remote_hub.pm, "The internal host")
 # The agents call in on the listener (AI_BROKER_AGENT_LISTEN, behind nginx's /agents/ route):
 # GET /agents/poll, POST /agents/result/<id>, POST /agents/enroll (remote_hub.pm).
 #
@@ -96,6 +98,13 @@ sub _dispatch {
             unless defined $req->{name} and !ref($req->{name});
         return $self->{hub}->revoke($user, $req->{name});
     }
+    # the web master's own host of an account (remote_hub.pm, host_token): only this socket asks for it
+    if ($op eq 'host_token') {
+        my $user = $req->{user};
+        return {ok => JSON::XS::false(), error => "a user (an account name) is wanted"}
+            unless defined $user and !ref($user) and $user =~ m/\A$ACCOUNT_RE\z/;
+        return $self->{hub}->host_token($user);
+    }
     return $self->_call($req, $send) if $op eq 'call';
     if ($op eq 'remote_tools') {
         my $user = $req->{user};
@@ -103,7 +112,7 @@ sub _dispatch {
             unless defined $user and !ref($user) and $user =~ m/\A$ACCOUNT_RE\z/;
         return {ok => JSON::XS::true(), agents => $self->{hub}->tools_of($user)};
     }
-    return {ok => JSON::XS::false(), error => "unknown request '$op' (exec, call, remote_tools, enroll_token, agents or agent_revoke)"};
+    return {ok => JSON::XS::false(), error => "unknown request '$op' (exec, call, remote_tools, host_token, enroll_token, agents or agent_revoke)"};
 }
 
 # a project's name: account/project, both parts of the shape the page uses (the directories

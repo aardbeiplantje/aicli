@@ -111,7 +111,26 @@ sub new {
         tpollers => [],    # {name, account, send, deadline}: the hosts' held polls
         tcancel  => {},    # host name => ids of its requests the agent cancelled, for its next poll
         mail     => {},    # "agent/session/dir" => mailbox (see "The mailboxes")
+        started  => {},    # agent name => time it last announced its tools (its start), in memory only
     }, $class;
+}
+
+# The web master's own host (see "The internal host"): an agent named _master-<account>, with the tag
+# tunnel, that the broker makes in memory when the master asks for its token (host_token). It is never
+# saved, never listed for an account, and never takes an exec job. Enrollment cannot make a name with
+# a leading "_" (its first character is a letter or a digit), so the two cannot clash.
+sub internal_name { my ($account) = @_; return "_master-$account" }
+
+sub host_token {
+    my ($self, $account) = @_;
+    return {ok => JSON::XS::false(), error => 'an account (its name) is wanted'}
+        unless defined $account and !ref($account) and $account =~ m/\A[A-Za-z0-9][A-Za-z0-9_]{0,95}\z/;
+    my $name = internal_name($account);
+    my $token = _random_token();
+    # a new token replaces the old one: the master that asked before is refused from now on
+    $self->{agents}{$name} = {tags => ['tunnel'], token_sha256 => Digest::SHA::sha256_hex($token),
+        user => $account, enrolled => time, internal => 1, tools => []};
+    return {ok => JSON::XS::true(), token => $token, name => $name};
 }
 
 # the listener is for the agents, and their enrollment: always on when the broker has one
@@ -124,8 +143,9 @@ sub _save {
     my $ok = open(my $fh, '>', $tmp);
     if ($ok) {
         chmod(0600, $tmp);
+        # the internal hosts are never saved: a broker that restarts has none, and the master asks again
         print {$fh} $JSON->encode({enroll => $self->{enroll}, agents => {map {($_ => $self->{agents}{$_})}
-            grep {defined $self->{agents}{$_}{user}} keys %{$self->{agents}}}});
+            grep {defined $self->{agents}{$_}{user} and !$self->{agents}{$_}{internal}} keys %{$self->{agents}}}});
         $ok = close($fh) && rename($tmp, $self->{file});
     }
     die "remote agents: cannot save the state to $self->{file}: $!\n" unless $ok;
@@ -177,15 +197,17 @@ sub agents_of {
     my ($self, $user) = @_;
     my $now = time;
     return [map {{name => $_, tags => [@{$self->{agents}{$_}{tags}}], enrolled => $self->{agents}{$_}{enrolled},
-            online => ($self->_online($_, $now) ? 1 : 0)}}
-        grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq ($user // '')} sort keys %{$self->{agents}}];
+            online => ($self->_online($_, $now) ? 1 : 0), started => ($self->{started}{$_} // 0)}}
+        grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq ($user // '')
+            and !$self->{agents}{$_}{internal}} sort keys %{$self->{agents}}];
 }
 
 # remove an agent of a user: its token stops working, its held poll and its job are ended
 sub revoke {
     my ($self, $user, $name) = @_;
     my $a = $self->{agents}{$name};
-    return {ok => 0, error => "no agent '$name' of yours"} unless $a and defined $a->{user} and $a->{user} eq ($user // '');
+    return {ok => 0, error => "no agent '$name' of yours"}
+        unless $a and defined $a->{user} and $a->{user} eq ($user // '') and !$a->{internal};
     delete $self->{agents}{$name};
     @{$self->{pollers}} = grep {$_->{name} ne $name ? 1 : do {$_->{send}->(204, ''); 0}} @{$self->{pollers}};
     my $id = $self->{busy}{$name};
@@ -212,6 +234,7 @@ sub agent_of_token {
 sub _eligible {
     my ($self, $name, $job) = @_;
     my $a = $self->{agents}{$name} or return 0;
+    return 0 if $a->{internal};   # the master's host takes model requests only (see host_token)
     return 0 unless defined $a->{user} and defined $job->{account} and $a->{user} eq $job->{account};
     return 0 if defined $job->{want} and $job->{want} ne $name;
     return _has_tags($a->{tags}, $job->{tags});
@@ -262,6 +285,9 @@ sub http {
         my $tools = eval { remote_tools::check_public($r->{tools}) };
         return $send->(400, _err(($@ || 'the tools are refused') =~ s/\n//r)) unless $tools;
         $self->{agents}{$name}{tools} = $tools;
+        # the agent announces its tools at each start: the time of the announcement is its start (the master
+        # checks it, see "A lost agent" in the README)
+        $self->{started}{$name} = $now;
         $self->_save;
         return $send->(200, $JSON->encode({ok => JSON::XS::true(), tools => scalar @$tools}));
     }
@@ -359,7 +385,7 @@ sub tools_of {
     $now //= time;
     return [map {{name => $_, online => ($self->_online($_, $now) ? JSON::XS::true() : JSON::XS::false()),
         tools => [@{$self->{agents}{$_}{tools} // []}]}}
-        grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq $account}
+        grep {defined $self->{agents}{$_}{user} and $self->{agents}{$_}{user} eq $account and !$self->{agents}{$_}{internal}}
         sort keys %{$self->{agents}}];
 }
 
@@ -368,7 +394,7 @@ sub tool_of {
     my ($self, $account, $agent, $tool) = @_;
     my $a = $self->{agents}{$agent};
     return (undef, "no agent named $agent of $account is enrolled")
-        unless $a and defined $a->{user} and $a->{user} eq $account;
+        unless $a and defined $a->{user} and $a->{user} eq $account and !$a->{internal};
     my ($spec) = grep {$_->{name} eq $tool} @{$a->{tools} // []};
     return (undef, "the agent $agent has no tool $tool (its tools: "
         .(join(', ', map {$_->{name}} @{$a->{tools} // []}) || 'none').")") unless $spec;
@@ -603,8 +629,11 @@ sub _mail_http {
         return $send->(200, $JSON->encode({ok => JSON::XS::true(), next => $m->{base} + length($m->{buf})}));
     }
     if ($method eq 'GET') {
-        my $from = ($query // '') =~ m/(?:\A|&)from=(\d{1,12})(?:&|\z)/ ? $1 + 0 : 0;
+        # no offset: from what is kept (a reader that starts now, e.g. a restarted agent's control reader)
+        my $from = ($query // '') =~ m/(?:\A|&)from=(\d{1,12})(?:&|\z)/ ? $1 + 0 : $m->{base};
         return $send->(410, _err('the bytes before that are read and gone')) if $from < $m->{base};
+        # an offset past the end: the hub has lost what the reader had (a restart), so the reader starts again
+        return $send->(410, _err('the bytes after that are not kept')) if $from > $m->{base} + length($m->{buf});
         # the bytes before the offset are read: dropped
         my $drop = $from - $m->{base};
         if ($drop > 0) {
