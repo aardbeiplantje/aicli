@@ -4,6 +4,21 @@ Open work and ideas for aicli. What is built is described in README.md (the
 user's view) and AGENTS.md (the code, and "Status" for the history), not here.
 The rules and decisions the code follows are in AGENTS.md too.
 
+## Next: history and deleting (agreed 2026-12-30)
+
+1. **Pointers to the archive.** The summary of a compaction names what was archived, in numbered parts with a few words each, and
+   a read-only tool `chat_history` lets the model search the archive or read one part (`ai::chat_timeline` has the messages).
+2. **A complete `/session reset`.** It leaves `meta` (the thinking), `outputs/` and `jobs` behind today.
+3. **Delete a chat with its generated files.** A choice at the delete: the chat only (the default), or with its files, listed first,
+   without those another chat names, and with the inference server's copies of those jobs. An agent's copy of a session goes too:
+   at once when it is connected, else when it connects again.
+4. **Helper tabs.** A delete on the tab with yes/no (it stops a task first, works with the agent offline, and goes back to the
+   helper's chat: today a new empty session is made); a muted "offline"; "remove offline helpers", which lists them first and has
+   those beyond the 12 of the row (`$helpers::OVERVIEW_MAX`), which nothing on the page shows. A task whose agent is gone while the
+   broker does not answer is not ended (`ui::_remote_tick`), and refuses the delete until it is stopped or times out.
+
+Not seen live: a compaction of a chat on a real agent coming into this server's archive (`ai::archive_replaced`, unit tests only).
+
 ## Open: needs a real run
 
 - **Speech language on the page.** On 2026-12-07 the page's English was heard as Icelandic: the request
