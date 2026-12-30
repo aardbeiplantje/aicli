@@ -1075,6 +1075,11 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `DEBUG`, `AI_LOG` | debug logging, and a file for it | 0, stderr |
 | `AI_UID`, `AI_GID`, `AI_GROUPS` | started as root (docker): the user, group and supplementary groups to become | `UID`/`GID`, else 1000; the groups of the process |
 
+With `AI_PROVIDER=local` (or `AI_LOCAL_SERVER` with no provider name) the sampling values you do not set are only fallbacks: the
+model's own value in its file wins, and a value you set is always sent. The local server also stops a reply that repeats itself
+without end (finish reason `length` with `finish_detail` of type `repetition`): that is not an error and is not asked again. The
+conversation keeps one copy of the repeats, a half-written tool call is not run, and a note says so.
+
 `perl ai.pl --help` and `ai.pl -man` have the full reference.
 
 ## Project structure

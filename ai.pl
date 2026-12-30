@@ -1154,7 +1154,12 @@ Maximum number of tokens for a completion. Default: 100000, 8192 with FastFlowLM
 
 =item B<AI_TEMPERATURE>, B<AI_TOP_P>, B<AI_TOP_K>, B<AI_MIN_P>
 
-Sampling settings. Defaults: 0.6, 0.95, 20, 0.0
+Sampling settings. Defaults: 0.6, 0.95, 20, 0.0. With the local server (C<AI_PROVIDER=local>) the ones you do not set are
+only fallbacks: the model's own value in its file wins, and a value you set is always sent.
+
+A reply the local server ends as a repetition (the loop guard: finish reason C<length>, C<finish_detail> of type
+C<repetition>) is not an error and is not asked again: the conversation keeps one copy of the repeats, a half-written
+tool call does not run, and a note says so.
 
 =item B<AI_MARKDOWN>
 
