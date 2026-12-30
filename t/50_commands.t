@@ -103,7 +103,7 @@ sub cmd {
 
     # reset: the session starts over, its name, prompt, model and history stay
     ai::append_messages({role => 'user', content => 'q'}, {role => 'assistant', content => 'a'});
-    ai::archive_messages({role => 'user', content => 'old'});
+    ai::archive_messages(compact => [{role => 'user', content => 'old'}]);
     ai::save_usage({total_tokens => 99, requests => 3});
     ai::execute_tool("write", "WRITE_edf5", ["$tmp/reset-me.txt", "x"]);
     @tools::CHANGES = ();

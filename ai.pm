@@ -2383,12 +2383,11 @@ sub compact_context {
         return if $o{quiet};
         print "${colors::cyan_color}[context: $how, ~$before -> ~$after tokens]${colors::reset_color}\n";
     };
-    my $archive = \&archive_messages;
 
     # 1. old tool output
     my ($pruned, @phead) = prune_tool_results(@head);
     if($pruned and !$o{summarize} and estimate_tokens(@sys, @phead, @tail) <= $target){
-        &{$archive}(@head);
+        archive_messages(prune => \@head);
         write_messages(@sys, @phead, @tail);
         &{$say}("old tool output removed from $pruned messages", @sys, @phead, @tail);
         return 1;
@@ -2399,7 +2398,7 @@ sub compact_context {
         return 0 unless @tail > 2;
         my ($n, @ptail) = prune_tool_results(@tail[0 .. $#tail - 2]);
         return 0 unless $n;
-        &{$archive}(@tail[0 .. $#tail - 2]);
+        archive_messages(prune => [@head, @tail[0 .. $#tail - 2]]);
         write_messages(@sys, @phead, @ptail, @tail[-2, -1]);
         &{$say}("tool output removed from $n messages", @sys, @phead, @ptail, @tail[-2, -1]);
         return 1;
@@ -2424,21 +2423,221 @@ sub compact_context {
         ? "[Summary of the conversation so far, the older messages were removed to save context]\n$summary$pin_text"
         : "[The older messages of this conversation were removed to save context]$pin_text";
     my @new = (@sys, {role => 'user', content => $note}, @tail);
-    &{$archive}(@head);
+    archive_messages(compact => \@head);
     write_messages(@new);
     &{$say}((defined $summary ? "summarized" : "dropped")." ".scalar(@head)." older messages", @new);
     return 1;
 }
 
-# messages that leave the conversation are kept in "chat.archive"
+# messages that leave the conversation are kept in "chat.archive", one JSON line per message: the message, and
+# archived => {how, g, after}. how: compact, prune, revert, redo or restart. g is the group (one call: time, pid,
+# a counter). after (revert, redo, restart only) is message_sig of the last non-system message kept in front of
+# the gone ones; it is absent when no message is kept. The caller's messages are not changed.
+our $ARCHIVE_SEQ = 0;
 sub archive_messages {
-    my (@gone) = @_;
-    return unless @gone;
-    open(my $fh, '>>', "$AI_SESSION_DIR/chat.archive")
-        or die "Failed to write to $AI_SESSION_DIR/chat.archive: $!\n";
-    print {$fh} $::JSON->encode($_)."\n" for @gone;
-    close($fh);
+    my ($how, $gone, %o) = @_;
+    return unless $gone and @$gone;
+    my $dir  = $o{dir} // $AI_SESSION_DIR;
+    my $file = "$dir/chat.archive";
+    my $g    = join('.', time, $$, ++$ARCHIVE_SEQ);
+    open(my $fh, '>>', $file)
+        or die "Failed to write to $file: $!\n";
+    for my $m (@$gone) {
+        my %a = (how => $how, g => $g);
+        $a{after} = $o{after} if defined $o{after};
+        print {$fh} $::JSON->encode({%$m, archived => \%a})."\n";
+    }
+    close($fh)
+        or die "Failed to close $file: $!\n";
     return;
+}
+
+# what makes a message the same as another: its role, content (as a pruned copy has it), calls and call id.
+# An original and its pruned copy have the same sig.
+sub message_sig {
+    my ($m) = @_;
+    require Digest::SHA;
+    my (undef, $p) = prune_tool_results($m);
+    return Digest::SHA::sha256_hex(JSON::XS->new->utf8->canonical->encode(
+        [$p->{role}, $p->{content}, $p->{tool_calls}, $p->{tool_call_id}]));
+}
+
+# the note the context management puts in the chat in place of the messages it took out
+sub is_context_note {
+    my ($m) = @_;
+    return (($m->{role} // '') eq 'user' and ($m->{content} // '') =~ m/\A\[(?:Summary of the conversation so far|The older messages of this conversation)/) ? 1 : 0;
+}
+
+# the archive_messages option that names the message kept in front of what a revert, redo or restart takes out
+sub after_opt {
+    my ($kept) = @_;
+    my ($last) = grep {($_->{role} // "") ne "system"} reverse @$kept;
+    return defined $last ? (after => message_sig($last)) : ();
+}
+
+# The whole conversation as the page shows it, oldest first, each message once: the archive's messages and the chat's.
+# An entry: {m => message, chat_index => its index in the chat (chat messages only), compacted => 1 when the chat was
+# compacted just before it, gone => [{how, messages}] the groups taken out (revert, redo, restart) that sat right after it}.
+# A pruned message is shown with its full output (its original is in the archive); its pruned copy in the chat is skipped.
+# Old archive lines (no archived field) are compact-like when the session has a compactions file, else left out.
+sub chat_timeline {
+    my ($dir) = @_;
+    my @lines;
+    if (open(my $fh, '<', "$dir/chat.archive")) {
+        while (my $l = <$fh>) {
+            next unless $l =~ m/\S/;
+            my $r = eval {$::JSON->decode($l)};
+            push @lines, $r if ref $r eq 'HASH';
+        }
+        close $fh;
+    }
+    my $has_compactions = -f "$dir/compactions";
+    my ($legacy_dup, @compactions) = (0);
+    if (open(my $cfh, '<', "$dir/compactions")) {
+        while (my $l = <$cfh>) {
+            my $r = eval {$::JSON->decode($l)};
+            $legacy_dup = 1 if ref $r eq 'HASH' and ($r->{how} // '') =~ m/tool output removed/;
+        }
+        close $cfh;
+    }
+    # the groups: consecutive lines of one call; the old lines (no group) are one compact-like group
+    my @groups;
+    for my $r (@lines) {
+        my $a = delete $r->{archived};
+        if (ref $a eq 'HASH' and defined $a->{g}) {
+            if (@groups and !$groups[-1]{legacy} and $groups[-1]{g} eq $a->{g}) {
+                push @{$groups[-1]{msgs}}, $r;
+            } else {
+                push @groups, {how => $a->{how} // 'compact', g => $a->{g}, after => $a->{after}, msgs => [$r]};
+            }
+        } elsif ($has_compactions) {
+            if (@groups and $groups[-1]{legacy}) {
+                push @{$groups[-1]{msgs}}, $r;
+            } else {
+                push @groups, {how => 'compact', legacy => 1, msgs => [$r]};
+            }
+        }
+    }
+    my $chat = eval {[load_messages("$dir/chat")]} // [];
+    push @groups, {how => 'chat', msgs => $chat};
+
+    my (@list, %dup, %sig_at, $pending);
+    my @aside; # the groups that were taken out by a revert, redo or restart
+    my $add = sub {
+        my ($m, $sig, $chat_index) = @_;
+        my %e = (m => $m, compacted => $pending ? 1 : 0, gone => []);
+        $e{chat_index} = $chat_index if defined $chat_index;
+        $pending = 0;
+        push @list, \%e;
+        push @{$sig_at{$sig}}, $#list;
+        return;
+    };
+    for my $grp (@groups) {
+        my $how = $grp->{how};
+        if ($how =~ m/\A(?:revert|redo|restart)\z/) {
+            push @aside, $grp;
+            next;
+        }
+        my $i = -1;
+        for my $m (@{$grp->{msgs}}) {
+            $i++;
+            next if ($m->{role} // '') eq 'system';
+            my $sig = message_sig($m);
+            if (is_context_note($m)) {
+                # a note of a prune is in the chat too: it is marked once
+                if ($how eq 'prune') { next if $dup{$sig}; $dup{$sig}++; }
+                elsif ($dup{$sig}) { $dup{$sig}--; next }
+                $pending = 1;
+                next;
+            }
+            if ($how eq 'prune') {
+                next if $dup{$sig};
+                $add->($m, $sig);
+                $dup{$sig}++;
+            } elsif ($how eq 'chat') {
+                if ($dup{$sig}) {
+                    $dup{$sig}--;
+                    # the entry of the pruned original takes the chat's place
+                    my $at = $sig_at{$sig} || [];
+                    while (@$at) {
+                        my $e = $list[shift @$at] or next;
+                        next if exists $e->{chat_index};
+                        $e->{chat_index} = $i;
+                        last;
+                    }
+                } else {
+                    $add->($m, $sig, $i);
+                }
+            } else { # compact, or the old lines
+                if ($dup{$sig}) {
+                    $dup{$sig}--;
+                    next;
+                }
+                $add->($m, $sig);
+                $dup{$sig}++ if $grp->{legacy} and $legacy_dup
+                    and ($m->{tool_calls} or defined $m->{tool_call_id} or length($m->{content} // '') >= 40);
+            }
+        }
+    }
+
+    # the taken-out groups: after the last entry with the sig they name; the entries of their pruned copies go
+    for my $grp (@aside) {
+        next unless defined $grp->{after};
+        my ($target) = grep {defined $list[$_]} reverse @{$sig_at{$grp->{after}} || []};
+        next unless defined $target;
+        my @msgs;
+        for my $m (@{$grp->{msgs}}) {
+            my $sig = message_sig($m);
+            if ($dup{$sig}) {
+                $dup{$sig}--;
+                my ($e) = grep {defined $list[$_] and !exists $list[$_]{chat_index}} reverse @{$sig_at{$sig} || []};
+                $list[$e] = undef if defined $e;
+            }
+            push @msgs, $m;
+        }
+        push @{$list[$target]{gone}}, {how => $grp->{how}, messages => \@msgs};
+    }
+    return grep {defined} @list;
+}
+
+# The chat of a session was replaced by the device's copy (a mirror, remote_bind.pm): the messages the device took out
+# go to the archive of this session, as they would here. A compaction: the old messages before the first one that the new
+# chat has after its note (all of them when none). A prune: the old messages up to the last one that differs only in its
+# tool output. Returns the number of messages archived; a failure is logged and not raised.
+sub archive_replaced {
+    my ($dir, $new_text) = @_;
+    my $ok = eval {
+        my $old_text = slurp("$dir/chat") // '';
+        my @old = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, $old_text;
+        my @new = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, to_text($new_text // '');
+        my %old_note = map {(message_sig($_) => 1)} grep {is_context_note($_)} @old;
+        my ($k) = grep {is_context_note($new[$_]) and !$old_note{message_sig($new[$_])}} 0 .. $#new;
+        my @gone;
+        if (defined $k) {
+            my %after = map {(message_sig($_) => 1)} @new[$k + 1 .. $#new];
+            my $j = (grep {($old[$_]{role} // '') ne 'system' and $after{message_sig($old[$_])}} 0 .. $#old)[0];
+            $j = scalar @old unless defined $j;
+            @gone = @old[0 .. $j - 1];
+            archive_messages(compact => [grep {($_->{role} // '') ne 'system'} @gone], dir => $dir) if @gone;
+        } else {
+            my $last;
+            for my $i (0 .. $#old) {
+                next unless defined $new[$i] and ($old[$i]{role} // '') ne 'system';
+                next if $::JSON->encode($old[$i]) eq $::JSON->encode($new[$i]);
+                $last = $i if message_sig($old[$i]) eq message_sig($new[$i]);
+            }
+            if (defined $last) {
+                @gone = @old[0 .. $last];
+                archive_messages(prune => [grep {($_->{role} // '') ne 'system'} @gone], dir => $dir);
+            }
+        }
+        scalar grep {($_->{role} // '') ne 'system'} @gone;
+    };
+    if (!defined $ok) {
+        log::error("archive_replaced $dir: $@");
+        return 0;
+    }
+    return $ok;
 }
 
 # the talk with helpers that a message of a chat carries (helpers::note_for_chat), taken out of its text: the text, and
@@ -2454,7 +2653,7 @@ sub strip_talk {
 sub is_user_input {
     my ($m) = @_;
     return 0 unless ($m->{role} // '') eq 'user' and !is_tool_result($m);
-    return 0 if ($m->{content} // '') =~ m/\A\[(?:Summary of the conversation so far|The older messages of this conversation)/;
+    return 0 if is_context_note($m);
     return 0 if ($m->{content} // '') =~ m/\A\[job J\d+ \(/; # a job's result, taken in by package jobs
     # the picture a tool looked at (the image tool's "Image: NAME" lines, with the pictures): the model's, not the user's
     return 0 if ref $m->{images} eq 'ARRAY' and ($m->{content} // '') =~ m/\AImage: [^\n]+(?:\nImage: [^\n]+)*\z/;
@@ -2502,6 +2701,23 @@ sub record_meta {
 }
 
 # the meta of a session for its messages: index => {thinking, usage}, the lines that match
+
+# the lines of the meta file in order: {i, k, thinking, usage} (ui.pm matches them to the answers of a timeline)
+sub meta_lines {
+    my ($dir) = @_;
+    my @out;
+    my $file = meta_file($dir);
+    return @out unless -f $file;
+    open(my $fh, '<', $file) or do { log::error("cannot read $file: $!"); return @out };
+    while (my $l = <$fh>) {
+        my $r = eval { $::JSON->decode($l) };
+        push @out, {i => $r->{i} // -1, k => $r->{k} // '', thinking => $r->{thinking} // '', usage => $r->{usage} // ''}
+            if ref $r eq 'HASH';
+    }
+    close $fh;
+    return @out;
+}
+
 sub meta_of {
     my ($dir, $msgs) = @_;
     my %meta;
@@ -2528,7 +2744,7 @@ sub rewind_chat {
         unshift @gone, splice(@msgs, $i);
     }
     return unless @gone;
-    archive_messages(@gone);
+    archive_messages(revert => \@gone, after_opt(\@msgs));
     write_messages(@msgs);
     _failed(0); # the exchange that failed is gone
     # the jobs the taken-out exchanges started are stopped: their results would come into the chat with no question
@@ -3014,7 +3230,7 @@ sub restart_turn {
     return 0 if over_budget();
     my @msgs = load_messages();
     if(@msgs and ($msgs[-1]{role} // '') eq 'assistant'){
-        archive_messages($msgs[-1]);
+        archive_messages(restart => [$msgs[-1]], after_opt([@msgs[0 .. $#msgs - 1]]));
         write_messages(@msgs[0 .. $#msgs - 1]);
         emit(restart => {drop => 1}); # the page shows the chat again, without the cut answer
     }
@@ -3032,7 +3248,7 @@ sub redo_turn {
     my @gone = @msgs[$i + 1 .. $#msgs];
     my $q = $msgs[$i];
     if(@gone){
-        archive_messages(@gone);
+        archive_messages(redo => \@gone, after_opt([@msgs[0 .. $i]]));
         write_messages(@msgs[0 .. $i]);
         _failed(0);
         jobs::drop(map {m/\bjob (J\d+) started \(/g} map {$_->{content} // ''} @gone);

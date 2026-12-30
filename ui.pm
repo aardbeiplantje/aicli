@@ -729,77 +729,187 @@ sub _clip_history_item {
     return;
 }
 
-sub _history_data {
-    my ($name) = @_;
-    my $dir = "$ai::SESSIONS_DIR/".($name // '');
-    my $file = "$dir/chat";
-    my @all = (defined $name and -f $file) ? eval {ai::load_messages($file)} : ();
-    my %meta = (defined $name and @all) ? ai::meta_of($dir, \@all) : ();
-    my $root = defined $name ? _project_dir($name) : undef; # the workspace of the session: its files
-    # the results of the server's tool calls, by the call's id: the tool messages that follow the answer
-    # that made the calls. An id may come again in a later answer, so the results are kept per answer.
-    my %job_file = defined $name ? %{jobs::files_in($dir)} : (); # the files of the session's jobs: a job's start call has its picture
-    my %result_of;   # the index of an answer => {id => content}
-    my $scope;
-    for my $i (0 .. $#all) {
-        my $m = $all[$i];
-        if (($m->{role} // '') eq 'assistant') { $scope = $result_of{$i} = {}; next }
+# the results of the tool calls of timeline entries, by the answer that made them: {entry => {call id => content}}
+sub _results_of {
+    my ($ents) = @_;
+    my (%res, $scope);
+    for my $e (0 .. $#$ents) {
+        my $m = $ents->[$e]{m};
+        if (($m->{role} // '') eq 'assistant') { $scope = $res{$e} = {}; next }
         next unless ($m->{role} // '') eq 'tool' and defined $m->{tool_call_id} and $scope;
         $scope->{$m->{tool_call_id}} = $m->{content} // '';
     }
-    # what the page shows, in order: what the user said, the answers, and the tool calls with
-    # their results (drawn as the live page draws them: a tool line, then its result)
-    my @items;
-    for my $i (0 .. $#all) {
-        my $m = $all[$i];
-        if (ai::is_user_input($m)) {
-            # the talk with a helper that a message carries (helpers::note_for_chat) is a note of the message, not its text
-            my ($text, @notes) = defined $m->{content} ? helpers::strip_notes($m->{content}) : (undef);
-            my $item = {role => 'user', text => $text};
-            $item->{notes} = [@notes] if @notes;
-            # the pictures the message names (its upload line) are shown with it, as they were when they came: the files that are there
-            if (defined $root) {
-                my @pics;
-                for my $rel (ai::uploaded_names($m->{content})) {
-                    my $file = "$root/$rel";
-                    next unless -f $file and !-l $file and tools::_image_type(tools::_read_bytes($file, 16));
-                    push @pics, {path => $rel, v => tools::file_version($root, $rel)};
-                }
-                $item->{files} = \@pics if @pics;
+    return \%res;
+}
+
+# the items the page shows for one timeline entry, as cheap descriptors: {kind => user|answer|tool, e, j (the call)}
+sub _describe_entry {
+    my ($ents, $e) = @_;
+    my $m = $ents->[$e]{m};
+    return ({kind => 'user', e => $e}) if ai::is_user_input($m);
+    return () unless ($m->{role} // '') eq 'assistant';
+    my @d;
+    push @d, {kind => 'answer', e => $e} if length($m->{content} // '');
+    push @d, {kind => 'tool', e => $e, j => $_} for 0 .. $#{$m->{tool_calls} // []};
+    return @d;
+}
+
+# one item from its descriptor (reads the files a tool line shows: only what is sent is drawn)
+sub _render_desc {
+    my ($x, $ents, $res, $meta, $root, $job_file, $dir) = @_;
+    my $m = $ents->[$x->{e}]{m};
+    if ($x->{kind} eq 'user') {
+        # the talk with a helper that a message carries (helpers::note_for_chat) is a note of the message, not its text
+        my ($text, @notes) = defined $m->{content} ? helpers::strip_notes($m->{content}) : (undef);
+        my $item = {role => 'user', text => $text};
+        $item->{notes} = [@notes] if @notes;
+        # the pictures the message names (its upload line) are shown with it, as they were when they came: the files that are there
+        if (defined $root) {
+            my @pics;
+            for my $rel (ai::uploaded_names($m->{content})) {
+                my $file = "$root/$rel";
+                next unless -f $file and !-l $file and tools::_image_type(tools::_read_bytes($file, 16));
+                push @pics, {path => $rel, v => tools::file_version($root, $rel)};
             }
-            push @items, $item;
-            next;
+            $item->{files} = \@pics if @pics;
         }
-        next unless ($m->{role} // '') eq 'assistant';
-        if (length($m->{content} // '')) {
-            my $out = {role => 'assistant', text => $m->{content}};
-            if ($meta{$i}) {
-                $out->{thinking} = $meta{$i}{thinking} if length $meta{$i}{thinking};
-                $out->{usage} = $meta{$i}{usage} if length $meta{$i}{usage};
-            }
-            push @items, $out;
+        return $item;
+    }
+    if ($x->{kind} eq 'answer') {
+        my $out = {role => 'assistant', text => $m->{content}};
+        my $mm = $meta->{$x->{e}};
+        if ($mm) {
+            $out->{thinking} = $mm->{thinking} if length $mm->{thinking};
+            $out->{usage} = $mm->{usage} if length $mm->{usage};
         }
-        for my $tc (@{$m->{tool_calls} // []}) {
-            push @items, _tool_item($tc, ($result_of{$i} // {})->{$tc->{id} // ''}, $root, \%job_file, $dir);
+        return $out;
+    }
+    my $tc = $m->{tool_calls}[$x->{j}];
+    return _tool_item($tc, ($res->{$x->{e}} // {})->{$tc->{id} // ''}, $root, $job_file, $dir);
+}
+
+# The page's plan for a session: the items the page can show, as descriptors, and what drawing them needs. Nothing is
+# drawn here. The timeline (ai::chat_timeline) has each message once, the archive's and the chat's; the answers' meta
+# is matched by the index in the chat (ai::meta_of's rule), else by the answer's key, the lines of one key in order.
+sub _history_plan {
+    my ($name) = @_;
+    my $dir  = "$ai::SESSIONS_DIR/".($name // '');
+    my $plan = {name => $name, dir => $dir, ents => [], res => {}, meta => {}, items => [], root => undef, job_file => {}};
+    return $plan unless defined $name and -f "$dir/chat";
+    my @ents = eval {ai::chat_timeline($dir)};
+    if ($@) { log::error("the history of $name: $@"); return $plan }
+    $plan->{ents} = \@ents;
+    $plan->{root} = _project_dir($name);
+    $plan->{job_file} = jobs::files_in($dir); # the files of the session's jobs: a job's start call has its picture
+    $plan->{res} = _results_of(\@ents);
+
+    my @lines = ai::meta_lines($dir);
+    my (%by_index, %used, %queue);
+    for my $n (0 .. $#lines) { push @{$by_index{$lines[$n]{i}}}, $n }
+    my (%pick, %answer_key);
+    for my $e (0 .. $#ents) {
+        next unless ($ents[$e]{m}{role} // '') eq 'assistant';
+        my $key = $answer_key{$e} = ai::_answer_key($ents[$e]{m}{content});
+        next unless defined $ents[$e]{chat_index};
+        my ($n) = grep {!$used{$_} and $lines[$_]{k} eq $key} reverse @{$by_index{$ents[$e]{chat_index}} // []};
+        next unless defined $n;
+        $used{$n} = 1;
+        $pick{$e} = $n;
+    }
+    for my $n (0 .. $#lines) { push @{$queue{$lines[$n]{k}}}, $n unless $used{$n} }
+    for my $e (0 .. $#ents) {
+        next unless ($ents[$e]{m}{role} // '') eq 'assistant';
+        my $n = exists $pick{$e} ? $pick{$e} : shift @{$queue{$answer_key{$e}} // []};
+        next unless defined $n;
+        $plan->{meta}{$e} = {thinking => $lines[$n]{thinking}, usage => $lines[$n]{usage}};
+    }
+
+    # the items in order; a compaction marks the next item; the taken-out groups follow the item before them
+    my (@items, @leading, $carry);
+    for my $e (0 .. $#ents) {
+        $carry = 1 if $ents[$e]{compacted};
+        for my $x (_describe_entry(\@ents, $e)) {
+            if ($carry) { $x->{compacted} = 1; $carry = 0 }
+            push @items, $x;
+        }
+        for my $g (@{$ents[$e]{gone} // []}) {
+            if (@items) { push @{$items[-1]{gone}}, $g } else { push @leading, $g }
         }
     }
-    # the newest exchanges that fit in HISTORY_BYTES (the stream closes a client that is sent more than
-    # 1 MB unread, see _queue): the older ones are not shown, as after HISTORY_MAX
-    my ($used, $from) = (0, scalar @items);
-    for (my $k = $#items; $k >= 0; $k--) {
-        last if $#items - $k >= $HISTORY_MAX;
-        _clip_history_item($items[$k]);
-        my $n = length($::JSON->encode($items[$k]));
-        last if $used + $n > $HISTORY_BYTES and $from < @items;
+    $items[0]{gone_before} = \@leading if @items and @leading;
+    $plan->{items} = \@items;
+    return $plan;
+}
+
+# the item at index $k of a plan, clipped; with gone => 1, the groups taken out after it (and before the first one)
+sub _plan_items {
+    my ($plan, $k, %o) = @_;
+    my $x = $plan->{items}[$k];
+    my $item = _render_desc($x, $plan->{ents}, $plan->{res}, $plan->{meta}, $plan->{root}, $plan->{job_file}, $plan->{dir});
+    $item->{compacted} = \1 if $x->{compacted};
+    _clip_history_item($item);
+    my @out;
+    if ($o{gone}) {
+        push @out, map {_gone_item($_, $plan)} @{$x->{gone_before} // []} if $k == 0;
+        push @out, map {_gone_item($_, $plan)} @{$x->{gone} // []};
+    }
+    return ($item, @out);
+}
+
+# a group taken out (revert, redo, restart) as the page shows it: its messages drawn in the group's own order
+sub _gone_item {
+    my ($g, $plan) = @_;
+    my @ents = map {{m => $_}} @{$g->{messages}};
+    my $res = _results_of(\@ents);
+    my @messages;
+    for my $e (0 .. $#ents) {
+        for my $x (_describe_entry(\@ents, $e)) {
+            my $item = _render_desc($x, \@ents, $res, {}, $plan->{root}, $plan->{job_file}, $plan->{dir});
+            _clip_history_item($item);
+            push @messages, $item;
+        }
+    }
+    return {role => 'gone', how => $g->{how}, messages => \@messages};
+}
+
+# The items of a plan that end before item $end (the newest when undef): at most HISTORY_MAX items and HISTORY_BYTES of JSON,
+# and at least one item. Returns (index of the first item, the items). The taken-out groups (gone => 1) do not count.
+sub _history_slice {
+    my ($plan, $end, %o) = @_;
+    my $count = scalar @{$plan->{items}};
+    $end = $count if !defined $end or $end > $count;
+    my ($used, $from, @out) = (0, $end);
+    for (my $k = $end - 1; $k >= 0; $k--) {
+        last if $end - $k > $HISTORY_MAX;
+        my @here = _plan_items($plan, $k, %o);
+        my $n = 0;
+        $n += length($::JSON->encode($_)) for @here;
+        last if $used + $n > $HISTORY_BYTES and $from < $end;
         ($used, $from) = ($used + $n, $k);
+        unshift @out, @here;
     }
-    my $more = $from > 0 ? 1 : 0;
-    splice(@items, 0, $from) if $more;
+    return ($from, \@out);
+}
+
+# the conversation of a session as the page shows it on its start: the newest items that fit (see _history_slice)
+sub _history_data {
+    my ($name) = @_;
+    my $plan = _history_plan($name);
+    my ($from, $messages) = _history_slice($plan, undef);
     return {
         session  => $name // '',
-        more     => $more ? \1 : \0,
-        messages => \@items,
+        more     => $from > 0 ? \1 : \0,
+        before   => $from,
+        messages => $messages,
     };
+}
+
+# the page of the history before item $before (GET /history): the same limits, the taken-out groups come with their items
+sub _history_page {
+    my ($name, $before) = @_;
+    my $plan = _history_plan($name);
+    my ($from, $messages) = _history_slice($plan, $before, gone => 1);
+    return {session => $name, more => $from > 0 ? \1 : \0, before => $from, messages => $messages};
 }
 
 # a tool call of the chat as the page shows it: its line (the name and the first line of its
@@ -1029,6 +1139,9 @@ sub _worker_event {
         # a session on an agent: the device's copy of the chat is kept here (remote_bind.pm). The events that name
         # paths or make sessions are the device's own, so they are not taken: they are not this server's to do
         if ($type eq 'mirror') {
+            # the device compacted its own chat: what it took out goes to this session's archive before the copy is stored
+            ai::archive_replaced("$ai::SESSIONS_DIR/$name", MIME::Base64::decode_base64($data->{chat}))
+                if defined $data->{chat} and !ref $data->{chat} and $data->{chat} =~ m{\A[A-Za-z0-9+/]*=*\z};
             my ($written, $err) = remote_bind::store_files("$ai::SESSIONS_DIR/$name", $data);
             if (defined $err) {
                 log::audit("session $name: the mirror from the agent $w->{remote} refused: $err");
@@ -2258,6 +2371,18 @@ sub _output {
         "Content-Security-Policy: sandbox");
 }
 
+# the page of the history before item N (the page asks for it when the reader goes up): the same checks as the output
+sub _history {
+    my ($cn, $acct, $q) = @_;
+    my %a = _query($q);
+    my ($name, $before) = ($a{session} // '', $a{before} // '');
+    return _json($cn, 400, {error => 'a session and the item to go back from (before) are wanted'})
+        unless ai::valid_session_name($name) and $before =~ m/\A\d{1,9}\z/;
+    return _json($cn, 404, {error => 'no such session of yours'})
+        unless -d "$ai::SESSIONS_DIR/$name" and _owns($acct, ai::session_project($name));
+    return _json($cn, 200, _history_page($name, $before + 0));
+}
+
 sub _file {
     my ($cn, $acct, $q) = @_;
     my %a = _query($q);
@@ -2831,6 +2956,9 @@ sub _dispatch {
     }
     if($p eq '/output' and $m eq 'GET'){
         return _output($cn, $acct, $q);
+    }
+    if($p eq '/history' and $m eq 'GET'){
+        return _history($cn, $acct, $q);
     }
     # the 3D view of a model (ai/ui/viewer.js) and the three.js files it loads (ai/ui/vendor/three): .js files only
     if($m eq 'GET' and $p =~ m{\A/(?:viewer\.js|vendor/three/[A-Za-z0-9_./-]+\.js)\z} and index($p, '..') < 0){
