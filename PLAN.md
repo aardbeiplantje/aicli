@@ -15,6 +15,8 @@ The rules and decisions the code follows are in AGENTS.md too.
 Not seen live: a compaction of a chat on a real agent coming into this server's archive (`ai::archive_replaced`, unit tests only).
 Not seen live: the helper tabs' delete and offline marks with a real agent (`t/232_helper_delete.t` and `/data/node/helpers_delete_page.js`
 only). The offline removal uses the account's last answer of the broker (at most 3 x `$AGENT_CHECK` old, at least 60 s); it does not ask again first.
+Not seen live: a restart and an update of an agent by `agent.sh` (exit 75 and 76, `t/224` and `t/233` have stand-ins for docker and git), and the
+server's automatic update. An agent is away while its image builds.
 
 ## Open: needs a real run
 
