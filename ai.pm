@@ -1917,6 +1917,12 @@ sub repetition_of {
     return $d;
 }
 
+# the loop in words for the note and the log: the period in characters and the copies (the server's count when none is found here)
+sub loop_text {
+    my ($loop, $copies) = @_;
+    return ($loop->{period} // "?")." characters ".($copies || $loop->{repeats} || "?")." times";
+}
+
 # The text of a reply that repeats itself, with one copy of the repeated part: the last `period` characters are a copy, and the
 # copies before them that are equal to it (counted from the end, in whole copies) are cut down to one. Returns (the text kept,
 # the copies counted, the one kept included); (the text, 0) when the text does not end in a loop. A period that is not a positive
@@ -2911,8 +2917,8 @@ sub run_turn {
             ($answer, $loop_copies) = trim_repetition($answer, $loop->{period});
             my $dropped = (($loop->{kind} // '') eq 'tool_call') ? scalar(@$native) : 0;
             @$native = () if $dropped;
-            log::error("${colors::red_color}the model repeated itself ($loop->{period} characters, ".($loop_copies || $loop->{repeats})
-                ." times, kind ".($loop->{kind} // '?')."): the repeats are left out".($dropped ? ", $dropped tool call(s) dropped" : '')
+            log::error("${colors::red_color}the model repeated itself (".loop_text($loop, $loop_copies)." kind "
+                .($loop->{kind} // '?')."): the repeats are left out".($dropped ? ", $dropped tool call(s) dropped" : '')
                 ."${colors::reset_color}");
         }
         my %assistant = (role => 'assistant', content => $answer);
@@ -2939,8 +2945,8 @@ sub run_turn {
         }
         if ($loop and !defined $err) {
             # the note: a line of the chat on the page (not sent back to the model), in the terminal a red line
-            my $note = "stopped: the model was repeating itself (the same $loop->{period} characters "
-                .($loop_copies || $loop->{repeats})." times); the repeats are left out of the conversation";
+            my $note = "stopped: the model was repeating itself (the same ".loop_text($loop, $loop_copies)
+                ."); the repeats are left out of the conversation";
             if ($EVENT_SINK) {
                 emit(notice => {text => $note});
             } else {
