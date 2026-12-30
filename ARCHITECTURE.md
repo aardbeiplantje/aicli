@@ -149,7 +149,7 @@ A session is a directory under `$AI_DIR/sessions/<name>/`:
 | File or folder | Holds |
 |---|---|
 | `chat` | the conversation, one JSON message per line (the source of every request) |
-| `chat.archive` | messages taken out by a revert, redo or restart (kept, not sent) |
+| `chat.archive` | messages taken out of the conversation (kept, not sent): by compaction, by pruned tool output, and by a revert, redo or restart (each line says which, `ai::archive_messages`); `ai::chat_timeline` joins it with `chat` for the page |
 | `prompt`, `template` | the system prompt and the template it came from (built once) |
 | `model`, `cwd`, `history` | the model choice, the project, the input history |
 | `failed` | a marker: the last request failed (the page offers a restart) |

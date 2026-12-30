@@ -217,6 +217,12 @@
                font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
                max-height: 24em; overflow: auto; }
   .usage { color: var(--muted); font-size: 13px; }
+  /* the button at the top of a chat with earlier messages: it pages them in */
+  .earlier { display: block; margin: 0 auto 12px; font: inherit; font-size: 13px; color: var(--muted); background: var(--bg);
+             border: 1px solid var(--line); border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+  .earlier:hover { color: var(--fg); }
+  .earlier:disabled { cursor: default; opacity: 0.6; }
+  .earlier:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
   /* the tag of an answer: its usage, and a revert (the exchange goes out of the chat) */
   .tag { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
   .tag button { font: inherit; font-size: 12px; padding: 1px 8px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
@@ -1993,10 +1999,17 @@
   es.addEventListener("busy", function (e) {
     setSessions(undefined, undefined, JSON.parse(e.data).list || []);
   });
-  // the conversation of the session, drawn again on connect and after a switch
+  // the conversation of the session, drawn again on connect and after a switch: the newest items, and a button at its top
+  // for the earlier ones (loadEarlier pages them in from GET /history)
+  var historySession = "", historyBefore = 0, historySeq = 0, historyDropped = 0;
+  var goneDepth = 0; // above 0 while the taken-out groups are drawn: their answers carry no revert
+  var GONE_LABEL = {revert: "taken out (reverted)", redo: "first answer (redone)", restart: "cut answer (restarted)"};
   es.addEventListener("history", function (e) {
     var d = JSON.parse(e.data);
     draftSwitch(d.session || "");
+    historySeq++;
+    historySession = d.session || "";
+    historyBefore = d.before || 0;
     var shown = log;
     var fresh = document.createElement("div");
     building = true;
@@ -2005,31 +2018,8 @@
       waitHide();
       thinkEnd();
       current = null;
-      if (d.more) { add("usage", "earlier messages of this session are not shown"); }
-      (d.messages || []).forEach(function (m) {
-        if (m.role === "user") {
-          add("user", m.text);
-          // the words a message carried to its helpers (the server takes them out of the text): a muted line under it
-          if (m.notes && m.notes.length) { add("usage", "told: " + m.notes.join(", ")); }
-          (m.files || []).forEach(function (f) { fileBlock(d.session, f.path, f.v); });
-          return;
-        }
-        // a tool call of the chat: its line and its result, drawn as the live ones are
-        if (m.role === "tool") {
-          toolLine(m.text, m.full);
-          if (m.output || m.result_full !== undefined) { resultBlock(m.result, m.result_full, m.output, d.session); }
-          else if (m.result !== undefined && m.result !== null) { add("result", m.result); }
-          (m.files || []).forEach(function (f) { fileBlock(d.session, f.path, f.v); });
-          current = null;
-          return;
-        }
-        // the thinking of the answer (kept in the session's meta file), its usage as the tag
-        if (m.thinking) { thinkStart(); thinkAdd(m.thinking); thinkDone("thought"); }
-        var node = add("answer", "");
-        node.raw = m.text;
-        drawAnswer(node);
-        addTag(node, m.usage || ""); // every answer has its line, with the revert of the last one
-      });
+      if (d.more) { log.appendChild(makeEarlier()); }
+      drawItems(d.messages || []);
     } finally {
       log = shown;
       building = false;
@@ -2040,6 +2030,158 @@
     refreshReverts();
     scrollEnd();
   });
+  // The items of a history page, drawn at the end of log. Nothing live is touched here: a thinking is a closed block, and
+  // no wait line or streaming answer changes, so a page that comes in while an answer streams leaves the stream alone.
+  function drawItems(list) { list.forEach(drawItem); }
+  function drawItem(m) {
+    if (m.compacted) { add("usage", "the chat was compacted here: the model has a summary of what is above"); }
+    if (m.role === "gone") { drawGone(m); return; }
+    if (m.role === "user") {
+      add("user", m.text);
+      // the words a message carried to its helpers (the server takes them out of the text): a muted line under it
+      if (m.notes && m.notes.length) { add("usage", "told: " + m.notes.join(", ")); }
+      (m.files || []).forEach(function (f) { fileBlock(historySession, f.path, f.v); });
+      return;
+    }
+    // a tool call of the chat: its line and its result, drawn as the live ones are
+    if (m.role === "tool") {
+      toolLine(m.text, m.full);
+      if (m.output || m.result_full !== undefined) { resultBlock(m.result, m.result_full, m.output, historySession); }
+      else if (m.result !== undefined && m.result !== null) { add("result", m.result); }
+      (m.files || []).forEach(function (f) { fileBlock(historySession, f.path, f.v); });
+      return;
+    }
+    // the thinking of the answer (kept in the session's meta file), its usage as the tag
+    if (m.thinking) { staticThink(m.thinking); }
+    var node = add("answer", "");
+    node.raw = m.text;
+    drawAnswer(node);
+    if (goneDepth) { if (m.usage) { add("usage", m.usage); } }
+    else { makeRevert(node, m.usage || ""); } // every answer has its line, with the revert of the last one
+  }
+  // a thinking kept in the chat: a closed block (its text on a click), no timer and no state of a live thinking
+  function staticThink(raw) {
+    var box = el("div");
+    box.className = "msg thinking";
+    var head = el("button");
+    head.type = "button";
+    head.className = "think-head";
+    head.setAttribute("aria-expanded", "false");
+    var spin = el("span");
+    spin.className = "think-spin";
+    spin.textContent = "\u2713";
+    var label = el("span");
+    label.textContent = "thought";
+    var count = el("span");
+    count.textContent = " \u00b7 " + raw.length + " chars";
+    head.appendChild(spin);
+    head.appendChild(label);
+    head.appendChild(count);
+    var body = el("div");
+    body.className = "think-body";
+    body.hidden = true;
+    blocks(raw, body); // the thinking is markdown too
+    head.addEventListener("click", function () {
+      body.hidden = !body.hidden;
+      head.setAttribute("aria-expanded", String(!body.hidden));
+    });
+    box.appendChild(head);
+    box.appendChild(body);
+    log.appendChild(box);
+    return box;
+  }
+  // a group taken out of the chat: a line like a thinking block, its messages drawn inside it (not as the chat's own)
+  function drawGone(g) {
+    var box = el("div");
+    box.className = "msg thinking gone";
+    var head = el("button");
+    head.type = "button";
+    head.className = "think-head";
+    head.setAttribute("aria-expanded", "false");
+    var spin = el("span");
+    spin.className = "think-spin";
+    spin.textContent = "\u2013";
+    var label = el("span");
+    label.textContent = GONE_LABEL[g.how] || "taken out";
+    head.appendChild(spin);
+    head.appendChild(label);
+    var body = el("div");
+    body.className = "think-body";
+    body.hidden = true;
+    head.addEventListener("click", function () {
+      body.hidden = !body.hidden;
+      head.setAttribute("aria-expanded", String(!body.hidden));
+    });
+    box.appendChild(head);
+    box.appendChild(body);
+    log.appendChild(box);
+    var saved = log;
+    log = body;
+    goneDepth++;
+    try { drawItems(g.messages || []); }
+    finally { goneDepth--; log = saved; }
+  }
+  // the button at the top of a chat that has earlier messages
+  function makeEarlier() {
+    var b = el("button");
+    b.type = "button";
+    b.className = "earlier";
+    b.textContent = "show earlier messages";
+    b.title = "the messages before the ones shown, from the archive too";
+    b.addEventListener("click", function () { loadEarlier(b); });
+    return b;
+  }
+  // GET /history for the page before the first item shown. A reply for a session that is not shown any more, or for a chat
+  // drawn again since the request, is dropped (historyDropped counts them).
+  function loadEarlier(b) {
+    if (b.disabled) { return; }
+    var sess = historySession, before = historyBefore, seq = historySeq;
+    b.disabled = true;
+    b.textContent = "loading ...";
+    fetch("/history?session=" + encodeURIComponent(sess) + "&before=" + before, {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) {
+        if (!r.ok) { throw new Error("the server said " + r.status); }
+        return r.json();
+      })
+      .then(function (p) {
+        if (seq !== historySeq || sess !== historySession) { historyDropped++; return; }
+        insertEarlier(b, p);
+      })
+      .catch(function (err) {
+        if (seq !== historySeq || sess !== historySession) { historyDropped++; return; }
+        b.disabled = false;
+        b.textContent = "show earlier messages (" + (err && err.message ? err.message : "not loaded") + ")";
+      });
+  }
+  // The page's items go in above the ones shown, below the button, in one step, and the reader's place does not move.
+  // The live state (log, building, current, think) is saved and put back, so an answer that streams goes on.
+  function insertEarlier(b, p) {
+    var sLog = log, sBuilding = building, sCurrent = current, sThink = think;
+    var anchor = b.nextElementSibling; // a message on the screen: where the reader is
+    var top = anchor ? anchor.getBoundingClientRect().top : 0;
+    var frag = document.createElement("div");
+    try {
+      log = frag;
+      building = true;
+      drawItems(p.messages || []);
+    } finally {
+      log = sLog;
+      building = sBuilding;
+      current = sCurrent;
+      think = sThink;
+    }
+    var ref = b.nextSibling;
+    while (frag.firstChild) { log.insertBefore(frag.firstChild, ref); }
+    historyBefore = p.before;
+    if (p.more) {
+      b.disabled = false;
+      b.textContent = "show earlier messages";
+    } else if (b.parentNode) {
+      b.parentNode.removeChild(b);
+    }
+    refreshReverts();
+    if (anchor) { window.scrollBy(0, anchor.getBoundingClientRect().top - top); }
+  }
   // thinking: a block with a spinner and the count of characters while it
   // comes; a click on it shows the text. It stops when the answer starts.
   var FRAMES = ["\u280b", "\u2819", "\u2839", "\u2838", "\u283c", "\u2834", "\u2826", "\u2827", "\u2807", "\u280f"];
@@ -2292,7 +2434,7 @@
     }
     if (lastUser < 0) { return null; }
     for (j = kids.length - 1; j > lastUser; j--) {
-      if (kids[j].classList.contains("usage") || (kids[j].classList.contains("answer") && kids[j].textContent === "")) { continue; }
+      if (kids[j].classList.contains("usage") || (kids[j].classList.contains("answer") && kids[j].textContent === "") || kids[j].classList.contains("gone")) { continue; }
       return kids[j];
     }
     return kids[lastUser];

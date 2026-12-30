@@ -584,7 +584,8 @@ would be over it. The compaction:
    model writes (or just dropped with `AI_CONTEXT_SUMMARY=0`).
 
 The recent messages stay as they are, everything removed is appended to
-`chat.archive` in the session directory. The window size is `AI_CONTEXT_TOKENS`,
+`chat.archive` in the session directory, each line with why it left (`compact`, `prune`, `revert`, `redo`, `restart`). The page reads the
+whole conversation from the archive and the chat: an earlier-messages button at the top pages back to the start. The window size is `AI_CONTEXT_TOKENS`,
 else what the API reports (`context_length` in the model list, `/props` of a
 llama.cpp server). When it is unknown, compaction starts when the API refuses a
 request as too long. `/compact` does it on demand.
