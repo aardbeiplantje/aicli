@@ -6276,7 +6276,7 @@ sub _summary {
 }
 
 # a job whole, for the page's detail: its input (the arguments by name), its text (the result, or the failure's reason: 64 KB at
-# most), its times and its seconds, its file and the file's size, and all its files with their sizes (`files`)
+# most), its times and its seconds, its file and the file's size, and all its files with their sizes (`files`), and the seed a generator used
 sub detail {
     my ($id) = @_;
     my $r = $JOB{$id} or die "no job $id\n";
@@ -6290,7 +6290,16 @@ sub detail {
         text => substr($r->{text} // '', 0, 65536),
         ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
         ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
-        (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ()), (@files ? (files => \@files) : ())};
+        (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ()), (@files ? (files => \@files) : ()),
+        _seed_of($r)};
+}
+
+# the seed a finished picture, sound, speech or 3D job used, as its result line names it ("wrote NAME: ..., seed N, ..."): (seed => N),
+# or nothing. A string: the page's numbers are exact to 2**53 only
+sub _seed_of {
+    my ($r) = @_;
+    return () unless $r->{state} eq 'done' and ($r->{tool} // '') =~ m/\A(?:generate_image|generate_audio|generate_3d|speech)\z/;
+    return ($r->{text} // '') =~ m/\Awrote [^\n]*?: [^\n]*?(?<!expand )\bseed (\d+)/ ? (seed => "$1") : ();
 }
 
 # A job the tool started (its tools::job, see tools::_http and tools::_run): its record, at once

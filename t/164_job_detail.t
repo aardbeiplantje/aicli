@@ -55,6 +55,25 @@ ok(!exists $in->{model}, 'and an empty argument is not shown');
 my $d3 = jobs::detail('J3');
 is($d3->{file}, 'cube.png', 'a finished job: its file');
 is($d3->{file_size}, 1234, '  and the file size');
+# the seed the result line names, for the tools that take one
+{
+    my %text = (
+        generate_image => ["wrote a-2.png: 1024x1024, seed 183015536, 2196947 bytes (flux2-klein-9b)", '183015536'],
+        generate_audio => ['wrote rain.wav: 320044 bytes of WAV (seconds 10, seed 7)', '7'],
+        speech         => ['wrote hi.wav: 96044 bytes of WAV (voice anna, seed 0)', '0'],
+        generate_3d    => ['wrote cup.glb: 99 bytes of GLB (resolution 1024, seed 42, 80 seconds in the service)', '42'],
+        convert        => ['wrote b.png: seed 5', undef],
+    );
+    for my $tool (sort keys %text) {
+        $jobs::JOB{J5} = {id => 'J5', pid => $$, tool => $tool, state => 'done', started => $now, ended => $now, text => $text{$tool}[0]};
+        is(jobs::detail('J5')->{seed}, $text{$tool}[1], "the seed of $tool: ".($text{$tool}[1] // 'none'));
+    }
+    $jobs::JOB{J5} = {id => 'J5', pid => $$, tool => 'generate_image', state => 'done', started => $now, ended => $now,
+        text => "wrote a.png: 512x512, 9 bytes, expand seed 3\nexpanded prompt: a seed 12 in soil"};
+    ok(!exists jobs::detail('J5')->{seed}, 'the expansion seed and the words of a prompt are not it');
+    ok(!exists $d1->{seed}, 'a failed job has none');
+    delete $jobs::JOB{J5};
+}
 my $d2 = jobs::detail('J2');
 is($d2->{progress}, 'sparse structure 4 of 12', 'a running job: its progress');
 ok(!$d2->{file}, 'and no file yet');

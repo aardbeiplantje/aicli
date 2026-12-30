@@ -1414,6 +1414,7 @@
     if (j.ended != null) { addKv(stats, "ended", clockOf(j.ended)); }
     addKv(stats, "seconds", (d && d.seconds != null ? d.seconds : jobSeconds(j)) + " s");
     if (j.progress) { addKv(stats, "progress", j.progress); }
+    if (d && d.seed != null) { addKv(stats, "seed", d.seed); } // the one it used, a random one too
     // the job's files: each a link, with its size (a job may write more than one; an old record has only `file`)
     var jfiles = (d && d.files && d.files.length) ? d.files
       : (d && d.file ? [{path: d.file, size: d.file_size}] : []);
