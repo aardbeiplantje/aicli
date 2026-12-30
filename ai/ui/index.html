@@ -491,11 +491,43 @@
   // after the chat is drawn (and the page scrolled to its end), and that put the page back to the top
   if (window.history && "scrollRestoration" in window.history) { window.history.scrollRestoration = "manual"; }
   function atEnd() { return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40; }
-  function scrollEnd() {
-    if (building) { return; }
+  // the page follows what comes in while the reader is at the end (stick), and never pulls a reader back: not one that
+  // scrolled up, by however little, and not while a finger is on the screen. force: a chat that was drawn anew
+  var lastY = 0, touching = false;
+  function scrollEnd(force) {
+    if (building || (force !== true && (!stick || touching))) { return; }
+    if (force === true) { stick = true; }
     window.scrollTo(0, document.documentElement.scrollHeight);
+    lastY = window.scrollY;
   }
-  window.addEventListener("scroll", function () { stick = atEnd(); });
+  // up is the reader's doing (a page that got shorter leaves its reader at the end); down to the end follows again. Text that
+  // came in since the last scroll does not count as scrolling up
+  window.addEventListener("scroll", function () {
+    var y = window.scrollY, left = document.documentElement.scrollHeight - window.innerHeight - y;
+    if (y < lastY && left > 2) { stick = false; }
+    else if (y > lastY && atEnd()) { stick = true; }
+    lastY = y;
+  });
+  window.addEventListener("touchstart", function () { touching = true; }, { passive: true });
+  function touchOver(ev) { touching = !!(ev.touches && ev.touches.length); }
+  window.addEventListener("touchend", touchOver, { passive: true });
+  window.addEventListener("touchcancel", touchOver, { passive: true });
+  // the text that streams in is drawn a few times a second, not at each piece: a drawing takes the whole text, so a long
+  // thinking drawn at each word stops a phone. The pause grows with what a drawing takes. Every other event draws what waits first
+  var drawWaits = null, drawTimer = null, drawPause = 80;
+  function drawSoon(fn) {
+    if (drawWaits && drawWaits !== fn) { flushDraw(); }
+    drawWaits = fn;
+    if (!drawTimer) { drawTimer = setTimeout(flushDraw, drawPause); }
+  }
+  function flushDraw() {
+    clearTimeout(drawTimer); drawTimer = null;
+    var fn = drawWaits; drawWaits = null;
+    if (!fn) { return; }
+    var t0 = performance.now();
+    fn();
+    drawPause = Math.min(2000, Math.max(80, 5 * (performance.now() - t0)));
+  }
   // the window can change its height with no text to follow: a reader at the end stays at the end (stick is kept by the
   // scroll events; one that scrolled up keeps the place)
   window.addEventListener("resize", function () { if (stick) { scrollEnd(); } });
@@ -1953,6 +1985,11 @@
   });
 
   var es = new EventSource("/events");
+  // (see drawSoon: the order on the page is the order of the events)
+  var esListen = es.addEventListener.bind(es);
+  es.addEventListener = function (type, fn) {
+    esListen(type, type === "text" || type === "think" ? fn : function (e) { flushDraw(); return fn(e); });
+  };
   es.onopen = function () { status.textContent = "connected"; };
   es.onerror = function () { status.textContent = "disconnected, retrying…"; };
   es.addEventListener("state", function (e) { setState(JSON.parse(e.data)); });
@@ -2007,6 +2044,9 @@
   es.addEventListener("history", function (e) {
     var d = JSON.parse(e.data);
     draftSwitch(d.session || "");
+    // the same chat again (a reconnect) for a reader that scrolled up: the place stays, counted from the end
+    var keep = !stick && historySeq > 0 && historySession === (d.session || "")
+      ? document.documentElement.scrollHeight - window.scrollY : 0;
     historySeq++;
     historySession = d.session || "";
     historyBefore = d.before || 0;
@@ -2028,7 +2068,7 @@
     shown.textContent = "";
     while (fresh.firstChild) { shown.appendChild(fresh.firstChild); }
     refreshReverts();
-    scrollEnd();
+    if (keep) { window.scrollTo(0, document.documentElement.scrollHeight - keep); } else { scrollEnd(true); }
   });
   // The items of a history page, drawn at the end of log. Nothing live is touched here: a thinking is a closed block, and
   // no wait line or streaming answer changes, so a page that comes in while an answer streams leaves the stream alone.
@@ -2205,17 +2245,32 @@
     var body = document.createElement("div");
     body.className = "think-body";
     body.hidden = true;
+    // the text is drawn while it is open only (it is markdown too); a click draws what came
+    var me, drawn = 0;
+    function draw() {
+      count.textContent = " \u00b7 " + me.chars + " chars";
+      if (body.hidden || drawn === me.chars) { return; }
+      drawn = me.chars;
+      var top = body.scrollTop;
+      body.textContent = "";
+      blocks(me.raw || "", body);
+      body.scrollTop = top;
+      scrollEnd();
+    }
     head.addEventListener("click", function () {
       body.hidden = !body.hidden;
       head.setAttribute("aria-expanded", String(!body.hidden));
+      draw();
     });
     box.appendChild(head);
     box.appendChild(body);
     log.appendChild(box);
+    scrollEnd();
     var i = 0;
     spin.textContent = FRAMES[0];
     var timer = setInterval(function () { i = (i + 1) % FRAMES.length; spin.textContent = FRAMES[i]; }, 90);
-    think = {box: box, spin: spin, label: label, count: count, body: body, chars: 0, started: Date.now(), timer: timer};
+    think = {box: box, spin: spin, label: label, count: count, body: body, chars: 0, started: Date.now(), timer: timer, draw: draw};
+    me = think;
   }
   // waiting: shown while a request has no answer yet (a model can take a while);
   // it stops at the first text, thinking or tool line, or when the turn ends
@@ -2244,11 +2299,8 @@
     waitHide();
     if (!think) { thinkStart(); }
     think.raw = (think.raw || "") + t;
-    think.body.textContent = "";
-    blocks(think.raw, think.body); // the thinking is markdown too
     think.chars += t.length;
-    think.count.textContent = " \u00b7 " + think.chars + " chars";
-    scrollEnd();
+    drawSoon(think.draw);
   }
   // a thinking block that is over already (the history): its label, no timing
   function thinkDone(label) {
@@ -2274,11 +2326,13 @@
     // only whitespace before the first word: nothing yet (an empty answer would take the place of the revert of its question)
     if (!current && !/\S/.test(t || "")) { return; }
     waitHide();
-    thinkEnd();
-    if (!current) { current = add("answer", ""); }
-    current.raw = (current.raw || "") + t;
-    drawAnswer(current);
-    scrollEnd();
+    if (think) { flushDraw(); thinkEnd(); }
+    // the first piece at once (an answer with no text is not one yet), the rest a few times a second
+    if (!current) { current = add("answer", ""); current.raw = t; drawAnswer(current); scrollEnd(); return; }
+    var node = current;
+    node.raw += t;
+    if (!node.draw) { node.draw = function () { drawAnswer(node); scrollEnd(); }; }
+    drawSoon(node.draw);
   });
   es.addEventListener("think", function (e) {
     thinkAdd(JSON.parse(e.data).text);
@@ -2578,6 +2632,7 @@
     if (!s && !files.length) { return; }
     // the uploaded files are named in the message: the model reads them from the project
     var msg = files.length ? "Uploaded: " + files.join(", ") + (s ? "\n\n" + s : "") : s;
+    stick = true; // the reader sent it: the page goes to it
     add("user", msg);
     text.value = "";
     fitText();
