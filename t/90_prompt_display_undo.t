@@ -120,7 +120,9 @@ sub sys_prompt {
     my @m = map {
         my $at = index($_, '"messages":[');
         ok($at > 0, "stable: request has messages");
-        [substr($_, 0, $at), substr($_, $at) =~ s/\][^\]]*\z//r];
+        # the messages as their canonical bytes: the keys after them (min_p, sampling_fallback, ...) are a fixed tail, not part of the prefix
+        my $msgs = $::JSON->encode($::JSON->decode($_)->{messages});
+        [substr($_, 0, $at), $msgs =~ s/\]\z//r];
     } @raw;
     foreach my $i (1 .. 3){
         is($m[$i][0], $m[0][0], "stable: request ".($i + 1)." starts with the same bytes before the messages");
