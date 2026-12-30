@@ -2605,15 +2605,15 @@ sub current_vision {
     return scalar grep {$_ eq 'vision'} @{$MODEL_CAPS{$label} // []};
 }
 
-# The model that sees the pictures of a turn: AI_VISION_MODEL when it names a vision model the server lists (a label or an id), else
+# The model that sees the pictures of a turn: the vision model of the account's settings (the page) when the server lists it, else
 # the chat's own when it sees them, else a vision model the server lists for the chat's provider (Qwen3.5-4B when it is listed, else
 # the first listed). undef when there is none, or AI_VISION says no. The model that sees the pictures answers the turn (chat_completion).
-# A medical chat model that sees pictures reads them itself, before AI_VISION_MODEL: an X-ray or a skin photo is what it is for.
+# A medical chat model that sees pictures reads them itself, before the setting: an X-ray or a skin photo is what it is for.
 sub vision_label {
     my $flag = $::ORIG_ENV{AI_VISION} // '';
     return undef if length($flag) and !$flag;
     return current_label() if current_vision() and current_medical();
-    my $named = vision_pick(model_setting('vision_model', 'AI_VISION_MODEL'));
+    my $named = vision_pick(model_setting('vision_model'));
     return $named if defined $named;
     return current_label() if current_vision();
     return vision_default();
@@ -2656,12 +2656,12 @@ sub current_medical {
     return scalar grep {$_ eq 'medical'} @{$MODEL_CAPS{$label} // []};
 }
 
-# the vision model that is used when none is chosen for a picture: AI_VISION_MODEL when it is listed (a label or an id), else
+# the vision model that is used when none is chosen for a picture: the account's setting when it is listed (a label or an id), else
 # Qwen3.5-4B when it is listed, else the first listed. undef when none is listed.
 sub vision_default {
     my $prefix = "$AI_PROVIDER/";
     my @seen = vision_models();
-    my $want = model_setting('vision_model', 'AI_VISION_MODEL');
+    my $want = model_setting('vision_model');
     if (length $want) {
         my ($named) = grep {$_ eq $want or $_ eq "$prefix$want"} @seen;
         return $named if defined $named;
@@ -2671,11 +2671,12 @@ sub vision_default {
     return $four // $seen[0];
 }
 
-# a model default: the account's setting (the page's settings), else the environment's (AI_VISION_MODEL, AI_AGENT_MODEL), else ''
+# a model default: the account's setting (the page's settings), else the environment's ($env, such as AI_AGENT_MODEL;
+# the vision model has none: it is the page's setting only), else ''
 sub model_setting {
     my ($key, $env) = @_;
     my $v = eval {account_settings()->{$key}} // '';
-    return length($v) ? $v : ($::ORIG_ENV{$env} // '');
+    return length($v) ? $v : defined $env ? ($::ORIG_ENV{$env} // '') : '';
 }
 
 # the model of the chat's provider the server lists that a name picks (its id, or its label): the id, undef when it is not one
@@ -6841,12 +6842,12 @@ EOb
         available => sub {ai::vision_allowed() ? 1 : 0},
     },
     look => {
-        description => "ask a vision model about a picture of the workspace (PNG, JPEG, GIF or WebP) and get its answer: the picture is sent to that model only, you get its text. For a medical picture (an X-ray, a scan, a skin photo, a lab report) use ask_medical with the picture instead, when it is offered. The question is what to ask (empty: describe the picture). The model is empty for the default (the chat's own model when it sees pictures, else AI_VISION_MODEL, else Qwen3.5-4B); give another vision model's id as the server's models list shows it (for example gemma-4-26B-A4B-it) to ask that one instead",
+        description => "ask a vision model about a picture of the workspace (PNG, JPEG, GIF or WebP) and get its answer: the picture is sent to that model only, you get its text. For a medical picture (an X-ray, a scan, a skin photo, a lab report) use ask_medical with the picture instead, when it is offered. The question is what to ask (empty: describe the picture). Leave the model empty: the user's settings choose it (by default you look yourself, when you see pictures). Only when the user asks for a particular vision model, give its id as the server's models list shows it",
         syntax => "///LOOK_6d2e+EO_a83f+EO_0c51+EO_e7b9\n{{path}}\nEO_a83f[LENGTH({{path}})]\n{{question}}\nEO_0c51[LENGTH({{question}})]\n{{model}}\nEO_e7b9[LENGTH({{model}})]\nLOOK_6d2e",
         properties  => {
             "path"     => {type => "string", description => "The picture file in the workspace"},
             "question" => {type => "string", description => "What to ask about the picture; empty: a description"},
-            "model"    => {type => "string", description => "The vision model's id, as models lists it; empty for the default"},
+            "model"    => {type => "string", description => "Empty, unless the user asks for a particular vision model: then its id, as models lists it"},
         },
         required => ["path"],
         # a sub-agent has no look (its request would hold the event loop); needs a vision model in the server's list

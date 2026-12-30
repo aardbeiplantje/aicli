@@ -135,7 +135,7 @@ that is a file of the workspace (where it really leads, `_resolve`), with the fi
 (`%WRITES`), live, in the history, and in a job's record (`files`). The model sees the lines; every display drops them.
 
 Vision: a model that lists the capability `vision` (or `AI_VISION=1`) gets pictures as image parts. When another model reads
-the pictures of a turn (`AI_VISION_MODEL`, or the chat model sees none), that model is asked about each picture as a request of its
+the pictures of a turn (the page's vision model setting names one, or the chat model sees none), that model is asked about each picture as a request of its
 own (`tools::ask_vision`: no history, no tools), and its answers go into the chat as a tool result (`picture_check`); the chat's
 model answers with them, and the pictures stay out of its requests. `look` asks the same one-shot request for a question of its own.
 

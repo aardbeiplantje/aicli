@@ -125,13 +125,14 @@ my $call = sub { my @a = @_; my $r = eval { tools::ask_medical_7c15(\@a) }; retu
     like($call->('q', '', ''), qr/ERROR: no medical model is listed/, 'no medical model: said so');
 }
 
-# 5b. the pictures of a turn: a medical chat model that sees them reads them itself, before AI_VISION_MODEL
+# 5b. the pictures of a turn: a medical chat model that sees them reads them itself, before the setting
 {
-    fresh(AI_VISION_MODEL => 'Qwen3.5-4B');
+    local *ai::account_settings = sub { {vision_model => 'Qwen3.5-4B'} };
+    fresh();
     $ai::SESSION_MODEL = 'medgemma-2-26B-A4B-it-Q4_0_ROCMFP4';
     is(ai::vision_label(), 'openai/medgemma-2-26B-A4B-it-Q4_0_ROCMFP4', 'a medical chat model reads the pictures itself');
     $ai::SESSION_MODEL = 'med-text';
-    is(ai::vision_label(), 'openai/Qwen3.5-4B', 'a medical chat model that sees none: AI_VISION_MODEL reads them');
+    is(ai::vision_label(), 'openai/Qwen3.5-4B', 'a medical chat model that sees none: the setting reads them');
     $ai::SESSION_MODEL = 'Qwen3.5-4B';
     is(ai::vision_label(), 'openai/Qwen3.5-4B', 'another chat model: as before');
     local $::ORIG_ENV{AI_VISION} = 0;

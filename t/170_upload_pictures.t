@@ -139,24 +139,25 @@ sub user_message { my ($text) = @_; my @m = grep {$_->{role} eq 'user' && ($_->{
     is(scalar(@{$u->{images} // []}), 1, 'and the message keeps its picture in the chat');
 }
 
-# 9. AI_VISION_MODEL names the model that looks at the pictures, among the vision models
+# 9. the setting names the model that looks at the pictures, among the vision models
 {
-    my $label = fresh(AI_VISION_MODEL => 'vision-three');
+    local *ai::account_settings = sub { {vision_model => 'vision-three'} };
+    my $label = fresh();
     my $prov = $ai::AI_PROVIDER;
     %ai::MODEL_CAPS = ($label => [qw(completion)], "$prov/vision-two" => [qw(completion vision)],
         "$prov/vision-three" => [qw(completion vision)]);
     quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\nnamed") };
-    like($TestAI::REQUESTS[0]{data}, qr/"model":"vision-three"/, 'AI_VISION_MODEL picks the vision model it names');
+    like($TestAI::REQUESTS[0]{data}, qr/"model":"vision-three"/, 'the setting picks the vision model it names');
 }
 
-# 9b. no AI_VISION_MODEL: Qwen3.5-4B is the vision model when the list has it, though another sorts first; else the first listed
+# 9b. no setting: Qwen3.5-4B is the vision model when the list has it, though another sorts first; else the first listed
 {
     my $label = fresh();
     my $prov = $ai::AI_PROVIDER;
     %ai::MODEL_CAPS = ($label => [qw(completion)], "$prov/Qwen3.5-0.8B-UD-Q8_K_XL" => [qw(completion vision)],
         "$prov/Qwen3.5-4B-ROCMFP4" => [qw(completion vision)], "$prov/Qwen3.8-27B-Q4_0_ROCMFP4_FAST" => [qw(completion vision)]);
     quiet { ai::chat_completion("Uploaded: uploads/cat.png\n\ndefault") };
-    like($TestAI::REQUESTS[0]{data}, qr/"model":"Qwen3\.5-4B-ROCMFP4"/, 'no AI_VISION_MODEL: Qwen3.5-4B looks at the picture');
+    like($TestAI::REQUESTS[0]{data}, qr/"model":"Qwen3\.5-4B-ROCMFP4"/, 'no setting: Qwen3.5-4B looks at the picture');
 
     my $label2 = fresh();
     %ai::MODEL_CAPS = ($label2 => [qw(completion)], "$prov/b-vision" => [qw(completion vision)],

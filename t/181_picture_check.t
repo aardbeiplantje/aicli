@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# A turn whose pictures another model reads (AI_VISION_MODEL, or the chat model sees none): that model is asked about each picture
+# A turn whose pictures another model reads (the page's vision model setting, or the chat model sees none): that model is asked about each picture
 # as a request of its own (no history, no tools), its answer goes into the chat as a tool result, and the chat's model answers. The
 # pictures do not go to the chat's model. A redo asks the picture model again, from the pictures the question kept.
 use strict; use warnings;

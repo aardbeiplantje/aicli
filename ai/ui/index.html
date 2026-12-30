@@ -363,7 +363,7 @@
         <datalist id="asrmodels"></datalist>
         <input id="speechlang" list="speechlangs" maxlength="8" autocomplete="off" aria-label="speech language" title="the language of the mic's speech: a code such as en or nl, or auto (the recognizer detects it; it heard English as Icelandic when it did)">
         <datalist id="speechlangs"><option value="en"></option><option value="nl"></option><option value="de"></option><option value="fr"></option><option value="es"></option><option value="it"></option><option value="auto" label="auto: the recognizer detects the language"></option></datalist>
-        <label>vision model <select id="setvision" aria-label="the vision model of the pictures" title="the model that looks at the pictures of a turn when the chat's model is not the one to read them (default: AI_VISION_MODEL, else the chat's model when it sees pictures, else Qwen3.5-4B)"></select></label>
+        <label>vision model <select id="setvision" aria-label="the vision model of the pictures" title="the model that looks at pictures: those of a message, and the look tool when its call names none (default: the chat's model when it sees pictures, else Qwen3.5-4B)"></select></label>
         <label>sub-agent model <select id="setagent" aria-label="the model of the sub-agents" title="the model the sub-agents run on when the agent call names none (default: AI_AGENT_MODEL, else the chat's model)"></select></label>
         <label>speech recognition model <input id="setasr" aria-label="the speech recognition model" list="asrmodels" placeholder="default" title="the model of the mic and of /voice (empty: AI_ASR_MODEL, else the recognizer's own)"></label>
         <label>thinking <select id="setthinking" aria-label="thinking of the sessions on default" title="how much the model thinks in the sessions whose thinking (the menu) is on default: at their next request, also in the sessions there are now">
@@ -1782,7 +1782,7 @@
   }
   function fillModelSettings(loc) {
     loc = loc || lastLocale || {};
-    fillModelSelect(document.getElementById("setvision"), loc.vision_model || "", loc.vision_model_default || "first vision model", modelNames);
+    fillModelSelect(document.getElementById("setvision"), loc.vision_model || "", loc.vision_model_default || "the chat's model", modelNames);
     fillModelSelect(document.getElementById("setagent"), loc.agent_model || "", loc.agent_model_default || "the chat's model", modelNames);
     var asr = document.getElementById("setasr");
     asr.placeholder = "default (" + (loc.asr_model_default || "the recognizer's own") + ")";

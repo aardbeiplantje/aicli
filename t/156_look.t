@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 # The look tool: a picture of the workspace goes to a vision model for one question, and its answer comes back as the tool's text.
-# The model is the one the picture turns use (the chat's own when it sees pictures, else AI_VISION_MODEL, else Qwen3.5-4B), or
+# The model is the one the picture turns use (the chat's own when it sees pictures, else the setting, else Qwen3.5-4B), or
 # the one the call names (a vision model the server lists for the provider). A sub-agent has no look.
 use strict; use warnings;
 
@@ -55,7 +55,7 @@ my $ANSWER = "a cat";
 
 # 1. the selection and its defaults
 {
-    fresh('text-1', AI_VISION => undef, AI_VISION_MODEL => undef);
+    fresh('text-1', AI_VISION => undef);
     is_deeply([ai::vision_models()], ['openai/Qwen3.5-4B', 'openai/vis-gemma'], 'the vision models of the provider, in order');
     is(ai::vision_pick('vis-gemma'), 'openai/vis-gemma', 'a vision model is picked by its id');
     is(ai::vision_pick('openai/vis-gemma'), 'openai/vis-gemma', '  or by its label');
@@ -65,15 +65,16 @@ my $ANSWER = "a cat";
     ok(tools::available('look'), 'the look tool is offered with a vision model listed');
 }
 {
-    fresh('text-1', AI_VISION => undef, AI_VISION_MODEL => 'vis-gemma');
-    is(ai::vision_label(), 'openai/vis-gemma', 'AI_VISION_MODEL names the default by its id');
+    local *ai::account_settings = sub { {vision_model => 'vis-gemma'} };
+    fresh('text-1', AI_VISION => undef);
+    is(ai::vision_label(), 'openai/vis-gemma', 'the setting names the default by its id');
 }
 {
-    fresh('vis-gemma', AI_VISION => undef, AI_VISION_MODEL => undef);
+    fresh('vis-gemma', AI_VISION => undef);
     is(ai::vision_label(), 'openai/vis-gemma', 'a vision chat: its own model is the picture default');
 }
 {
-    fresh('text-1', AI_VISION => 0, AI_VISION_MODEL => undef);
+    fresh('text-1', AI_VISION => 0);
     is(ai::vision_label(), undef, 'AI_VISION=0: the picture turns have no vision model');
     is(ai::vision_default(), 'openai/Qwen3.5-4B', '  but look still has its default');
     ok(tools::available('look'), 'and look is still offered');
@@ -92,7 +93,7 @@ my $ANSWER = "a cat";
 
 # 2. the call: the default, then a named model
 {
-    fresh('text-1', AI_VISION_MODEL => undef);
+    fresh('text-1');
     @ASKED = ();
     my $out = tools::look_6d2e(['uploads/cat.png', 'what is it?', '']);
     is(scalar(@ASKED), 1, 'one request to the vision model');
@@ -106,14 +107,14 @@ my $ANSWER = "a cat";
     is($out, "answer of openai/Qwen3.5-4B about uploads/cat.png:\na cat", 'the tool gives back the answer, with the model it came from');
 }
 {
-    fresh('text-1', AI_VISION_MODEL => undef);
+    fresh('text-1');
     @ASKED = ();
     tools::look_6d2e(['uploads/cat.png', '', 'vis-gemma']);
     is($ASKED[0]{model}, 'vis-gemma', 'a named vision model is asked instead of the default');
     is($ASKED[0]{msgs}[0]{content}, 'Describe this picture.', 'an empty question asks for a description');
 }
 {
-    fresh('vis-gemma', AI_VISION_MODEL => undef);
+    fresh('vis-gemma');
     @ASKED = ();
     tools::look_6d2e(['uploads/cat.png', 'x', '']);
     is($ASKED[0]{model}, 'vis-gemma', 'a vision chat without a name: its own model answers');
@@ -149,7 +150,7 @@ my $ANSWER = "a cat";
 
 # 4. the picture reaches the model asked, whatever the chat's own flags say (AI_VISION=0 here: the chat sees no pictures)
 {
-    fresh('text-1', AI_VISION => 0, AI_VISION_MODEL => undef);
+    fresh('text-1', AI_VISION => 0);
     my $msg = {role => 'user', content => 'what is it?', images => [{path => 'uploads/cat.png', mime => 'image/png', data => 'AAAA'}]};
     my $plain = ai::wire_message($msg);
     ok(!ref($plain->{content}), 'a chat that sees no pictures gets the picture name, as text');
@@ -163,7 +164,7 @@ my $ANSWER = "a cat";
 
 # 5. the look request carries no tools (a tool call from the vision model would come back as no answer)
 {
-    fresh('text-1', AI_VISION_MODEL => undef);
+    fresh('text-1');
     my $plain = do { local $ai::PLAIN_ANSWER = 1; ai::build_request([{role => 'user', content => 'x'}]) };
     unlike($plain, qr/"tools"/, 'a plain-answer request has no tools');
     my $normal = ai::build_request([{role => 'user', content => 'x'}]);
