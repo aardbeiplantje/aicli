@@ -136,13 +136,26 @@
   #helpers button { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
   #helpers button.htab { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; max-width: 16em; padding: 3px 9px; text-align: left; }
   #helpers button.htab[aria-current="page"] { border-color: var(--fg); font-weight: 600; }
-  #helpers .hline { display: flex; gap: 6px; align-items: baseline; max-width: 100%; white-space: nowrap; }
+  #helpers .hline { display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; max-width: 100%; white-space: nowrap; }
   #helpers .hmark { width: 1.2em; text-align: center; color: var(--muted); }
   #helpers .hplace, #helpers .hsec { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   #helpers .hfail { color: var(--err); font-weight: 600; }
   #helpers .hdoing { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   #helpers button.hstop { flex: 0 0 auto; align-self: center; padding: 3px 8px; }
-  #helpers button.hstop.armed { color: var(--err); border-color: var(--err); }
+  #helpers button.hstop.armed, #helpers button.hdel.armed { color: var(--err); border-color: var(--err); }
+  #helpers button.hdel { flex: 0 0 auto; align-self: center; padding: 3px 8px; }
+  #helpers button.hrm { flex: 0 0 auto; align-self: center; padding: 3px 8px; white-space: nowrap; }
+  #helpers .hdelq { flex: 0 0 auto; align-self: center; color: var(--err); font-size: 12px; white-space: nowrap; }
+  #helpers .hoff { color: var(--muted); font-size: 12px; font-style: italic; }
+  #helpers button.htab.hoffb { color: var(--muted); }
+  #helpersoff { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+    font-size: 13px; max-height: 40vh; overflow: auto; }
+  #helpersoff[hidden] { display: none; }
+  #helpersoff ul { margin: 6px 0; padding-left: 18px; }
+  #helpersoff .hplace { color: var(--muted); }
+  #helpersoff .hoffbtns { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #helpersoff button { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; padding: 3px 8px; }
+  #helpersoff .hkept { color: var(--muted); margin: 6px 0 0; }
   #jobs .jdetail { flex-basis: 100%; margin: 4px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; cursor: auto; }
   #jobs .jdetail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
   #jobs .jdetail dt { color: var(--muted); }
@@ -449,6 +462,7 @@
 </aside>
 <main>
   <nav id="helpers" hidden aria-label="helpers of this project"></nav>
+  <div id="helpersoff" hidden aria-label="offline helpers"></div>
   <div id="log"></div>
   <div id="wait" class="wait" hidden><span id="wait-spin" class="think-spin"></span><span id="wait-label"></span></div>
   <div id="micstate" class="wait" hidden><span id="mic-spin" class="think-spin"></span><span id="mic-label"></span><button id="miccancel" type="button" title="drop these words and close the speech stream: nothing is sent">cancel</button></div>
@@ -1584,7 +1598,8 @@
 
   // --- the helpers' row (the event "helpers"): a tab per helper, the chat first; the open one is the page's session
   var helpersNav = document.getElementById("helpers");
-  var helpersData = null, helpersOffset = 0, helpersArmed = {};
+  var helpersOff = document.getElementById("helpersoff");
+  var helpersData = null, helpersOffset = 0, helpersArmed = {}, helpersDelArmed = {};
   var UUID_RX = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
   // a place as the row shows it: '' is this server, an agent's UUID its first 8 characters
   function placeWord(place) {
@@ -1628,7 +1643,14 @@
     }).catch(function (err) { add("error", String(err)); });
   }
   // the stop of a helper: asked first (yes or no, as a job's cancel), then POST /helper/stop
+  // only one question is open in the row: the stop's, or a delete's
+  function disarmAll() {
+    Object.keys(helpersArmed).forEach(function (k) { clearTimeout(helpersArmed[k]); });
+    Object.keys(helpersDelArmed).forEach(function (k) { clearTimeout(helpersDelArmed[k]); });
+    helpersArmed = {}; helpersDelArmed = {};
+  }
   function helperArm(s) {
+    disarmAll();
     clearTimeout(helpersArmed[s]);
     helpersArmed[s] = setTimeout(function () { helperDisarm(s); }, 4000);
     helpersDraw(helpersData);
@@ -1668,12 +1690,131 @@
     }
     return frag;
   }
+  // the delete of a helper: asked first ("delete?" yes or no, as the stop), then POST /helper/delete. The offline ones go from a panel.
+  function delArm(s) {
+    disarmAll();
+    helpersDelArmed[s] = setTimeout(function () { delDisarm(s); }, 4000);
+    helpersDraw(helpersData);
+  }
+  function delDisarm(s) {
+    clearTimeout(helpersDelArmed[s]);
+    delete helpersDelArmed[s];
+    helpersDraw(helpersData);
+  }
+  function helperDelete(s) {
+    fetch("/helper/delete", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: s }) }).then(function (r) {
+        if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not deleted"); }); }
+        delete drafts[s];
+      }).catch(function () { add("error", "the chat does not answer"); });
+  }
+  function deleteControls(r) {
+    var frag = document.createDocumentFragment();
+    var label = placeWord(r.place) ? r.name + " (" + placeWord(r.place) + ")" : r.name;
+    if (Object.prototype.hasOwnProperty.call(helpersDelArmed, r.session)) {
+      var q = el("span"); q.className = "hdelq"; q.textContent = "delete?";
+      var yes = el("button"), no = el("button");
+      yes.type = "button"; yes.className = "hdel armed"; yes.textContent = "yes";
+      yes.setAttribute("data-key", "delyes:" + r.session);
+      yes.setAttribute("aria-label", "yes, delete helper " + label);
+      yes.addEventListener("click", function () { clearTimeout(helpersDelArmed[r.session]); delete helpersDelArmed[r.session]; helperDelete(r.session); helpersDraw(helpersData); });
+      no.type = "button"; no.className = "hdel"; no.textContent = "no";
+      no.setAttribute("data-key", "delno:" + r.session);
+      no.setAttribute("aria-label", "no, keep helper " + label);
+      no.addEventListener("click", function () { delDisarm(r.session); });
+      frag.appendChild(q); frag.appendChild(yes); frag.appendChild(no);
+    } else {
+      var b = el("button");
+      b.type = "button"; b.className = "hdel"; b.textContent = "delete";
+      b.setAttribute("data-key", "del:" + r.session);
+      b.setAttribute("aria-label", "delete helper " + label);
+      b.addEventListener("click", function () { delArm(r.session); });
+      frag.appendChild(b);
+    }
+    return frag;
+  }
+  // how long ago a helper was used (epoch seconds, 0 for never), in words
+  function agoText(used) {
+    if (!used) { return "never"; }
+    var secs = Math.max(0, Date.now() / 1000 + helpersOffset - used);
+    var units = [[86400, "day"], [3600, "hour"], [60, "minute"]];
+    for (var i = 0; i < units.length; i++) {
+      if (secs >= units[i][0]) {
+        var n = Math.floor(secs / units[i][0]);
+        return n + " " + units[i][1] + (n === 1 ? "" : "s") + " ago";
+      }
+    }
+    return "less than a minute ago";
+  }
+  // the panel of the offline helpers: the names it shows are the ones it sends; the panel is drawn again when the list changes
+  var offPanel = { open: false, names: [], kept: "" };
+  function offToggle() {
+    offPanel.open = !offPanel.open;
+    offPanel.kept = "";
+    helpersDraw(helpersData);
+    if (offPanel.open) { var first = helpersOff.querySelector("button"); if (first) { first.focus(); } }
+  }
+  function offClose() {
+    offPanel.open = false;
+    helpersDraw(helpersData);
+    var rm = helpersNav.querySelector('[data-key="rm"]');
+    if (rm) { rm.focus(); }
+  }
+  function offRemove() {
+    var names = offPanel.names.slice();
+    if (!names.length) { return; }
+    fetch("/helper/delete", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessions: names, offline: true }) }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) { add("error", d.error || "not removed"); return; }
+          (d.deleted || []).forEach(function (s) { delete drafts[s]; });
+          var kept = d.kept || [];
+          offPanel.open = kept.length > 0;
+          offPanel.kept = kept.map(function (k) { return k.session + " (" + k.why + ")"; }).join("; ");
+          helpersDraw(helpersData);
+        });
+      }).catch(function () { add("error", "the chat does not answer"); });
+  }
+  function offCount() { return ((helpersData && helpersData.offline) || []).length; }
+  function offDraw(d) {
+    var list = (d && d.offline) || [];
+    if (!offPanel.open || !list.length) {
+      offPanel.open = false;
+      helpersOff.hidden = true; helpersOff.textContent = "";
+      return;
+    }
+    helpersOff.hidden = false;
+    helpersOff.textContent = "";
+    offPanel.names = list.map(function (r) { return r.session; });
+    var head = el("p"); head.textContent = "Offline helpers (their agent is not connected):";
+    var ul = el("ul");
+    list.forEach(function (r) {
+      var li = el("li");
+      var nm = el("span"); nm.className = "hname"; nm.textContent = r.name;
+      var pl = el("span"); pl.className = "hplace"; pl.textContent = " \u00b7 " + placeWord(r.place) + " \u00b7 last used " + agoText(r.used);
+      li.appendChild(nm); li.appendChild(pl);
+      ul.appendChild(li);
+    });
+    var row = el("div"); row.className = "hoffbtns";
+    var go = el("button"); go.type = "button"; go.textContent = "remove these " + list.length;
+    go.addEventListener("click", offRemove);
+    var cancel = el("button"); cancel.type = "button"; cancel.textContent = "cancel";
+    cancel.addEventListener("click", offClose);
+    row.appendChild(go); row.appendChild(cancel);
+    helpersOff.appendChild(head); helpersOff.appendChild(ul); helpersOff.appendChild(row);
+    if (offPanel.kept) {
+      var kp = el("p"); kp.className = "hkept"; kp.textContent = "kept: " + offPanel.kept;
+      helpersOff.appendChild(kp);
+    }
+  }
+  helpersOff.addEventListener("keydown", function (e) { if (e.key === "Escape") { offClose(); } });
+
   // the row scrolled sideways so far that the open tab and the buttons after it are seen
   var helpersView = null;
   function helpersShow() {
     var first = helpersNav.querySelector("[aria-current]"), last = first;
     if (!first) { return; }
-    while (last.nextElementSibling && last.nextElementSibling.classList.contains("hstop")) { last = last.nextElementSibling; }
+    while (last.nextElementSibling && /\bh(stop|del|delq)\b/.test(last.nextElementSibling.className)) { last = last.nextElementSibling; }
     var nav = helpersNav.getBoundingClientRect(), a = first.getBoundingClientRect(), z = last.getBoundingClientRect();
     if (z.right > nav.right) { helpersNav.scrollLeft += z.right - nav.right; }
     else if (a.left < nav.left) { helpersNav.scrollLeft += a.left - nav.left; }
@@ -1683,7 +1824,7 @@
     helpersData = d;
     setPlaceholder();
     var list = (d && d.list) || [];
-    if (!list.length) { helpersNav.hidden = true; helpersNav.textContent = ""; return; }
+    if (!list.length) { helpersNav.hidden = true; helpersNav.textContent = ""; offDraw(d); return; }
     helpersNav.hidden = false;
     headerTop();
     var keep = null, active = document.activeElement;
@@ -1717,6 +1858,13 @@
       if (r.state !== "idle") { line.appendChild(mark); }
       var nm = el("span"); nm.textContent = r.name; line.appendChild(nm);
       var pl = el("span"); pl.className = "hplace"; pl.textContent = "\u00b7 " + placeWord(r.place); line.appendChild(pl);
+      if (r.offline) {
+        // an agent that is not connected: a word, not only the colour of the tab
+        var off = el("span"); off.className = "hoff"; off.textContent = "offline";
+        off.title = r.unknown_agent ? "the agent is not enrolled any more" : "the agent is not connected";
+        line.appendChild(off);
+        b.classList.add("hoffb");
+      }
       if (r.state !== "idle") {
         var sec = el("span"); sec.className = "hsec"; sec.setAttribute("data-since", r.since);
         sec.textContent = Math.max(0, Math.round(Date.now() / 1000 + helpersOffset - r.since)) + " s";
@@ -1735,10 +1883,21 @@
       b.addEventListener("click", function () { openSession(r.session); });
       helpersNav.appendChild(b);
       if (isOpen && r.state !== "idle") { helpersNav.appendChild(stopControls(r)); }
+      if (isOpen || r.offline) { helpersNav.appendChild(deleteControls(r)); }
     });
+    if (offCount()) {
+      var rm = el("button"); rm.type = "button"; rm.className = "hrm";
+      rm.textContent = "remove offline (" + offCount() + ")";
+      rm.setAttribute("data-key", "rm");
+      rm.setAttribute("aria-expanded", offPanel.open ? "true" : "false");
+      rm.setAttribute("aria-controls", "helpersoff");
+      rm.addEventListener("click", offToggle);
+      helpersNav.appendChild(rm);
+    }
     helpersNav.scrollLeft = scroll;
+    offDraw(d);
     // the open tab and its stop (or yes and no) come into view when they are new, else the row stays where the user put it
-    var view = d.current + (openHelper && helpersArmed[d.current] ? " armed" : "");
+    var view = d.current + (openHelper && (helpersArmed[d.current] || helpersDelArmed[d.current]) ? " armed" : "");
     if (view !== helpersView) { helpersView = view; helpersShow(); }
     if (keep) {
       for (var i = 0; i < helpersNav.children.length; i++) {

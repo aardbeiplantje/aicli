@@ -12,12 +12,9 @@ The rules and decisions the code follows are in AGENTS.md too.
 3. **Delete a chat with its generated files.** A choice at the delete: the chat only (the default), or with its files, listed first,
    without those another chat names, and with the inference server's copies of those jobs. An agent's copy of a session goes too:
    at once when it is connected, else when it connects again.
-4. **Helper tabs.** A delete on the tab with yes/no (it stops a task first, works with the agent offline, and goes back to the
-   helper's chat: today a new empty session is made); a muted "offline"; "remove offline helpers", which lists them first and has
-   those beyond the 12 of the row (`$helpers::OVERVIEW_MAX`), which nothing on the page shows. A task whose agent is gone while the
-   broker does not answer is not ended (`ui::_remote_tick`), and refuses the delete until it is stopped or times out.
-
 Not seen live: a compaction of a chat on a real agent coming into this server's archive (`ai::archive_replaced`, unit tests only).
+Not seen live: the helper tabs' delete and offline marks with a real agent (`t/232_helper_delete.t` and `/data/node/helpers_delete_page.js`
+only). The offline removal uses the account's last answer of the broker (at most 3 x `$AGENT_CHECK` old, at least 60 s); it does not ask again first.
 
 ## Open: needs a real run
 

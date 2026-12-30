@@ -197,8 +197,9 @@ delete $helpers::QUEUE{$waiting_s};
 # another project's helpers are not in this project's row; at most 12
 is(scalar(grep {$_->{session} eq $builds} @{helpers::overview('acct2/other')}), 0, 'no helper of another project');
 {
-    make_helper("many-$_", {name => "many-$_", place => '', parent => 'chat-a'}, 'acct1/proj') for 1 .. 14;
-    ok(@{helpers::overview('acct1/proj')} <= 12, 'at most twelve helpers in the row');
+    # the row shows at most $OVERVIEW_MAX (50 since the delete of helpers: it was 12); the 51st is not in the row
+    make_helper("many-$_", {name => "many-$_", place => '', parent => 'chat-a'}, 'acct1/proj') for 1 .. 52;
+    ok(@{helpers::overview('acct1/proj')} <= 50, 'at most fifty helpers in the row');
 }
 
 # the chat a helper belongs to: the asker of its running task

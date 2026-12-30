@@ -15,6 +15,7 @@ no warnings "once"; # the chat variables ($ai::AI_SESSION, $::ABORT) are set by 
 use IO::Socket::IP; # IPv4 and IPv6 (a core module)
 use POSIX ();
 use Time::HiRes ();
+use List::Util ();
 use File::Basename ();
 use Errno ();
 use Socket ();
@@ -364,14 +365,47 @@ sub _agent_of_project {
 }
 
 # the agents of an account, from the broker: $cb->(\@agents) (each {name, online, started, ...}), or $cb->(undef, why)
+# Each successful answer is kept per account ({at, on, known}): the helpers' row shows a place as offline when it is not online there.
+our (%AGENTS_SEEN, %AGENTS_ASKED);   # account => the last answer; account => when it was last asked for the page (see _agents_seen_for)
 sub _agents_of {
     my ($account, $cb) = @_;
     _broker_ask({op => 'agents', user => $account}, sub {
         my ($r) = @_;
         return $cb->(undef, $r->{error} // 'the broker gave no agents') unless $r->{ok};
-        $cb->($r->{agents} // []);
+        my $agents = $r->{agents} // [];
+        my %on = map {($_->{name} => 1)} grep {$_->{online}} @$agents;
+        my %known = map {($_->{name} => 1)} @$agents;
+        my $was = $AGENTS_SEEN{$account};
+        my $key = sub { my ($a) = @_; join("\0", (sort keys %{$a->{on}}), '', sort keys %{$a->{known}}) };
+        my $stale = !_agents_fresh($account);
+        my $new = $AGENTS_SEEN{$account} = {at => time(), on => \%on, known => \%known};
+        publish_helpers() if $stale or $key->($was) ne $key->($new);   # the row's offline marks follow the answer
+        $cb->($agents);
     });
     return;
+}
+
+# the account's last answer about its agents when it is fresh (not older than 3 x $AGENT_CHECK, at least 60 s), else undef
+sub _agents_fresh {
+    my ($account) = @_;
+    my $seen = defined $account ? $AGENTS_SEEN{$account} : undef;
+    return undef unless $seen and time() - $seen->{at} <= List::Util::max(60, 3 * $AGENT_CHECK);
+    return $seen;
+}
+
+# the answer about the agents of a project's account, asked for the page when a helper of the project runs on an agent and the
+# answer is not fresh. One question in flight per account, and not again within $AGENT_CHECK seconds (a broker that does not
+# answer is not asked every tick). The page is drawn again when the answer comes.
+sub _agents_seen_for {
+    my ($acct, $rel) = @_;
+    my $owner = _project_account($rel // '');
+    return undef unless defined $owner and (!defined $acct or $owner eq $acct);
+    return $AGENTS_SEEN{$owner} if _agents_fresh($owner);
+    return $AGENTS_SEEN{$owner} unless grep {length((helpers::place_of($_) // ''))} @{_project_sessions($rel)};
+    return $AGENTS_SEEN{$owner} if time() - ($AGENTS_ASKED{$owner} // 0) < $AGENT_CHECK;
+    $AGENTS_ASKED{$owner} = time();
+    _agents_of($owner, sub {});   # it draws the row when something changed
+    return $AGENTS_SEEN{$owner};
 }
 
 # the master's host of an account: its token from the broker, and the host that serves the account's model requests
@@ -590,6 +624,8 @@ sub _remote_tick {
             }
         });
     }
+    # the page's accounts: their agents are asked when the page's project has a helper on one (the row's offline marks)
+    _agents_seen_for($_->{account}, _active_rel() // '') for @clients;
     # the hosts: each account with a project on an agent has one (a refused or lost one is made again)
     for my $account (sort keys %{remote_bind::accounts_bound($ai::BASE_DIR)}) {
         _host_for($account) unless $HOST{$account};
@@ -709,7 +745,7 @@ sub _sessions_data {
     my $seen = _visible($acct, _active_rel());
     return {
         current  => $seen ? ($active // '') : '',
-        list     => [grep {_visible($acct, $_->{project})} @{ai::session_choices()}],
+        list     => [grep {_visible($acct, $_->{project}) and !helpers::deleting($_->{name})} @{ai::session_choices()}],
         busy     => _busy_list($acct),
         project  => ($seen && defined $active) ? ai::session_project($active) : '',
         # the root first, for the local operator only
@@ -1364,7 +1400,7 @@ sub _activate {
             $ai::AUTO_SESSION{$name} = 1; # ours: removed at the end when nothing was said
             ai::in_project($dir, sub { ai::init_session($name) });
             ai::spew("$ai::SESSIONS_DIR/$name/cwd", "$dir\n");
-        } elsif (!ai::valid_session_name($name // '') or !-d "$ai::SESSIONS_DIR/$name") {
+        } elsif (!ai::valid_session_name($name // '') or !-d "$ai::SESSIONS_DIR/$name" or helpers::deleting($name)) {
             die "there is no session '".($name // '')."'\n";
         }
         my ($prev_provider, $prev_model) = ($ai::AI_PROVIDER, $ai::SESSION_MODEL);
@@ -1414,6 +1450,104 @@ sub _delete_session {
         $active = undef;
         return ($last_error || 'no session could be made') unless _activate(undef, new => 1, project => $rel);
     }
+    publish_each(sessions => sub { _sessions_data($_[0]) });
+    publish_helpers();
+    return undef;
+}
+
+# a helper of the account that is not being deleted: its session name, or undef (the same answer for another account's, a chat)
+sub _helper_of {
+    my ($acct, $name) = @_;
+    return undef unless -d "$ai::SESSIONS_DIR/$name" and _owns($acct, ai::session_project($name));
+    return undef unless defined helpers::place_of($name) and !helpers::deleting($name);
+    return $name;
+}
+
+# why an offline delete keeps a helper: undef when its agent is not connected by a fresh answer of the broker (an agent the broker
+# does not know any more is one that never comes back), else the reason
+sub _offline_why {
+    my ($acct, $name) = @_;
+    my $place = helpers::place_of($name) // '';
+    return 'it runs on this server, which is not an agent' unless length $place;
+    my $seen = _agents_fresh(_project_account(ai::session_project($name) // ''));
+    return 'the answer about its agent is old: nothing is known about it now' unless $seen;
+    return 'the agent is connected' if $seen->{on}{$place};
+    return undef;
+}
+
+# a helper is deleted (the page's delete, /helper/delete, and a session delete of a helper). Its running and waiting tasks end
+# (helpers::deleted: the asking chat gets the error once). Its worker ends at once when it is remote (no agent or broker is asked:
+# the connection being made finds no worker and does nothing) or idle; a busy local one is told to abort and stopped, and it is
+# killed after $HELPER_KILL seconds. The directory goes only when the worker is gone (a timer every 0.2 s), so nothing writes into
+# it after that. The page moves to the helper's chat first (or to a new session when there is none). Returns undef, or the error.
+our $HELPER_KILL = 5;   # seconds a busy local helper's worker has to end after its abort, then it is killed (a test sets it)
+sub _delete_helper {
+    my ($name) = @_;
+    my $rel = ai::session_project($name) // '';
+    my $chat = helpers::chat_of($name);
+    my $ended = helpers::deleted($name);
+    # the page never stays on a removed session: its chat, else a new session of the project
+    if (defined $active and $active eq $name) {
+        $active = undef;
+        if (!defined $chat or !_activate($chat)) {
+            return ($last_error || 'no session could be made') unless _activate(undef, new => 1, project => $rel);
+        }
+    }
+    my $w = $worker{$name};
+    if ($w and $w->{remote}) {
+        delete $worker{$name};
+        if ($w->{fh}) {
+            loop::unwatch($w->{fh});
+            close($w->{fh});
+        }
+        $w->{link}->stop if $w->{link};
+        _remove_helper_dir($name, $ended);
+        return undef;
+    }
+    if ($w) {
+        _send_to($name, {abort => 1}) if $w->{busy} or $w->{pending};
+        _stop_worker($name);
+        my $started = Time::HiRes::time();
+        my $killed = 0;
+        my $tick;
+        $tick = sub {
+            my $cur = $worker{$name};
+            if (!$cur) {
+                undef $tick;   # it refers to itself
+                return _remove_helper_dir($name, $ended);
+            }
+            if (!$killed and Time::HiRes::time() - $started >= $HELPER_KILL and $cur->{pid}) {
+                $killed = 1;
+                log::audit("helper "._name_of_helper($name)." did not end after its abort: its worker is killed");
+                kill('KILL', $cur->{pid}) or log::audit("helper $name: killing its worker: $!");
+            }
+            loop::timer(0.2, $tick);
+        };
+        loop::timer(0.2, $tick);
+        return undef;
+    }
+    _remove_helper_dir($name, $ended);
+    return undef;
+}
+
+# the helper's name for a line of the audit (its file's name, else the session)
+sub _name_of_helper { my ($name) = @_; my $r = helpers::record($name); return $r ? ($r->{name} // $name) : $name }
+
+# the helper's directory goes, with its entries in the master; one audit line, and the lists are published
+sub _remove_helper_dir {
+    my ($name, $ended) = @_;
+    my $dir = "$ai::SESSIONS_DIR/$name";
+    my $called = _name_of_helper($name);   # while its file is there
+    my $err;
+    require File::Path;
+    File::Path::remove_tree($dir, {error => \$err}) if -d $dir;
+    if (@{$err // []}) {
+        log::audit("helper $name: its directory cannot be removed: ".join('; ', map {(values %$_)[0]} @$err));
+    } else {
+        log::audit("helper $called deleted on the page ($ended task(s) ended)");
+    }
+    delete $helpers::DELETING{$name};
+    delete $model_of{$name};
     publish_each(sessions => sub { _sessions_data($_[0]) });
     publish_helpers();
     return undef;
@@ -1672,10 +1806,13 @@ sub publish_helpers {
 sub _helpers_data {
     my ($acct) = @_;
     my $now = time();
-    return {project => '', current => '', chat => '', now => $now, list => []} unless defined _shown_active($acct);
+    return {project => '', current => '', chat => '', now => $now, list => [], offline => []}
+        unless defined _shown_active($acct);
     my $rel = ai::session_project($active) // '';
     my $chat = defined helpers::place_of($active) ? helpers::chat_of($active) : $active;
-    return {project => $rel, current => $active, chat => $chat // '', now => $now, list => helpers::overview($rel)};
+    my $seen = _agents_seen_for($acct, $rel);
+    return {project => $rel, current => $active, chat => $chat // '', now => $now, list => helpers::overview($rel, $seen),
+        offline => helpers::offline_of($rel, $seen)};
 }
 
 sub _ping {
@@ -2603,6 +2740,43 @@ sub _dispatch {
         log::audit("session $name: stopped on the page");
         return _json($cn, 202, {stopped => $name});
     }
+    # the page deletes a helper: one by name, or the offline ones of a list (only when their agent is known to be offline now)
+    if($p eq '/helper/delete' and $m eq 'POST'){
+        my $d = eval {$::JSON->decode($body // '')};
+        return _json($cn, 400, {error => 'a JSON object with a session name, or sessions and offline, is wanted'})
+            unless ref($d) eq 'HASH';
+        if (exists $d->{sessions} or exists $d->{offline}) {
+            my $list = $d->{sessions};
+            return _json($cn, 400, {error => 'sessions (1 to 200 names) and offline: true are wanted'})
+                unless ref($list) eq 'ARRAY' and @$list >= 1 and @$list <= 200 and $d->{offline};
+            my (%seen, @names);
+            for my $name (@$list) {
+                return _json($cn, 400, {error => 'a session name is wanted'}) unless defined $name and !ref($name) and length($name);
+                return _json($cn, 400, {error => 'not a session name'}) unless ai::valid_session_name($name);
+                return _json($cn, 400, {error => "the name $name is given twice"}) if $seen{$name}++;
+                return _json($cn, 404, {error => 'there is no such helper'}) unless _helper_of($acct, $name);
+                push @names, $name;
+            }
+            my (@deleted, @kept);
+            for my $name (@names) {
+                my $why = helpers::running($name) ? 'it has a running task' : _offline_why($acct, $name);
+                if (defined $why) { push @kept, {session => $name, why => $why}; next }
+                my $err = _delete_helper($name);
+                return _json($cn, 500, {error => $err}) if defined $err;
+                push @deleted, $name;
+            }
+            return _json($cn, 202, {deleted => \@deleted, kept => \@kept});
+        }
+        my $name = $d->{session};
+        return _json($cn, 400, {error => 'a session name is wanted'})
+            unless defined $name and !ref($name) and length($name);
+        return _json($cn, 400, {error => 'not a session name'}) unless ai::valid_session_name($name);
+        return _json($cn, 404, {error => 'there is no such helper'}) unless _helper_of($acct, $name);
+        my $err = _delete_helper($name);
+        return _json($cn, 500, {error => $err}) if defined $err;
+        log::audit("session $name: deleted on the page");
+        return _json($cn, 202, {deleted => [$name]});
+    }
     if($p eq '/session/delete' and $m eq 'POST'){
         my $d = eval {$::JSON->decode($body // '')};
         my $name = ref($d) eq 'HASH' ? $d->{name} : undef;
@@ -2611,9 +2785,15 @@ sub _dispatch {
         return _json($cn, 400, {error => 'not a session name'}) unless ai::valid_session_name($name);
         return _json($cn, 404, {error => 'there is no such session'})
             unless -d "$ai::SESSIONS_DIR/$name" and _owns($acct, ai::session_project($name));
+        # a helper is deleted as the page's delete does it (its task ends, no refusal); any other session waits for its answer
+        return _json($cn, 404, {error => 'there is no such session'}) if helpers::deleting($name);
+        if (defined helpers::place_of($name)) {
+            my $err = _delete_helper($name);
+            return _json($cn, 500, {error => $err}) if defined $err;
+            return _json($cn, 200, {deleted => $name, session => _shown_active($acct) // ''});
+        }
         return _json($cn, 409, {error => 'the session is busy: wait for its answer, then delete it'})
             if $worker{$name} and $worker{$name}{busy};
-        return _json($cn, 409, {error => 'the helper has a task: wait for it, then delete it'}) if helpers::busy_task($name);
         my $err = _delete_session($name);
         return _json($cn, 500, {error => $err}) if defined $err;
         return _json($cn, 200, {deleted => $name, session => _shown_active($acct) // ''});

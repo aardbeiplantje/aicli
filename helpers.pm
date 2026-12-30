@@ -17,6 +17,7 @@ use Time::HiRes ();
 use Digest::MD5 ();
 use Encode ();
 use remote_bind ();
+use List::Util ();
 
 our $TASK_MAX = 64 * 1024;     # bytes of a task
 our $QUEUE_MAX = 10;           # tasks waiting for one helper
@@ -33,7 +34,7 @@ our $PAGE_STOP = 'stopped by the user on the page'; # the error of a task the pa
 our $SAID_MAX = 5;             # the user's words to a helper kept until its chat or its report gets them (the last ones)
 our $SAID_TEXT = 600;          # characters of one word, and of one answer, kept in the file and in a block
 our $NOTE_MAX = 4096;          # bytes of the talk the chat gets at its next message (all helpers together)
-our $OVERVIEW_MAX = 12;        # helpers the page's row shows
+our $OVERVIEW_MAX = 50;        # helpers the page's row shows
 our $TITLE_MAX = 120;          # characters of a task's first line in the list
 
 our %RUN;      # helper session => the task that runs there {tid, id, asker, state, started, progress_at, cancelled}
@@ -43,6 +44,8 @@ our %FAILED;   # helper session => the text of its last failure in the current t
 our %DOING;    # session => its last progress line (a helper's turn, with or without a task: the page's line under it)
 our %PROG_AT;  # session => when its last progress line was taken (the page gets one per $PROGRESS_GAP seconds)
 our %TALK_AT;  # helper session => when its turn without a task started
+our %DELETING; # helper session => 1 while the page deletes it (ui.pm _delete_helper): not listed, not a task's helper
+our %BACK;     # "helper\0tid" => the task whose files are fetched for its chat (their callback is told when it is deleted)
 
 sub timeout_limit {
     my $n = $::ORIG_ENV{AI_HELPER_TIMEOUT};
@@ -221,11 +224,15 @@ sub place_of {
     return $rec->{place} // '';
 }
 
+# a helper the page is deleting (its directory is not removed yet): not listed, not a task's helper
+sub deleting { my ($s) = @_; return $DELETING{$s // ''} ? 1 : 0 }
+
 # the helper of a project by its name: its session, or undef
 sub find {
     my ($rel, $name) = @_;
     for my $s (@{ai::get_sessions()}) {
         next unless (ai::session_project($s) // '') eq $rel;
+        next if $DELETING{$s};
         my $rec = record($s) or next;
         return $s if ($rec->{name} // '') eq $name;
     }
@@ -611,7 +618,7 @@ sub _bring_in {
         progress => sub { _note($rec, $_[0]) },
         done => sub {
             my ($res) = @_;
-            return unless $RUN{$s} and $RUN{$s} == $rec;   # the task is over already
+            return unless $RUN{$s} and $RUN{$s} == $rec;   # the task is over already (or the helper is deleted)
             delete $rec->{copying};
             return _finish($s, $rec, _stop_of($rec)) if $rec->{cancelled};
             if (my ($bad) = grep {defined $_->{error}} @$res) {
@@ -648,10 +655,14 @@ sub _bring_back {
         my $lines = (@ok ? "\nFiles here: ".join(', ', @ok) : '').join('', map {"\n$_"} @lines);
         return _end($s, $rec, 'done', $text, $lines);
     }
+    my $key = "$s\0$rec->{tid}";
+    $BACK{$key} = $rec;
     helper_files::copy_files(src => $s, dst => $asker, paths => $want, verb => 'fetching',
         progress => sub { _note($rec, $_[0]) },
         done => sub {
             my ($res) = @_;
+            delete $BACK{$key};
+            return if $rec->{gone};   # the helper was deleted meanwhile: its chat got the error then
             my (@ok, @lines);
             for my $r (@$res) {
                 if (defined $r->{error}) {
@@ -874,6 +885,7 @@ sub _list {
         my $any = 0;
         for my $s (sort @{ai::get_sessions()}) {
             next unless (ai::session_project($s) // '') eq $rel;
+            next if $DELETING{$s};
             my $rec = record($s) or next;
             $any = 1;
             my $tasks = $rec->{tasks} // [];
@@ -963,14 +975,17 @@ sub _first_line {
     return length($l) > $n ? substr($l, 0, $n - 3).'...' : $l;
 }
 
-# the helpers of a project for the page's row: running, waiting, talking first, then the most recently used; at most
-# $OVERVIEW_MAX. since is the start of the running task, of the talk, or the end of the last task (epoch seconds).
-sub overview {
-    my ($rel) = @_;
+# the helpers of a project, all of them, in the row's order: running, waiting, talking first, then the most recently used. $seen is
+# the account's last answer about its agents ({at, on, known}, ui.pm _agents_seen), or undef: a place that the answer does not
+# show as online is offline, one it does not show at all is unknown_agent (revoked). No answer, or an old one: no offline key.
+sub _rows {
+    my ($rel, $seen) = @_;
     my %rank = (running => 0, waiting => 1, talking => 2, idle => 3);
+    my $fresh = $seen && (time() - ($seen->{at} // 0)) <= List::Util::max(60, 3 * $ui::AGENT_CHECK) ? 1 : 0;
     my @rows;
     for my $s (@{ai::get_sessions()}) {
         next unless (ai::session_project($s) // '') eq $rel;
+        next if $DELETING{$s};
         my $rec = record($s) or next;
         my $tasks = $rec->{tasks} // [];
         my $last = @$tasks ? $tasks->[-1] : undef;
@@ -981,16 +996,65 @@ sub overview {
         my $since = $run ? $run->{started} : $state eq 'talking' ? ($TALK_AT{$s} // 0)
             : $last ? ($last->{ended} // $last_at) : 0;
         $since = int($since // 0);
-        push @rows, {session => $s, name => $rec->{name} // $s, place => $rec->{place} // '', state => $state,
+        my $place = $rec->{place} // '';
+        my $row = {session => $s, name => $rec->{name} // $s, place => $place, state => $state,
             task => _first_line($run ? $run->{task} : ($last ? $last->{task} : ''), $TITLE_MAX),
             doing => ($state eq 'running' or $state eq 'talking') ? ($DOING{$s} // '') : '',
             since => $since, waiting => scalar @$queued, last => ($last ? _shown_state($s, $last) : ''),
             used => $since > $last_at ? $since : $last_at};
+        if (length $place and $fresh) {
+            $row->{offline} = 1 unless $seen->{on}{$place};
+            $row->{unknown_agent} = 1 unless $seen->{known}{$place};
+        }
+        push @rows, $row;
     }
-    @rows = sort {$rank{$a->{state}} <=> $rank{$b->{state}} or $b->{used} <=> $a->{used} or $a->{name} cmp $b->{name}} @rows;
+    return [sort {$rank{$a->{state}} <=> $rank{$b->{state}} or $b->{used} <=> $a->{used} or $a->{name} cmp $b->{name}} @rows];
+}
+
+# the row's helpers: at most $OVERVIEW_MAX (see _rows); since is the start of the running task, of the talk, or the end of the last
+# task (epoch seconds)
+sub overview {
+    my ($rel, $seen) = @_;
+    my @rows = @{_rows($rel, $seen)};
     splice(@rows, $OVERVIEW_MAX) if @rows > $OVERVIEW_MAX;
     delete $_->{used} for @rows;
     return \@rows;
+}
+
+# the offline helpers of a project without a running task, all of them (also those beyond the row), newest use first: {session,
+# name, place, used} with used the epoch seconds of the last use (0 when never)
+sub offline_of {
+    my ($rel, $seen) = @_;
+    my @off = sort {$b->{used} <=> $a->{used} or $a->{name} cmp $b->{name}}
+        grep {$_->{offline} and $_->{state} ne 'running'} @{_rows($rel, $seen)};
+    return [map {{session => $_->{session}, name => $_->{name}, place => $_->{place}, used => $_->{used}}} @off];
+}
+
+# the helper's delete on the page (ui.pm _delete_helper): its running task and its waiting ones end as failed, each with the error
+# the chat gets; the queue is emptied first, so no next task starts (as worker_gone does). A task whose files are fetched for its
+# chat is over for the chat too (its callback then writes nothing). Its entries go. Returns the number of tasks that ended.
+sub deleted {
+    my ($s) = @_;
+    my $why = 'the helper was deleted by the user on the page';
+    $DELETING{$s} = 1;
+    my $run = delete $RUN{$s};
+    my @waiting = @{delete $QUEUE{$s} // []};
+    for my $key (grep {index($_, "$s\0") == 0} keys %BACK) {
+        my $rec = delete $BACK{$key};
+        $rec->{gone} = 1;
+        _reply($rec->{asker}, {helper_result => {id => $rec->{id}, error => $why}});
+    }
+    if ($run) {
+        $run->{gone} = 1;
+        _finish($s, $run, 'failed', $why);
+    }
+    _finish($s, $_, 'failed', $why) for @waiting;
+    delete $FAILED{$s};
+    delete $DOING{$s};
+    delete $PROG_AT{$s};
+    delete $TALK_AT{$s};
+    ui::publish_helpers();
+    return @waiting + ($run ? 1 : 0);   # the tasks that ended
 }
 
 # a chat's session name is still one of the project's chats (exists, same project, not a helper)

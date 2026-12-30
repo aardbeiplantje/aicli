@@ -333,9 +333,15 @@ Lessons:
   texts were tuned with the served model (which tool it calls first for a request): change them with such a check.
   The page (stage 4, PLAN.md "Plan: helpers"): the event `helpers` (`ui.pm` `publish_helpers`, coalesced to one timer of 0.2 s,
   `_helpers_data`: the page's session, the chat its `chat` tab leads to (`helpers::chat_of`), and `helpers::overview` of the project,
-  12 at most) goes to each account whose page shows the project, and at the stream's start; it is sent when a helper's task changes
+  50 at most, `$OVERVIEW_MAX`) goes to each account whose page shows the project, and at the stream's start; it is sent when a helper's task changes
   state, its progress line comes, its turn starts or ends (`helpers::turn_event`), its worker goes, and when the session list changes
-  (make, activate, rename, delete). POST `/helper/stop` (`helpers::stop_from_page`): the running task and its waiting ones end with the
+  (make, activate, rename, delete). POST `/helper/delete` (`ui::_delete_helper`, `helpers::deleted`): the helper's tasks end as
+  failed (the chat gets the error once), its worker ends (a remote one at once; a busy local one is aborted and killed after
+  `$HELPER_KILL` s), the page goes to the helper's chat, and its directory goes only when its worker is gone (a 0.2 s timer). The
+  account's last answer of the broker (`ui::_agents_of`, `%AGENTS_SEEN`) marks a place that is not online as `offline` (and one the
+  answer does not know as `unknown_agent`) in the row; the event `helpers` has `offline` (all of them, not only the row's);
+  `{sessions, offline: true}` deletes only those whose agent the fresh answer shows as not connected (`kept` gives the reasons).
+  POST `/helper/stop` (`helpers::stop_from_page`): the running task and its waiting ones end with the
   error "stopped by the user on the page" (the chat gets it; a chat's own cancel is still silent), a turn without a task is aborted;
   400 not a name, 404 no helper of the account (the same answer for both), 409 nothing runs. The words the user writes to a helper
   (POST `/message` to a helper's session, `helpers::user_wrote`) are kept in its file as `said` (the last 5, 600 characters each, a

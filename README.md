@@ -840,7 +840,9 @@ A new session of the same project finds the helpers, and their last tasks and re
 On the page, the helpers of the project stand in a row above the conversation: the chat first, then one tab per helper, with what
 it does now (its seconds, what it runs, and a `!` when its last task failed). A click opens the helper's own conversation, live;
 write in it there and the box says whom it goes to. `chat` goes back. A helper's task can be stopped from its tab (stop, then yes
-or no). What the user wrote to a helper goes into its report, and a chat is told what was said with a helper at its next message
+or no). A helper is deleted from its tab (delete, then yes or no): its task ends with an error for the chat, and the page goes to the
+helper's chat. A helper whose agent is not connected is marked "offline" in the row, and "remove offline (N)" lists all of them (with
+the last use) to remove them together. What the user wrote to a helper goes into its report, and a chat is told what was said with a helper at its next message
 (a line "told: helper NAME (PLACE)" under that message in the page).
 
 Files go both ways (`helper_files.pm`). The helper tool's `files` names files of the project (comma separated) that the helper
