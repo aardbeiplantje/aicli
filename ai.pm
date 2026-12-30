@@ -1149,6 +1149,8 @@ sub new_stream {
             }
         }
         $st->{finish_reason} = $msg_entry->{finish_reason} if defined $msg_entry->{finish_reason};
+        # the loop guard of the server: {type => 'repetition', period, repeats, kind} (see repetition_of)
+        $st->{finish_detail} = $msg_entry->{finish_detail} if ref($msg_entry->{finish_detail}) eq 'HASH';
         my $reasoning = $d->{reasoning_content} // $d->{reasoning};
         if(defined $reasoning and !ref($reasoning) and length($reasoning)){
             $st->{reasoning} .= $reasoning;
@@ -1852,6 +1854,7 @@ sub request_completion {
         length($st->{content} // ''), $info->{t_end} - $info->{t_start}));
     $info->{$_} = $c->{$_} for keys %$c;
     $info->{tool_calls} = stream_tool_calls($st);
+    $info->{finish_detail} = $st->{finish_detail}; # the loop guard's word, see repetition_of
     return ($st->{content}, $err, $info);
 }
 
@@ -1903,6 +1906,34 @@ sub build_request {
     my $req = &{$fn}(@$msgs)
         or return;
     return $::JSON->encode($req);
+}
+
+# The loop of a reply the server ended as a repetition: its finish_detail ({type => 'repetition', period, repeats, kind}),
+# undef for any other reply. The loop is no error: the reply is kept with one copy of the repeats (trim_repetition).
+sub repetition_of {
+    my ($info) = @_;
+    my $d = ref($info) eq 'HASH' ? $info->{finish_detail} : undef;
+    return undef unless ref($d) eq 'HASH' and ($d->{type} // '') eq 'repetition';
+    return $d;
+}
+
+# The text of a reply that repeats itself, with one copy of the repeated part: the last `period` characters are a copy, and the
+# copies before them that are equal to it (counted from the end, in whole copies) are cut down to one. Returns (the text kept,
+# the copies counted, the one kept included); (the text, 0) when the text does not end in a loop. A period that is not a positive
+# whole number, or more than half the text, is no loop. Linear in the length: each copy is compared once.
+sub trim_repetition {
+    my ($text, $period) = @_;
+    $text //= '';
+    return ($text, 0) unless defined $period and "$period" =~ m/\A[1-9][0-9]*\z/ and $period <= length($text) / 2;
+    my $n = length $text;
+    my $copy = substr($text, $n - $period); # the last copy
+    my ($copies, $start) = (1, $n - $period); # start: where the last copy begins
+    while ($start >= $period and substr($text, $start - $period, $period) eq $copy) {
+        $copies++;
+        $start -= $period;
+    }
+    return ($text, 0) if $copies < 2;
+    return (substr($text, 0, $n - ($copies - 1) * $period), $copies);
 }
 
 # How a request ended: ($error, {what classify_error() says}), $error is undef
@@ -2872,6 +2903,18 @@ sub run_turn {
         $answer =~ s/\A\s+//;
         my $native = $info->{tool_calls} // []; # the calls the server made
         @$native = () if $answer_only; # no calls after a check of a job: the answer is text (see below)
+        # a reply the server ended as a loop: the answer kept has one copy of the repeated part, a half-written call never runs,
+        # and the turn ends after this reply (no request is made again, and no retry: it is no error)
+        my $loop = repetition_of($info);
+        my $loop_copies = 0;
+        if ($loop) {
+            ($answer, $loop_copies) = trim_repetition($answer, $loop->{period});
+            my $dropped = (($loop->{kind} // '') eq 'tool_call') ? scalar(@$native) : 0;
+            @$native = () if $dropped;
+            log::error("${colors::red_color}the model repeated itself ($loop->{period} characters, ".($loop_copies || $loop->{repeats})
+                ." times, kind ".($loop->{kind} // '?')."): the repeats are left out".($dropped ? ", $dropped tool call(s) dropped" : '')
+                ."${colors::reset_color}");
+        }
         my %assistant = (role => 'assistant', content => $answer);
         $assistant{tool_calls} = [map {+{id => $_->{id}, type => 'function',
             function => {name => $_->{name}, arguments => $_->{arguments}}}} @$native]
@@ -2893,6 +2936,23 @@ sub run_turn {
             emit(usage => {text => $usage}); # the web page, as well as the terminal
             print "${colors::cyan_color}$usage${colors::reset_color}\n"
                 if ($::ORIG_ENV{AI_SHOW_USAGE} // ($TUI->bar() ? 0 : 1));
+        }
+        if ($loop and !defined $err) {
+            # the note: a line of the chat on the page (not sent back to the model), in the terminal a red line
+            my $note = "stopped: the model was repeating itself (the same $loop->{period} characters "
+                .($loop_copies || $loop->{repeats})." times); the repeats are left out of the conversation";
+            if ($EVENT_SINK) {
+                emit(notice => {text => $note});
+            } else {
+                $TUI->clear();
+                print "${colors::red_color}$note${colors::reset_color}\n";
+            }
+            # the calls of the reply run once (a half-written call was dropped above), then the turn ends
+            if (($loop->{kind} // '') ne 'tool_call') {
+                my (undef, undef, $r) = handle_llm_response(\$answer, undef, $native);
+                append_messages(@{$r // []});
+            }
+            last;
         }
         if(defined $err){
             $ok = 0;
@@ -5550,6 +5610,7 @@ sub request {
             $info->{$_} = $c->{$_} for keys %$c;
             $info->{tool_calls} = ai::stream_tool_calls($st);
             $info->{finish} = $st->{finish_reason}; # why the model stopped, for a reply with nothing in it
+            $info->{finish_detail} = $st->{finish_detail}; # the loop guard's word, see repetition_of
             $self->response($st->{content}, $err, $info);
         },
     );
@@ -5563,6 +5624,12 @@ sub response {
         $self->{tokens} += $in + $out;
     }
     my $answer = ai::strip_thinking($resp) =~ s/\A\s+//r;
+    # a reply the server ended as a loop: one copy of the repeats is kept, its calls do not run and nothing is asked again
+    if (!defined $err and my $loop = ai::repetition_of($info)) {
+        my ($kept) = ai::trim_repetition($answer, $loop->{period});
+        log::error("sub-agent: the model repeated itself ($loop->{period} characters, kind ".($loop->{kind} // '?')."): the repeats are left out");
+        return $self->finish($kept, "the model was repeating itself");
+    }
     if(defined $err){
         return $self->finish(undef, "interrupted") if utils::aborted();
         # too long for the model: make room, once, and ask again
@@ -5963,8 +6030,18 @@ package provider::local;
 use strict; use warnings;
 use base qw(provider);
 
-*req = *provider::req;
 *raw = *provider::raw;
+
+# the sampling values the user did not set are only fallbacks here: the model's own value (its file) wins when it has one.
+# A value the user set (its environment variable) is always sent as it is, so nothing is sent for it.
+our %SAMPLING_ENV = (temperature => 'AI_TEMPERATURE', top_k => 'AI_TOP_K', top_p => 'AI_TOP_P', min_p => 'AI_MIN_P');
+
+sub req {
+    my $req = provider::req(@_);
+    my @fallback = grep {!defined $::ORIG_ENV{$SAMPLING_ENV{$_}}} qw(temperature top_k top_p min_p);
+    $req->{sampling_fallback} = \@fallback if @fallback;
+    return $req;
+}
 
 
 package prompt;
