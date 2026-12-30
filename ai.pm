@@ -2609,7 +2609,7 @@ sub archive_replaced {
     my $ok = eval {
         my $old_text = slurp("$dir/chat") // '';
         my @old = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, $old_text;
-        my @new = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, to_text($new_text // '');
+        my @new = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, $new_text // ''; # both are bytes: the decoder takes UTF-8
         my %old_note = map {(message_sig($_) => 1)} grep {is_context_note($_)} @old;
         my ($k) = grep {is_context_note($new[$_]) and !$old_note{message_sig($new[$_])}} 0 .. $#new;
         my @gone;
@@ -2700,8 +2700,6 @@ sub record_meta {
     return;
 }
 
-# the meta of a session for its messages: index => {thinking, usage}, the lines that match
-
 # the lines of the meta file in order: {i, k, thinking, usage} (ui.pm matches them to the answers of a timeline)
 sub meta_lines {
     my ($dir) = @_;
@@ -2718,6 +2716,7 @@ sub meta_lines {
     return @out;
 }
 
+# the meta of a session for its messages: index => {thinking, usage}, the lines that match
 sub meta_of {
     my ($dir, $msgs) = @_;
     my %meta;
@@ -3709,11 +3708,13 @@ sub in_project {
 # the sessions the web page can switch to: the ones with something in them and
 # the current one, newest first (at most 50), with what each starts with and
 # the directory it was used in
+# the sessions to choose from, the newest first. An empty one with a made-up name is left out (a click on "new" that came to
+# nothing); one that was given a name is listed from the start: its name is taken, so it must be seen
 sub session_choices {
     my @out;
     foreach my $s (@{get_sessions()}) {
         my $i = session_info($s);
-        next if $i->{empty} and $s ne $AI_SESSION;
+        next if $i->{empty} and is_auto_name($s) and $s ne ($AI_SESSION // '');
         my $cwd = slurp("$SESSIONS_DIR/$s/cwd") // '';
         chomp $cwd;
         my $row = {name => $s, age => $i->{age}, first => clip_text($i->{first}, 60), cwd => $cwd,
@@ -7354,7 +7355,7 @@ EOb
         available => sub {($EVENT_SINK and !$IN_AGENT) ? 1 : 0},
     },
     create_session => {
-        description => "make an empty session in this session's project, for a new topic; it is listed at once, and switch_session goes to it in a later answer. Give a name (letters, digits, '.', '_' or '-', not the name of another session), or leave it empty for a generated one. Only in the web interface",
+        description => "make an empty session in this session's project, for a new topic; switch_session goes to it in a later answer. Give a name (letters, digits, '.', '_' or '-', not the name of another session), or leave it empty for a generated one. Only in the web interface",
         syntax => "///CREATE_SESSION_9d4e+EO_b7c2\n{{name}}\nEO_b7c2[LENGTH({{name}})]\nCREATE_SESSION_9d4e",
         properties  => {
             "name" => {type => "string", description => "The name of the new session: no spaces, use '-' or '_' (e.g. test-session); empty for a generated one"},

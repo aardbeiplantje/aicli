@@ -56,7 +56,7 @@ ok(ui::_owns(undef, ''), "the local operator may use the root");
 # --- sessions: one of each account --------------------------------------------------
 ok(ui::_activate(undef, new => 1, project => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/alpha'), "a session in aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa's project");
 my $acme_session = $ui::active;
-# a session with something said in it is listed (an empty one is not)
+# a session with something said in it is listed (an empty one with a made-up name is not)
 sub said { my ($name) = @_; open(my $fh, '>>', "$ai::SESSIONS_DIR/$name/chat") or die $!; print {$fh} $J->encode({role => 'user', content => 'hi'})."\n"; close $fh }
 said($acme_session);
 ok(ui::_activate(undef, new => 1, project => 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/beta'), "a session in bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb's project (now the active one)");
@@ -71,7 +71,8 @@ is_deeply($acme_view->{projects}, ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/alpha'], "a
 is_deeply($acme_view->{busy}, [], "no busy session shown to aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
 my $local_view = ui::_sessions_data(undef);
-is_deeply([sort map {$_->{name}} @{$local_view->{list}}], [sort ($acme_session, $bob_session)], "the local operator's list: all");
+# (test: the empty session of the setup, listed since it has a name of its own)
+is_deeply([sort map {$_->{name}} @{$local_view->{list}}], [sort ($acme_session, $bob_session, "test")], "the local operator's list: all");
 is_deeply($local_view->{projects}, ['', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/alpha', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/beta'], "and all the projects, the root first");
 
 is(ui::_master_state(undef)->{project}, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/beta", "the local operator's state names the project of the session");

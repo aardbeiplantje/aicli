@@ -1275,7 +1275,8 @@ sub _create_session {
         return 0;
     }
     my $dir = ai::project_path($rel);
-    $ai::AUTO_SESSION{$new} = 1; # ours: removed at the end when nothing was said
+    # a made-up name is ours: removed at the end when nothing was said. A name that was given is kept, empty or not
+    $ai::AUTO_SESSION{$new} = 1 if ai::is_auto_name($new);
     ai::in_project($dir, sub { ai::init_session($new) });
     ai::spew("$ai::SESSIONS_DIR/$new/cwd", "$dir\n");
     log::audit("session $from: made $new in ".(length($rel) ? $rel : 'the root'));

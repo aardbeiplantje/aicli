@@ -171,6 +171,14 @@ the summary'), msg(user => 'second question'), msg(assistant => 'second answer')
     my $pa = do { local $/; open(my $fh, '<', "$p/chat.archive") or die; <$fh> };
     like($pa, qr/"how":"prune"/, "replaced, pruned: how is prune");
 
+    # text that is not ASCII: the chat file and the device's copy are both UTF-8 bytes
+    my $n = fresh();
+    my @n = (msg(user => "caf\x{e9} \x{4e2d}"), msg(assistant => "\x{2713} r\x{e9}ponse"), msg(user => "d\x{e9}j\x{e0} vu"));
+    put("$n/chat", @n);
+    my $nnew = join '', map {$J->encode($_)."\n"} msg(user => "[Summary of the conversation so far, \x{e9}]"), $n[2];
+    is(ai::archive_replaced($n, $nnew), 2, "replaced, not ASCII: the two old messages are archived");
+    is((ai::chat_timeline($n))[0]{m}{content}, "caf\x{e9} \x{4e2d}", "replaced, not ASCII: the text is whole");
+
     my $u = fresh();
     my $old = join '', map {$J->encode($_)."\n"} msg(user => 'a'), msg(assistant => 'b');
     put("$u/chat", $old);
