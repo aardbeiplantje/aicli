@@ -1574,7 +1574,7 @@
   function draftSwitch(session) {
     if (session === draftFor) { return; }
     // (the first session after the page's load: what was typed before it stays)
-    if (draftFor !== null) { drafts[draftFor] = text.value; text.value = drafts[session] || ""; }
+    if (draftFor !== null) { drafts[draftFor] = text.value; text.value = drafts[session] || ""; fitText(); }
     draftFor = session;
     setPlaceholder();
   }
@@ -2392,6 +2392,28 @@
     current = null;
   });
 
+  // the message box starts at its two rows and grows with its text (typed, pasted or spoken), up to about ten lines or a
+  // third of the visible screen; past that it scrolls. A height the user dragged stays until the box is empty again
+  var TEXT_MAX = 240;
+  var fitted = "";
+  function fitText() {
+    if (text.style.height !== fitted && text.value) { return; }
+    var end = stick, y = window.scrollY, top = text.scrollTop;
+    text.style.height = "";
+    var rows = text.offsetHeight;
+    var need = text.scrollHeight + text.offsetHeight - text.clientHeight;
+    var seen = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    var h = Math.min(need, Math.max(rows, Math.min(TEXT_MAX, Math.round(seen / 3))));
+    if (text.value && h > rows) { text.style.height = h + "px"; }
+    fitted = text.style.height;
+    text.scrollTop = top;
+    // a reader at the end of the chat stays there, one that scrolled up keeps the place
+    if (end) { scrollEnd(); } else { window.scrollTo(0, y); }
+  }
+  text.addEventListener("input", fitText);
+  window.addEventListener("resize", fitText);
+  if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitText); }
+
   // Enter sends, Shift+Enter is a new line (not while an IME is composing)
   text.addEventListener("keydown", function (ev) {
     if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
@@ -2416,6 +2438,7 @@
     var msg = files.length ? "Uploaded: " + files.join(", ") + (s ? "\n\n" + s : "") : s;
     add("user", msg);
     text.value = "";
+    fitText();
     pending = [];
     renderChips();
     fetch("/message", {
