@@ -2612,6 +2612,8 @@ sub archive_replaced {
         my @new = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, $new_text // ''; # both are bytes: the decoder takes UTF-8
         my %old_note = map {(message_sig($_) => 1)} grep {is_context_note($_)} @old;
         my ($k) = grep {is_context_note($new[$_]) and !$old_note{message_sig($new[$_])}} 0 .. $#new;
+        my %new_sig = map {(message_sig($_) => 1)} @new;
+        _unarchive_last($dir, \%new_sig) if !defined $k and grep {!$new_sig{$_}} keys %old_note;
         my @gone;
         if (defined $k) {
             my %after = map {(message_sig($_) => 1)} @new[$k + 1 .. $#new];
@@ -2638,6 +2640,22 @@ sub archive_replaced {
         return 0;
     }
     return $ok;
+}
+
+# a device took its last compaction back (undo_compaction): the last compact group of this archive goes, when its first message
+# is in the device's chat again ($have: the sigs of that chat); else the page would show those messages twice
+sub _unarchive_last {
+    my ($dir, $have) = @_;
+    my @lines = grep {m/\S/} split /\n/, slurp("$dir/chat.archive") // '';
+    my @r = map {eval {$::JSON->decode($_)} // {}} @lines;
+    my ($g) = map {$_->{archived}{g}} grep {ref $_->{archived} eq 'HASH' and ($_->{archived}{how} // '') eq 'compact'} reverse @r;
+    return unless defined $g;
+    my @in = grep {ref $r[$_]{archived} eq 'HASH' and $r[$_]{archived}{g} eq $g} 0 .. $#r;
+    my ($first) = grep {!is_context_note($r[$_])} @in;
+    return unless defined $first and $have->{message_sig($r[$first])};
+    my %out = map {($_ => 1)} @in;
+    spew("$dir/chat.archive", join('', map {"$lines[$_]\n"} grep {!$out{$_}} 0 .. $#lines));
+    return;
 }
 
 # the talk with helpers that a message of a chat carries (helpers::note_for_chat), taken out of its text: the text, and
@@ -2733,9 +2751,68 @@ sub meta_of {
     return %meta;
 }
 
+# The last compaction taken back: its messages come out of the archive and stand in the chat again, in place of the note
+# that took their place. A revert or a redo needs it when the last question of the user is behind that note (the answer to
+# it was long enough to be compacted). Returns 1, or 0 when there is none, or when an old archive does not say which of
+# its lines were that compaction's. The next request compacts again when the chat is still too long.
+sub undo_compaction {
+    my @msgs = load_messages();
+    my ($at) = grep {is_context_note($msgs[$_])} reverse 0 .. $#msgs;
+    return 0 unless defined $at;
+    my $file  = "$AI_SESSION_DIR/chat.archive";
+    my @lines = grep {m/\S/} split /\n/, slurp($file) // '';
+    my @r     = map {eval {$::JSON->decode($_)} // {}} @lines;
+    my @how   = map {ref $_->{archived} eq 'HASH' ? ($_->{archived}{how} // '') : ''} @r;
+    my ($from, $to);
+    ($to) = grep {$how[$_] eq 'compact'} reverse 0 .. $#r;
+    if (defined $to) {
+        $from = $to;
+        $from-- while $from > 0 and $how[$from - 1] eq 'compact' and $r[$from - 1]{archived}{g} eq $r[$to]{archived}{g};
+    } else {
+        # an archive of before 2026-12-30: the record of the compaction has the number of its messages, and they start
+        # with the note of the compaction before, or with the first request of the chat
+        my @rec = map {eval {$::JSON->decode($_)} // {}} grep {m/\S/} split /\n/, slurp("$AI_SESSION_DIR/compactions") // '';
+        my ($n) = map {($_->{how} // '') =~ m/\A(?:summarized|dropped) (\d+) older/ ? $1 : ()} reverse @rec;
+        return 0 unless $n;
+        my $first = to_text(slurp("$AI_SESSION_DIR/first_request") // '');
+        my $old = grep {$_ eq ''} @how;
+        ($from) = grep {is_context_note($r[$_]) or (length $first and ($r[$_]{role} // '') eq 'user' and ($r[$_]{content} // '') eq $first)}
+            reverse 0 .. $old - $n;
+        return 0 unless defined $from;
+        $to = $from + $n - 1;
+    }
+    # what was pruned after the compaction: the full outputs are in the archive, and they go back into the chat too
+    my (%full, @keep);
+    for my $i (0 .. $#r) {
+        next if $i >= $from and $i <= $to;
+        if ($i > $to and $how[$i] eq 'prune') { $full{message_sig($r[$i])} = $r[$i] } else { push @keep, $lines[$i] }
+    }
+    my @back = map {my %m = %$_; delete $m{archived}; \%m} @r[$from .. $to];
+    my @tail = map {
+        my $o = $full{message_sig($_)};
+        my %m = $o ? %$o : %$_;
+        delete $m{archived};
+        \%m;
+    } @msgs[$at + 1 .. $#msgs];
+    write_messages(@msgs[0 .. $at - 1], @back, @tail);
+    spew($file, join('', map {"$_\n"} @keep));
+    log::info("the last compaction is taken back: ".scalar(@back)." messages");
+    return 1;
+}
+
+# the chat with the last question of the user in it: a compaction that took it away is taken back first
+sub messages_with_question {
+    my @msgs = load_messages();
+    while (!grep {is_user_input($_)} @msgs) {
+        last unless undo_compaction();
+        @msgs = load_messages();
+    }
+    return @msgs;
+}
+
 sub rewind_chat {
     my ($n) = @_;
-    my @msgs = load_messages();
+    my @msgs = messages_with_question();
     my @gone;
     foreach (1 .. ($n || 1)){
         my ($i) = grep {is_user_input($msgs[$_])} reverse 0 .. $#msgs;
@@ -3241,9 +3318,12 @@ sub restart_turn {
 # again on the chat as it stands. Returns what run_turn returns; 0 when there is no question to ask again.
 sub redo_turn {
     return 0 if over_budget();
-    my @msgs = load_messages();
+    my @msgs = messages_with_question();
     my ($i) = grep {is_user_input($msgs[$_])} reverse 0 .. $#msgs;
-    return 0 unless defined $i;
+    if(!defined $i){
+        emit(failed => {text => "nothing to redo: the last question is not in the model's chat any more"});
+        return 0;
+    }
     my @gone = @msgs[$i + 1 .. $#msgs];
     my $q = $msgs[$i];
     if(@gone){

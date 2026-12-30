@@ -232,8 +232,14 @@ our $PENDING_REWIND;
 # the last n exchanges are taken out of the chat, and the page shows its history again
 sub _rewind {
     my ($n) = @_;
-    my @gone = ai::rewind_chat($n);
-    return unless @gone;
+    my @gone = eval {ai::rewind_chat($n)};
+    my $err = $@;
+    if (!@gone) {
+        # said, not silent: the page shows the whole conversation, the model's chat can begin later
+        $err =~ s/\s+\z//;
+        publish(failed => {text => length($err) ? "not reverted: $err" : "nothing to revert: this exchange is not in the model's chat any more"});
+        return;
+    }
     publish(history => _history_data($ai::AI_SESSION));
     return;
 }
