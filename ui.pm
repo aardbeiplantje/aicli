@@ -753,7 +753,10 @@ sub _history_data {
     for my $i (0 .. $#all) {
         my $m = $all[$i];
         if (ai::is_user_input($m)) {
-            my $item = {role => 'user', text => $m->{content}};
+            # the talk with a helper that a message carries (helpers::note_for_chat) is a note of the message, not its text
+            my ($text, @notes) = defined $m->{content} ? helpers::strip_notes($m->{content}) : (undef);
+            my $item = {role => 'user', text => $text};
+            $item->{notes} = [@notes] if @notes;
             # the pictures the message names (its upload line) are shown with it, as they were when they came: the files that are there
             if (defined $root) {
                 my @pics;
@@ -1100,6 +1103,7 @@ sub _worker_event {
         $w->{pending}-- if $start and $w->{pending} > 0;
         publish_each(busy => sub { {list => _busy_list($_[0])} });
         _apply_pending($name) if !$start and !$w->{pending};
+        helpers::turn_event($name, $start);      # a helper's page state: its turn (a task or a talk) starts or ends
         helpers::turn_started($name) if $start;  # a task cancelled before its turn began is stopped now
         helpers::check($name) if !$start;   # a helper's task is over when its turn ended with nothing left
     } elsif ($type eq 'state') {
@@ -1132,6 +1136,7 @@ sub _worker_gone {
     my ($name, $why) = @_;
     my $w = delete $worker{$name} or return;
     helpers::worker_gone($name, $why);  # a helper's task fails with the reason (nothing for any other session)
+    publish_helpers() if helpers::record($name);
     _apply_pending($name) unless $w->{closing};
     $w->{link}->stop if $w->{link};   # the link of a session that is over (its agent is gone, or it ended) stops now
     if ($w->{fh}) {
@@ -1162,6 +1167,7 @@ sub _create_session {
     ai::spew("$ai::SESSIONS_DIR/$new/cwd", "$dir\n");
     log::audit("session $from: made $new in ".(length($rel) ? $rel : 'the root'));
     publish_each(sessions => sub { _sessions_data($_[0]) });
+    publish_helpers();
     return 1;
 }
 
@@ -1267,6 +1273,7 @@ sub _activate {
     publish(state => _master_state());
     publish(history => _history_data($name));
     publish_each(sessions => sub { _sessions_data($_[0]) });
+    publish_helpers();
     return 1;
 }
 
@@ -1288,6 +1295,7 @@ sub _delete_session {
         return ($last_error || 'no session could be made') unless _activate(undef, new => 1, project => $rel);
     }
     publish_each(sessions => sub { _sessions_data($_[0]) });
+    publish_helpers();
     return undef;
 }
 
@@ -1404,16 +1412,19 @@ sub _rename_session {
     my ($old, $new) = @_;
     return "there is no such session" unless -d "$ai::SESSIONS_DIR/$old";
     return "the session '$new' exists" if -e "$ai::SESSIONS_DIR/$new";
+    return "the helper has a task: wait for it, then rename it" if helpers::busy_task($old);
     _stop_worker($old) if $worker{$old};
     if (!rename("$ai::SESSIONS_DIR/$old", "$ai::SESSIONS_DIR/$new")) {
         return "could not rename the session: $!";
     }
+    helpers::renamed($old, $new);   # the helpers' files and the live tasks name the chat by its new name
     delete $model_of{$old};
     if (defined $active and $active eq $old) {
         $active = undef;
         return ($last_error || 'the session could not be opened under its new name') unless _activate($new);
     }
     publish_each(sessions => sub { _sessions_data($_[0]) });
+    publish_helpers();
     return undef;
 }
 
@@ -1524,6 +1535,27 @@ sub publish_each {
         _queue($c, "event: $type\ndata: ".$::JSON->encode($d)."\n\n");
     }
     return;
+}
+
+# the helpers of the page's project (the row above the log): the page's session, the chat its tab leads to, and the list. An account
+# whose page shows nothing gets an empty list. Coalesced: one timer at most, 0.2 s.
+our $HELPERS_TIMER;
+sub publish_helpers {
+    return if $HELPERS_TIMER;
+    $HELPERS_TIMER = loop::timer(0.2, sub {
+        undef $HELPERS_TIMER;
+        publish_each(helpers => sub { _helpers_data($_[0]) });
+    });
+    return;
+}
+
+sub _helpers_data {
+    my ($acct) = @_;
+    my $now = time();
+    return {project => '', current => '', chat => '', now => $now, list => []} unless defined _shown_active($acct);
+    my $rel = ai::session_project($active) // '';
+    my $chat = defined helpers::place_of($active) ? helpers::chat_of($active) : $active;
+    return {project => $rel, current => $active, chat => $chat // '', now => $now, list => helpers::overview($rel)};
 }
 
 sub _ping {
@@ -2335,6 +2367,7 @@ sub _dispatch {
         _queue($cn, _frame(state => _master_state($acct)));
         _queue($cn, _frame(history => _history_data($active))) if _visible($acct, _active_rel());
         _queue($cn, _frame(sessions => _sessions_data($acct)));
+        _queue($cn, _frame(helpers => _helpers_data($acct)));
         # the models: the list of the last time, asked for again when it is older than AI_MODELS_MAX_AGE (a model copied to
         # the server after the start is then in the page's list at its next load), or asked for now
         _queue($cn, _frame(models => _models_out())) if defined $models;
@@ -2413,10 +2446,30 @@ sub _dispatch {
         return _json($cn, 400, {error => "slash commands come with the next step"})
             if $text =~ m{^\s*/};
         return _json($cn, 403, {error => 'the session of the page belongs to another account, or there is none'}) unless _owns($acct, _active_rel());
-        my $q = _to_active({text => $text});
+        # a message to a helper is kept for its report (helpers::user_wrote); a chat gets the talk its helpers had meanwhile, once
+        # the message is taken (the note is at its end: "Uploaded:" stays the first line)
+        my $helper = (defined $active and defined helpers::place_of($active)) ? 1 : 0;
+        my ($note, @said_by) = ($helper or !defined $active) ? ('') : helpers::note_for_chat($active);
+        my $q = _to_active({text => $text.$note});
         return _json($cn, 503, {error => "no session to talk to"}) unless defined $q;
         return _json($cn, 429, {error => "too many messages waiting"}) if $q < 0;
+        if ($helper) { helpers::user_wrote($active, $text) } else { helpers::note_taken(@said_by) }
         return _json($cn, 202, {queued => $q});
+    }
+    # the page stops a helper: its task (and its waiting ones) end with the error the chat gets, a talk turn is aborted
+    if($p eq '/helper/stop' and $m eq 'POST'){
+        my $d = eval {$::JSON->decode($body // '')};
+        my $name = ref($d) eq 'HASH' ? $d->{session} : undef;
+        return _json($cn, 400, {error => 'a session name is wanted'})
+            unless defined $name and !ref($name) and length($name);
+        return _json($cn, 400, {error => 'not a session name'}) unless ai::valid_session_name($name);
+        # the same answer for a session of another account, a session that is no helper, and no session
+        return _json($cn, 404, {error => 'there is no such helper'})
+            unless -d "$ai::SESSIONS_DIR/$name" and _owns($acct, ai::session_project($name))
+                and defined helpers::place_of($name);
+        return _json($cn, 409, {error => 'nothing runs in this helper'}) unless helpers::stop_from_page($name);
+        log::audit("session $name: stopped on the page");
+        return _json($cn, 202, {stopped => $name});
     }
     if($p eq '/session/delete' and $m eq 'POST'){
         my $d = eval {$::JSON->decode($body // '')};
@@ -2428,6 +2481,7 @@ sub _dispatch {
             unless -d "$ai::SESSIONS_DIR/$name" and _owns($acct, ai::session_project($name));
         return _json($cn, 409, {error => 'the session is busy: wait for its answer, then delete it'})
             if $worker{$name} and $worker{$name}{busy};
+        return _json($cn, 409, {error => 'the helper has a task: wait for it, then delete it'}) if helpers::busy_task($name);
         my $err = _delete_session($name);
         return _json($cn, 500, {error => $err}) if defined $err;
         return _json($cn, 200, {deleted => $name, session => _shown_active($acct) // ''});
@@ -2443,6 +2497,7 @@ sub _dispatch {
             unless -d "$ai::SESSIONS_DIR/$old" and _owns($acct, ai::session_project($old));
         return _json($cn, 409, {error => 'the session is busy: wait for its answer, then rename it'})
             if $worker{$old} and $worker{$old}{busy};
+        return _json($cn, 409, {error => 'the helper has a task: wait for it, then rename it'}) if helpers::busy_task($old);
         my $err = _rename_session($old, $new);
         return _json($cn, 409, {error => $err}) if defined $err and $err =~ m/exists/;
         return _json($cn, 500, {error => $err}) if defined $err;

@@ -2404,6 +2404,15 @@ sub archive_messages {
     return;
 }
 
+# the talk with helpers that a message of a chat carries (helpers::note_for_chat), taken out of its text: the text, and
+# "helper NAME (PLACE)" for each of them
+sub strip_talk {
+    my ($text) = @_;
+    my @names;
+    $text =~ s{\n\n\[talked with helper ([^\n\]]{1,200}) meanwhile\]\n.*?\n\[end of the talk\]}{push @names, "helper $1"; ''}gse;
+    return ($text, @names);
+}
+
 # something the user said: not a tool result, not a note of the context management
 sub is_user_input {
     my ($m) = @_;
@@ -3482,7 +3491,8 @@ sub session_info {
             $messages++;
             my $m = eval {JSON::XS::decode_json($l)} // next;
             $said++ unless ($m->{role} // '') eq 'system' and $messages == 1;
-            $first = $m->{content} if !length($first) and is_user_input($m);
+            # the talk with a helper that a message carries is no part of its label (helpers::note_for_chat)
+            $first = (strip_talk($m->{content} // ''))[0] if !length($first) and is_user_input($m);
             last if length($first) and $messages > 50;
         }
         close($fh);

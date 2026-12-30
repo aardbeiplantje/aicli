@@ -129,6 +129,20 @@
   #jobs .jprog { flex-basis: 100%; padding-left: 1.3em; }
   #jobs progress.jbar { flex-basis: 100%; width: calc(100% - 1.3em); height: 6px; margin-left: 1.3em; accent-color: var(--muted); }
   #jobs li.jrow button { font: inherit; font-size: 13px; padding: 1px 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  /* the helpers of the project: a row of tabs above the log (the chat first), it scrolls sideways on a phone; no fixed widths */
+  #helpers { display: flex; gap: 6px; align-items: stretch; overflow-x: auto; padding: 6px 0 8px; margin: 0 0 8px; border-bottom: 1px solid var(--line);
+    position: sticky; top: var(--top, 52px); z-index: 1; background: var(--bg); } /* under the header while the chat scrolls */
+  #helpers[hidden] { display: none; }
+  #helpers button { font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  #helpers button.htab { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; max-width: 16em; padding: 3px 9px; text-align: left; }
+  #helpers button.htab[aria-current="page"] { border-color: var(--fg); font-weight: 600; }
+  #helpers .hline { display: flex; gap: 6px; align-items: baseline; max-width: 100%; white-space: nowrap; }
+  #helpers .hmark { width: 1.2em; text-align: center; color: var(--muted); }
+  #helpers .hplace, #helpers .hsec { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #helpers .hfail { color: var(--err); font-weight: 600; }
+  #helpers .hdoing { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+  #helpers button.hstop { flex: 0 0 auto; align-self: center; padding: 3px 8px; }
+  #helpers button.hstop.armed { color: var(--err); border-color: var(--err); }
   #jobs .jdetail { flex-basis: 100%; margin: 4px 0 2px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; cursor: auto; }
   #jobs .jdetail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
   #jobs .jdetail dt { color: var(--muted); }
@@ -428,6 +442,7 @@
   <p id="jobnoarch" class="jempty" hidden>no job has ended yet</p>
 </aside>
 <main>
+  <nav id="helpers" hidden aria-label="helpers of this project"></nav>
   <div id="log"></div>
   <div id="wait" class="wait" hidden><span id="wait-spin" class="think-spin"></span><span id="wait-label"></span></div>
   <div id="micstate" class="wait" hidden><span id="mic-spin" class="think-spin"></span><span id="mic-label"></span><button id="miccancel" type="button" title="drop these words and close the speech stream: nothing is sent">cancel</button></div>
@@ -1068,6 +1083,8 @@
       items.unshift({ name: current, first: "" });
     }
     items.forEach(function (s) {
+      // a helper is opened from the row of tabs; the menu shows only the one that is open
+      if (s.helper && s.name !== current) { return; }
       var o = document.createElement("option");
       o.value = s.name;
       var mark = sessBusy.indexOf(s.name) >= 0 ? "\u25cf " : "";
@@ -1088,6 +1105,7 @@
     });
     session.value = current || "";
     session.disabled = false;
+    setPlaceholder();
   }
 
   // the projects: the root and the directories under it. A choice makes the newest
@@ -1525,6 +1543,175 @@
     }
   }, 1000);
 
+  // --- the helpers' row (the event "helpers"): a tab per helper, the chat first; the open one is the page's session
+  var helpersNav = document.getElementById("helpers");
+  var helpersData = null, helpersOffset = 0, helpersArmed = {};
+  var UUID_RX = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
+  // a place as the row shows it: '' is this server, an agent's UUID its first 8 characters
+  function placeWord(place) {
+    if (!place) { return "this server"; }
+    return UUID_RX.test(place) ? place.slice(0, 8) : place;
+  }
+  // the helper the page is in (from the row, else from the session list), or null when the page is in a chat
+  function currentHelper() {
+    var rows = (helpersData && helpersData.list) || [];
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].session === sessCur) { return { name: rows[i].name, place: rows[i].place }; }
+    }
+    for (var j = 0; j < sessList.length; j++) {
+      if (sessList[j].name === sessCur && sessList[j].helper) { return { name: sessList[j].helper.name, place: sessList[j].helper.place || "" }; }
+    }
+    return null;
+  }
+  // the message box says whom it writes to
+  function setPlaceholder() {
+    var h = currentHelper();
+    text.placeholder = h ? "Message to helper " + h.name + " (" + placeWord(h.place) + ")" : "Message";
+  }
+  // the draft in the box belongs to its session: switching away keeps it, switching back restores it, never another session's
+  var drafts = {}, draftFor = null;
+  function draftSwitch(session) {
+    if (session === draftFor) { return; }
+    // (the first session after the page's load: what was typed before it stays)
+    if (draftFor !== null) { drafts[draftFor] = text.value; text.value = drafts[session] || ""; }
+    draftFor = session;
+    setPlaceholder();
+  }
+  // a click opens the session, as the session menu does: the page is drawn again by the history event that follows
+  function openSession(name) {
+    if (!name) { return; }
+    fetch("/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name })
+    }).then(function (r) {
+      if (!r.ok) { return r.json().then(function (j) { add("error", j.error || r.statusText); }); }
+    }).catch(function (err) { add("error", String(err)); });
+  }
+  // the stop of a helper: asked first (yes or no, as a job's cancel), then POST /helper/stop
+  function helperArm(s) {
+    clearTimeout(helpersArmed[s]);
+    helpersArmed[s] = setTimeout(function () { helperDisarm(s); }, 4000);
+    helpersDraw(helpersData);
+  }
+  function helperDisarm(s) {
+    clearTimeout(helpersArmed[s]);
+    delete helpersArmed[s];
+    helpersDraw(helpersData);
+  }
+  function helperStop(s) {
+    fetch("/helper/stop", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: s }) }).then(function (r) {
+        if (!r.ok) { return r.json().catch(function () { return {}; }).then(function (d) { add("error", d.error || "not stopped"); }); }
+      }).catch(function () { add("error", "the chat does not answer"); });
+  }
+  function stopControls(r) {
+    var frag = document.createDocumentFragment();
+    var label = placeWord(r.place) ? r.name + " (" + placeWord(r.place) + ")" : r.name;
+    if (Object.prototype.hasOwnProperty.call(helpersArmed, r.session)) {
+      var yes = el("button"), no = el("button");
+      yes.type = "button"; yes.className = "hstop armed"; yes.textContent = "yes";
+      yes.setAttribute("data-key", "yes:" + r.session);
+      yes.setAttribute("aria-label", "yes, stop helper " + label);
+      yes.addEventListener("click", function () { helperDisarm(r.session); helperStop(r.session); });
+      no.type = "button"; no.className = "hstop"; no.textContent = "no";
+      no.setAttribute("data-key", "no:" + r.session);
+      no.setAttribute("aria-label", "no, keep helper " + label + " running");
+      no.addEventListener("click", function () { helperDisarm(r.session); });
+      frag.appendChild(yes); frag.appendChild(no);
+    } else {
+      var st = el("button");
+      st.type = "button"; st.className = "hstop"; st.textContent = "stop";
+      st.setAttribute("data-key", "stop:" + r.session);
+      st.setAttribute("aria-label", "stop helper " + label);
+      st.addEventListener("click", function () { helperArm(r.session); });
+      frag.appendChild(st);
+    }
+    return frag;
+  }
+  // the row, drawn from the list: the focus and the scroll position stay where they were
+  function helpersDraw(d) {
+    helpersData = d;
+    setPlaceholder();
+    var list = (d && d.list) || [];
+    if (!list.length) { helpersNav.hidden = true; helpersNav.textContent = ""; return; }
+    helpersNav.hidden = false;
+    headerTop();
+    var keep = null, active = document.activeElement;
+    if (active && helpersNav.contains(active)) { keep = active.getAttribute("data-key"); }
+    var scroll = helpersNav.scrollLeft;
+    helpersNav.textContent = "";
+    var openHelper = currentHelper() !== null;
+    // the chat: it leads back from a helper
+    var chat = el("button");
+    chat.type = "button"; chat.className = "htab"; chat.setAttribute("data-key", "chat");
+    if (!openHelper) { chat.setAttribute("aria-current", "page"); }
+    chat.setAttribute("aria-label", "the chat");
+    var cline = el("span"); cline.className = "hline";
+    var cname = el("span"); cname.textContent = "chat";
+    cline.appendChild(cname);
+    chat.appendChild(cline);
+    chat.disabled = !d.chat;
+    chat.addEventListener("click", function () { openSession(d.chat); });
+    helpersNav.appendChild(chat);
+    list.forEach(function (r) {
+      var isOpen = r.session === d.current;
+      var b = el("button");
+      b.type = "button"; b.className = "htab"; b.setAttribute("data-key", "s:" + r.session);
+      if (isOpen) { b.setAttribute("aria-current", "page"); }
+      b.title = r.task || r.name;
+      var line = el("span"); line.className = "hline";
+      var mark = el("span"); mark.className = "hmark";
+      if (r.state === "running") { mark.className += " hspin"; mark.textContent = FRAMES[0]; }
+      else if (r.state === "talking") { mark.textContent = "\u25cf"; }
+      else if (r.state === "waiting") { mark.textContent = "\u25f7"; }
+      line.appendChild(mark);
+      var nm = el("span"); nm.textContent = r.name; line.appendChild(nm);
+      var pl = el("span"); pl.className = "hplace"; pl.textContent = "\u00b7 " + placeWord(r.place); line.appendChild(pl);
+      if (r.state !== "idle") {
+        var sec = el("span"); sec.className = "hsec"; sec.setAttribute("data-since", r.since);
+        sec.textContent = Math.max(0, Math.round(Date.now() / 1000 + helpersOffset - r.since)) + " s";
+        line.appendChild(sec);
+      }
+      if (r.last === "failed" || r.last === "interrupted") {
+        var fl = el("span"); fl.className = "hfail"; fl.textContent = "!";
+        fl.title = (r.last === "failed" ? "the last task failed" : "the last task was interrupted") + ": " + r.task;
+        line.appendChild(fl);
+      }
+      b.appendChild(line);
+      if (r.doing) {
+        var dl = el("span"); dl.className = "hdoing"; dl.textContent = r.doing;
+        b.appendChild(dl);
+      }
+      b.addEventListener("click", function () { openSession(r.session); });
+      helpersNav.appendChild(b);
+      if (isOpen && r.state !== "idle") { helpersNav.appendChild(stopControls(r)); }
+    });
+    helpersNav.scrollLeft = scroll;
+    if (keep) {
+      for (var i = 0; i < helpersNav.children.length; i++) {
+        if (helpersNav.children[i].getAttribute("data-key") === keep) { helpersNav.children[i].focus(); break; }
+      }
+    }
+  }
+  // the row stays under the header while the page scrolls: the header's height (it wraps on a narrow screen)
+  function headerTop() {
+    var h = document.querySelector("header").offsetHeight;
+    if (h) { document.documentElement.style.setProperty("--top", h + "px"); }
+  }
+  window.addEventListener("resize", headerTop);
+  // the seconds and the spin of the row, once a second
+  var helperFrame = 0;
+  setInterval(function () {
+    helperFrame++;
+    var secs = helpersNav.querySelectorAll(".hsec[data-since]");
+    for (var i = 0; i < secs.length; i++) {
+      secs[i].textContent = Math.max(0, Math.round(Date.now() / 1000 + helpersOffset - parseFloat(secs[i].getAttribute("data-since")))) + " s";
+    }
+    var marks = helpersNav.querySelectorAll(".hmark.hspin");
+    for (var j = 0; j < marks.length; j++) { marks[j].textContent = FRAMES[helperFrame % FRAMES.length]; }
+  }, 1000);
+
   function setState(s) {
     // the project's agent (the "runs on" select); the agents are read again when the project changes
     if (s.project !== runsonProject) { runsonProject = s.project; agentsLoad(); }
@@ -1776,6 +1963,12 @@
     var d = JSON.parse(e.data);
     setModel(d.current, d.list || []);
   });
+  // the helpers of the project: the row of tabs (the chat first), drawn again on each event
+  es.addEventListener("helpers", function (e) {
+    var d = JSON.parse(e.data);
+    if (d.now) { helpersOffset = d.now - Date.now() / 1000; }
+    helpersDraw(d);
+  });
   es.addEventListener("sessions", function (e) {
     var d = JSON.parse(e.data);
     projNames = (d.projects || []).concat((d.list || []).map(function (s) { return s.project || ""; }));
@@ -1789,6 +1982,7 @@
   // the conversation of the session, drawn again on connect and after a switch
   es.addEventListener("history", function (e) {
     var d = JSON.parse(e.data);
+    draftSwitch(d.session || "");
     var shown = log;
     var fresh = document.createElement("div");
     building = true;
@@ -1801,6 +1995,8 @@
       (d.messages || []).forEach(function (m) {
         if (m.role === "user") {
           add("user", m.text);
+          // the words a message carried to its helpers (the server takes them out of the text): a muted line under it
+          if (m.notes && m.notes.length) { add("usage", "told: " + m.notes.join(", ")); }
           (m.files || []).forEach(function (f) { fileBlock(d.session, f.path, f.v); });
           return;
         }

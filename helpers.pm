@@ -14,6 +14,8 @@ package helpers;
 use strict; use warnings;
 use JSON::XS ();
 use Time::HiRes ();
+use Digest::MD5 ();
+use Encode ();
 use remote_bind ();
 
 our $TASK_MAX = 64 * 1024;     # bytes of a task
@@ -27,11 +29,20 @@ our $PROGRESS_CHARS = 120;     # characters of one progress line
 our $JOBS_WAIT = 15;           # seconds an idle helper waits for undelivered job results with no job running
 our $NAME_RX = qr/\A[a-z0-9][a-z0-9_-]{0,31}\z/;
 our $ID_RX = qr/\A[0-9a-f]{8,64}\z/;
+our $PAGE_STOP = 'stopped by the user on the page'; # the error of a task the page stopped (the chat gets it)
+our $SAID_MAX = 5;             # the user's words to a helper kept until its chat or its report gets them (the last ones)
+our $SAID_TEXT = 600;          # characters of one word, and of one answer, kept in the file and in a block
+our $NOTE_MAX = 4096;          # bytes of the talk the chat gets at its next message (all helpers together)
+our $OVERVIEW_MAX = 12;        # helpers the page's row shows
+our $TITLE_MAX = 120;          # characters of a task's first line in the list
 
 our %RUN;      # helper session => the task that runs there {tid, id, asker, state, started, progress_at, cancelled}
 our %QUEUE;    # helper session => [the tasks waiting, in order]
 our %BY;       # "asker\0id" => the task {tid, asker, helper, ...} while it waits or runs (the asking worker's id)
 our %FAILED;   # helper session => the text of its last failure in the current task (the report when its turn has none)
+our %DOING;    # session => its last progress line (a helper's turn, with or without a task: the page's line under it)
+our %PROG_AT;  # session => when its last progress line was taken (the page gets one per $PROGRESS_GAP seconds)
+our %TALK_AT;  # helper session => when its turn without a task started
 
 sub timeout_limit {
     my $n = $::ORIG_ENV{AI_HELPER_TIMEOUT};
@@ -253,12 +264,32 @@ sub _report {
         last;
     }
     return undef unless defined $start;
+    # the words the user typed to the helper while the task ran: the report is the answer before the first of them (the
+    # answer to the words is not the task's); with no answer before them, the last answer after the task's message
+    my $stop = scalar @m;
+    for my $i ($start + 1 .. $#m) {
+        next unless _typed($m[$i]);
+        $stop = $i;
+        last;
+    }
+    for my $i (reverse $start + 1 .. $stop - 1) {
+        next unless ($m[$i]{role} // '') eq 'assistant';
+        my $t = _text_of($m[$i]);
+        return $t if $t =~ m/\S/;
+    }
+    return undef unless $stop < @m;
     for my $i (reverse $start + 1 .. $#m) {
         next unless ($m[$i]{role} // '') eq 'assistant';
         my $t = _text_of($m[$i]);
         return $t if $t =~ m/\S/;
     }
     return undef;
+}
+
+# a message the user typed (not a tool's result, not a job's, not a task's own message, which starts with its marker)
+sub _typed {
+    my ($m) = @_;
+    return ai::is_user_input($m) && _text_of($m) !~ m/\A\[helper task / ? 1 : 0;
 }
 
 # --- the events of the workers (ui.pm, _worker_event) -----------------------------------------------------------------
@@ -347,8 +378,10 @@ sub _task {
         $BY{"$asker\0$id"} = $rec;
         push @$q, $rec;
         my $file = record($helper) // {name => $name, place => $place, parent => $asker, made => time(), tasks => []};
-        push @{$file->{tasks}}, {tid => $tid, task => $task, at => time(), state => 'queued', machine => _label($place)};
+        push @{$file->{tasks}}, {tid => $tid, task => $task, at => time(), state => 'queued', machine => _label($place),
+            asker => $asker};
         _save($helper, $file);
+        ui::publish_helpers();
         log::audit("helper $name: task $tid queued at "._label($place)." (asked by $asker)");
         _next($helper);
     });
@@ -406,6 +439,7 @@ sub _make {
     return undef if _save($s, {name => $name, place => $place, parent => $asker, made => time(), tasks => []});
     log::audit("helper $name made as $s at "._label($place)." (asked by $asker)");
     ui::publish_each(sessions => sub { ui::_sessions_data($_[0]) });
+    ui::publish_helpers();
     return $s;
 }
 
@@ -492,6 +526,7 @@ sub _set_state {
         %$t = (%$t, %$extra) if $extra;
     }
     _save($s, $file);
+    ui::publish_helpers();
     return;
 }
 
@@ -511,6 +546,13 @@ sub _finish {
     return _end($s, $rec, $state, $text, '');
 }
 
+# how a task that was cut short ends: the page's stop is an error for the chat (it asked for nothing); a cancel of the chat is
+# not told back (the chat asked for it)
+sub _stop_of {
+    my ($rec) = @_;
+    return $rec->{page_stop} ? ('failed', $PAGE_STOP) : ('cancelled', 'cancelled');
+}
+
 # the task is over: the report (or the error) goes to the chat, then the helper's next task starts
 sub _end {
     my ($s, $rec, $state, $text, $lines) = @_;
@@ -518,6 +560,9 @@ sub _end {
     if ($state eq 'done') {
         my $label = _label($rec->{place});
         my $name = _name_of($s);
+        # the words the user wrote to the helper meanwhile go to the chat with the report, and are not kept again
+        my $talk = _said_block($s);
+        $lines = ($lines // '').$talk if length $talk;
         _set_state($s, $rec->{tid}, 'done', {report => substr($text, 0, $REPORT_MAX)});
         _reply($rec->{asker}, {helper_result => {id => $rec->{id},
             text => "helper $name on $label:\n"._cut_report($text, $name).($lines // '')}});
@@ -568,7 +613,7 @@ sub _bring_in {
             my ($res) = @_;
             return unless $RUN{$s} and $RUN{$s} == $rec;   # the task is over already
             delete $rec->{copying};
-            return _finish($s, $rec, 'cancelled', 'cancelled') if $rec->{cancelled};
+            return _finish($s, $rec, _stop_of($rec)) if $rec->{cancelled};
             if (my ($bad) = grep {defined $_->{error}} @$res) {
                 return _finish($s, $rec, 'failed', "file $bad->{path} cannot be sent: $bad->{error}");
             }
@@ -652,7 +697,7 @@ sub check {
     my $w = $ui::worker{$s} or return;
     return if $w->{busy} or $w->{pending};
     if ($rec->{cancelled}) {
-        return _finish($s, $rec, 'cancelled', 'cancelled');
+        return _finish($s, $rec, _stop_of($rec));
     }
     return if $rec->{copying};   # the task's files are still going to the helper: its turn has not started
     my $jobs = $w->{jobs} // 0;
@@ -726,18 +771,47 @@ sub note_failed {
     return;
 }
 
-# the helper's progress: the tool it runs, at most one line each $PROGRESS_GAP seconds, clipped
+# the helper's progress: the tool it runs, at most one line each $PROGRESS_GAP seconds, clipped. The line is the page's "doing"
+# of the helper while its task runs, and of its turn when it has no task (the page talk); the asking chat gets it for a task only
 sub progress {
     my ($s, $data) = @_;
-    my $rec = $RUN{$s} or return;
+    my $rec = $RUN{$s};
     my $now = Time::HiRes::time();
-    return if $now - ($rec->{progress_at} // 0) < $PROGRESS_GAP;
+    return if $now - ($PROG_AT{$s} // 0) < $PROGRESS_GAP;
     my $line = (split /\n/, ($data->{text} // ''))[0] // '';
+    $line =~ s/[\x00-\x1f\x7f]+/ /g;
+    $line =~ s/\A\s+//;
     $line =~ s/\s+\z//;
     return unless length $line;
-    $rec->{progress_at} = $now;
-    _reply($rec->{asker}, {helper_progress => {id => $rec->{id}, text => substr($line, 0, $PROGRESS_CHARS)}});
+    return unless $rec or _talking($s);   # a chat's tools are not a helper's line
+    $PROG_AT{$s} = $now;
+    $DOING{$s} = substr($line, 0, $PROGRESS_CHARS);
+    ui::publish_helpers();
+    _reply($rec->{asker}, {helper_progress => {id => $rec->{id}, text => substr($line, 0, $PROGRESS_CHARS)}}) if $rec;
     return;
+}
+
+# a turn of a session is on: the helper's page state (a turn without a task is its talk); a session that is no helper is not one
+sub turn_event {
+    my ($s, $start) = @_;
+    delete $DOING{$s};
+    return unless record($s);
+    if ($start) { $TALK_AT{$s} = time() unless $RUN{$s} } else { delete $TALK_AT{$s} }
+    ui::publish_helpers();
+    return;
+}
+
+# a turn runs in the session (its worker is busy) and the session is a helper
+sub _talking {
+    my ($s) = @_;
+    my $w = $ui::worker{$s};
+    return ($w and $w->{busy} and record($s)) ? 1 : 0;
+}
+
+# the helper has a task that runs or waits: its session cannot be deleted or renamed now
+sub busy_task {
+    my ($s) = @_;
+    return ($RUN{$s} or @{$QUEUE{$s} // []}) ? 1 : 0;
 }
 
 # the helper's worker is gone (its agent went away, or it ended): the running task and the waiting ones fail
@@ -748,7 +822,7 @@ sub worker_gone {
     # the queue goes first: a task that ends starts the next one, and there is no worker to start it on
     my $rec = delete $RUN{$s};
     my @waiting = @{delete $QUEUE{$s} // []};
-    _finish($s, $rec, $rec->{cancelled} ? 'cancelled' : 'failed', $text) if $rec;
+    _finish($s, $rec, $rec->{cancelled} ? _stop_of($rec) : ('failed', $text)) if $rec;
     _finish($s, $_, 'failed', $text) for @waiting;
     return;
 }
@@ -875,6 +949,293 @@ sub hello {
         ui::_send_to($s, {machines => machine_lines($agents, $proj)});
     });
     return $sent;
+}
+
+# --- the page: the helpers' row, the chat of a helper, the words the user wrote to a helper ----------------------------------
+
+# the first line of a text, clean and cut to $n characters (with "..." when cut)
+sub _first_line {
+    my ($t, $n) = @_;
+    (my $l = $t // '') =~ s/\A\s+//;
+    $l = (split /\n/, $l, 2)[0] // '';
+    $l =~ s/[\x00-\x1f\x7f]+/ /g;
+    $l =~ s/\s+\z//;
+    return length($l) > $n ? substr($l, 0, $n - 3).'...' : $l;
+}
+
+# the helpers of a project for the page's row: running, waiting, talking first, then the most recently used; at most
+# $OVERVIEW_MAX. since is the start of the running task, of the talk, or the end of the last task (epoch seconds).
+sub overview {
+    my ($rel) = @_;
+    my %rank = (running => 0, waiting => 1, talking => 2, idle => 3);
+    my @rows;
+    for my $s (@{ai::get_sessions()}) {
+        next unless (ai::session_project($s) // '') eq $rel;
+        my $rec = record($s) or next;
+        my $tasks = $rec->{tasks} // [];
+        my $last = @$tasks ? $tasks->[-1] : undef;
+        my $run = $RUN{$s};
+        my $queued = $QUEUE{$s} // [];
+        my $state = $run ? 'running' : @$queued ? 'waiting' : _talking($s) ? 'talking' : 'idle';
+        my $last_at = $last ? ($last->{at} // 0) : 0;
+        my $since = $run ? $run->{started} : $state eq 'talking' ? ($TALK_AT{$s} // 0)
+            : $last ? ($last->{ended} // $last_at) : 0;
+        $since = int($since // 0);
+        push @rows, {session => $s, name => $rec->{name} // $s, place => $rec->{place} // '', state => $state,
+            task => _first_line($run ? $run->{task} : ($last ? $last->{task} : ''), $TITLE_MAX),
+            doing => ($state eq 'running' or $state eq 'talking') ? ($DOING{$s} // '') : '',
+            since => $since, waiting => scalar @$queued, last => ($last ? _shown_state($s, $last) : ''),
+            used => $since > $last_at ? $since : $last_at};
+    }
+    @rows = sort {$rank{$a->{state}} <=> $rank{$b->{state}} or $b->{used} <=> $a->{used} or $a->{name} cmp $b->{name}} @rows;
+    splice(@rows, $OVERVIEW_MAX) if @rows > $OVERVIEW_MAX;
+    delete $_->{used} for @rows;
+    return \@rows;
+}
+
+# a chat's session name is still one of the project's chats (exists, same project, not a helper)
+sub _chat_ok {
+    my ($c, $rel) = @_;
+    return 0 unless ai::valid_session_name($c) and -d "$ai::SESSIONS_DIR/$c";
+    return 0 unless (ai::session_project($c) // '') eq $rel;
+    return record($c) ? 0 : 1;
+}
+
+# the chat a helper belongs to: the asker of its running task, else of its last task, else its parent; a chat that is gone (or a
+# helper) gives the newest chat of the project. undef for a session that is no helper, or with no chat at all.
+sub chat_of {
+    my ($s) = @_;
+    my $rec = record($s) or return undef;
+    my $rel = ai::session_project($s) // '';
+    my @tasks = @{$rec->{tasks} // []};
+    my @cands = ($RUN{$s} ? $RUN{$s}{asker} : (), (@tasks ? ($tasks[-1]{asker}) : ()), $rec->{parent});
+    for my $c (grep {defined} @cands) {
+        return $c if _chat_ok($c, $rel);
+    }
+    my ($newest) = grep {$_->{project} eq $rel and !$_->{helper}} @{ai::session_choices()};
+    return $newest ? $newest->{name} : undef;
+}
+
+# the user's words to a helper (ui.pm POST /message): kept in its file, the text cut to $SAID_TEXT with a flag, and a checksum of
+# the whole message, which finds it in the helper's chat; the last $SAID_MAX only
+sub user_wrote {
+    my ($s, $text) = @_;
+    my $rec = record($s) or return;
+    return unless defined $text and !ref $text and length $text;
+    my $clean = _clean($text);
+    push @{$rec->{said} //= []}, {at => time(), text => substr($clean, 0, $SAID_TEXT),
+        cut => (length($clean) > $SAID_TEXT ? 1 : 0), sum => _sum($text)};
+    splice(@{$rec->{said}}, 0, @{$rec->{said}} - $SAID_MAX) if @{$rec->{said}} > $SAID_MAX;
+    _save($s, $rec);
+    ui::publish_helpers();
+    return;
+}
+
+sub _sum { my ($t) = @_; return Digest::MD5::md5_hex(Encode::encode('UTF-8', $t // '')) }
+
+# text from a user or a helper, made safe to show: control characters go, a line break is " / " (one line each)
+sub _clean {
+    my ($t) = @_;
+    $t =~ s/\r\n?/\n/g;
+    $t =~ s/\s*\n\s*/ \/ /g;
+    $t =~ s/[\x00-\x1f\x7f]+/ /g;
+    return $t;
+}
+
+# a text inside a talk block that looks like the block's own markers is defused: the bracket goes
+sub _defuse {
+    my ($t) = @_;
+    $t =~ s/\[(?=end of the talk|helper task|talked with)/(/gi;
+    return $t;
+}
+
+# one talk line: the text cleaned, defused, cut to $limit characters (with "..." when it was cut before too)
+sub _talk_one {
+    my ($t, $cut, $limit) = @_;
+    my $x = _defuse(_clean($t // ''));
+    my $more = ($cut || length($x) > $limit) ? 1 : 0;
+    $x = substr($x, 0, $limit);
+    $x .= '...' if $more;
+    return $x;
+}
+
+# the user's words of a helper with the helper's answer to each (the last answer before the next words the user typed; undef
+# when there is none), in order. A word whose message is not in the chat has no answer. Looked for from the end of the chat: the
+# same words ("yes") may stand there from an earlier talk.
+sub _exchanges {
+    my ($s, $saids) = @_;
+    my @m = _messages($s);
+    my ($to, @out) = ($#m);
+    for my $said (reverse @$saids) {
+        my $at;
+        for my $i (reverse 0 .. $to) {
+            next unless _typed($m[$i]);
+            my $c = _text_of($m[$i]);
+            if (($said->{sum} // '') eq _sum($c) or (length($said->{text} // '') and index($c, $said->{text}) >= 0)) {
+                $at = $i;
+                last;
+            }
+        }
+        my $e = {text => $said->{text} // '', cut => $said->{cut} ? 1 : 0, answer => undef};
+        if (defined $at) {
+            $to = $at - 1;
+            $e->{answer} = _answer_after(\@m, $at);
+        }
+        unshift @out, $e;
+    }
+    return @out;
+}
+
+# the last answer of the helper after message $at, before the next words the user typed
+sub _answer_after {
+    my ($m, $at) = @_;
+    my $end = $#$m;
+    for my $i ($at + 1 .. $#$m) {
+        next unless _typed($m->[$i]);
+        $end = $i - 1;
+        last;
+    }
+    for my $i (reverse $at + 1 .. $end) {
+        next unless ($m->[$i]{role} // '') eq 'assistant';
+        my $t = _text_of($m->[$i]);
+        return $t if $t =~ m/\S/;
+    }
+    return undef;
+}
+
+# the words of a helper's talk as the chat's report gets them: the last three, with their answers; the words are then kept no more
+sub _said_block {
+    my ($s) = @_;
+    my $rec = record($s) or return '';
+    my $saids = $rec->{said} // [];
+    return '' unless @$saids;
+    my @ex = _exchanges($s, $saids);
+    splice(@ex, 0, @ex - 3) if @ex > 3;
+    _clear_said($s);
+    my @lines = ("The user also wrote to this helper:");
+    for my $e (@ex) {
+        push @lines, "user: "._talk_one($e->{text}, $e->{cut}, 600),
+            "helper: ".(defined $e->{answer} ? _talk_one($e->{answer}, 0, 600) : '(no answer)');
+    }
+    return "\n".join("\n", @lines);
+}
+
+sub _clear_said {
+    my ($s) = @_;
+    my $rec = record($s) or return;
+    return unless @{$rec->{said} // []};
+    $rec->{said} = [];
+    _save($s, $rec);
+    return;
+}
+
+# the talk a chat gets with its next message: one block per helper of its project whose words wait and whose turn does not run now,
+# $NOTE_MAX bytes for all. Returns (the text, the helpers whose words it has): note_taken clears those once the message is taken.
+sub note_for_chat {
+    my ($chat) = @_;
+    return ('') unless defined $chat;
+    my $rel = ai::session_project($chat) // '';
+    my @parts;
+    for my $s (sort @{ai::get_sessions()}) {
+        next unless (ai::session_project($s) // '') eq $rel;
+        my $rec = record($s) or next;
+        next unless @{$rec->{said} // []};
+        next unless (chat_of($s) // '') eq $chat;
+        next if _talking($s) or ($ui::worker{$s} and $ui::worker{$s}{pending});   # not answered yet: at a later message
+        my @ex = _exchanges($s, $rec->{said});
+        push @parts, {s => $s, head => "[talked with helper ".($rec->{name} // $s)." (".(_label($rec->{place} // '')).") meanwhile]",
+            ex => \@ex} if @ex;
+    }
+    return ('') unless @parts;
+    my $limit = $SAID_TEXT;
+    my $text;
+    while (1) {
+        return ('') unless grep {@{$_->{ex}}} @parts;
+        $text = _talk_text(\@parts, $limit);
+        last if length(Encode::encode('UTF-8', $text)) <= $NOTE_MAX;
+        if ($limit > 60) { $limit = 60; next }
+        # still too long at the shortest cut: the oldest words go first
+        my ($big) = sort {@{$b->{ex}} <=> @{$a->{ex}}} grep {@{$_->{ex}}} @parts;
+        shift @{$big->{ex}};
+    }
+    return ($text, map {$_->{s}} grep {@{$_->{ex}}} @parts);
+}
+
+sub _talk_text {
+    my ($parts, $limit) = @_;
+    my $out = '';
+    for my $p (grep {@{$_->{ex}}} @$parts) {
+        $out .= "\n\n$p->{head}";
+        for my $e (@{$p->{ex}}) {
+            $out .= "\nuser: "._talk_one($e->{text}, $e->{cut}, $limit);
+            $out .= "\nhelper: ".(defined $e->{answer} ? _talk_one($e->{answer}, 0, $limit) : '(no answer)');
+        }
+        $out .= "\n[end of the talk]";
+    }
+    return $out;
+}
+
+# the chat's next message has been taken by its worker: the words that went with it are kept no more
+sub note_taken {
+    _clear_said($_) for @_;
+    return;
+}
+
+# the talk blocks of a message of a chat (note_for_chat), taken out of its text: the text, and "helper NAME (PLACE)" for each
+sub strip_notes { return ai::strip_talk(@_) }
+
+# the page stops a helper: its running task is stopped and its waiting tasks end, each with the error the chat gets ("stopped by the
+# user on the page"); a turn without a task is aborted. Returns 0 when nothing runs.
+sub stop_from_page {
+    my ($s) = @_;
+    my $run = $RUN{$s};
+    my $queued = $QUEUE{$s} // [];
+    my $talking = _talking($s);
+    return 0 unless $run or @$queued or $talking;
+    my $w = $ui::worker{$s};
+    if (@$queued) {
+        my @waiting = @$queued;
+        delete $QUEUE{$s};
+        for my $r (@waiting) {
+            $r->{page_stop} = 1;
+            _finish($s, $r, 'failed', $PAGE_STOP);
+        }
+    }
+    if ($run) {
+        $run->{cancelled} = 1;
+        $run->{page_stop} = 1;
+        ui::_send_to($s, {abort => 1});
+        check($s) unless $w and ($w->{busy} or $w->{pending});
+    } elsif ($talking) {
+        ui::_send_to($s, {abort => 1});
+    }
+    log::audit("helper "._name_of($s)." stopped on the page".($run ? " (task $run->{tid})" : ''));
+    ui::publish_helpers();
+    return 1;
+}
+
+# a session got another name: the helpers' files name their chat by it (a helper's parent, the askers of its tasks), and the live
+# tasks that ask it (a helper with a task cannot be renamed: see busy_task)
+sub renamed {
+    my ($old, $new) = @_;
+    for my $s (@{ai::get_sessions()}) {
+        my $rec = record($s) or next;
+        my $changed = 0;
+        if (defined $rec->{parent} and $rec->{parent} eq $old) { $rec->{parent} = $new; $changed = 1 }
+        for my $t (@{$rec->{tasks} // []}) {
+            next unless ($t->{asker} // '') eq $old;
+            $t->{asker} = $new;
+            $changed = 1;
+        }
+        _save($s, $rec) if $changed;
+    }
+    my @live = ((values %RUN), map {@$_} values %QUEUE);
+    $_->{asker} = $new for grep {($_->{asker} // '') eq $old} @live;
+    for my $k (grep {index($_, "$old\0") == 0} keys %BY) {
+        my $id = substr($k, length($old) + 1);
+        $BY{"$new\0$id"} = delete $BY{$k};
+    }
+    return;
 }
 
 1;

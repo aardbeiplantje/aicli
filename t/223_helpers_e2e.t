@@ -17,6 +17,9 @@
 #   - the account's time zone and the session's thinking level reach the agent; POST /thinking is kept in the server's copy
 #   - files (stage 3): a file of this project goes to a helper on strix and on pi (their disks, the same bytes); a file a helper
 #     makes comes back into the chat's uploads/; a chat on strix gets the file a helper on this server made
+#   - the page's helper (stage 4): the page opens a helper, its events come, words typed to it are its talk, the page goes back, the
+#     chat's next message carries the talk once, a stop of a running task (the chat gets it as the job's error), 409 and 400,
+#     another account's stop refused
 use strict; use warnings;
 
 use Test::More;
@@ -455,6 +458,54 @@ ok(chat_has(helper_chat('clk') // '/nonexistent', qr/now in Europe\/Lisbon/), "i
     ok(wait_chat($gchat, qr/there is no machine 'strix'/, 60), "its chat is told there is no such machine")
         or diag(slurp($gchat));
     ok(!helper_dir('gb'), "no helper of that name is made for it");
+}
+
+# --- 11. the page's helper (stage 4): the page opens a helper on strix, its events come, the words to it are its talk, the page
+# goes back, the chat's next message carries the talk once, and the page stops a task (the chat gets the stop as the job's error)
+{
+    # section 8 left another account's chat on the page: the page is this account's main chat again
+    my ($back) = http('POST', '/session', $ACME, $J->encode({name => $session}));
+    is($back, 200, "the page is the account's main chat again");
+    is(use_helper('talky', 'strix', "sleep 3 talk"), 202, "a helper on strix for the page's talk");
+    ok(wait_chat($chat, qr/helper talky on strix:/, 120), "its first task is reported");
+    my ($hdir) = glob("$aidir_ui/sessions/helper-talky-*");
+    my $hsess = defined $hdir ? ($hdir =~ s{\A.*/}{}r) : '';
+    ok(length $hsess, "the helper has its session ($hsess)");
+    open_events($ACME);
+    my ($ps) = http('POST', '/session', $ACME, $J->encode({name => $hsess}));
+    is($ps, 200, "the page opens the helper");
+    is(active_session($ACME), $hsess, "the page is in the helper, live");
+    ok(pump_until(qr/event: helpers\ndata: [^\n]*"current":"\Q$hsess\E"/, 60), "the page gets the helpers event with the helper open");
+    my ($fs) = http('POST', '/helper/stop', $GLOBEX, $J->encode({session => $hsess}));
+    is($fs, 404, "another account's stop of the helper is refused (404)");
+    my ($ns) = http('POST', '/helper/stop', $ACME, $J->encode({session => $session}));
+    is($ns, 404, "a stop of a chat, which is no helper, is refused (404)");
+    my ($ms) = http('POST', '/message', $ACME, $J->encode({text => "talk to you: hello helper"}));
+    is($ms, 202, "the words to the helper are taken");
+    ok(wait_chat("$aidir_ui/sessions/$hsess/chat", qr/talk to you: hello helper/, 60), "the helper's history has the words");
+    ok(wait_until(sub { nmsgs("$aidir_ui/sessions/$hsess/chat") >= 4 }, 90), "the helper answers them");
+    my ($bs) = http('POST', '/session', $ACME, $J->encode({name => $session}));
+    is($bs, 200, "the page goes back to the chat");
+    is(active_session($ACME), $session, "the page is in the chat again");
+    ok(pump_until(qr/event: helpers\ndata: [^\n]*"current":"\Q$session\E"/, 60), "the helpers event has the chat open");
+    is(ask("say hello to the chat"), 202, "the chat's next message");
+    ok(wait_chat($chat, qr/\[talked with helper talky \(strix\) meanwhile\]\nuser: talk to you: hello helper\n/, 60),
+        "the message to the chat carries the talk of the helper") or diag(slurp($chat) =~ s/\n/ | /gr);
+    is(ask("say one more thing to the chat"), 202, "another message to the chat");
+    ok(wait_until(sub { chat_has($chat, qr/one more thing/) }, 60), "the second message is in the chat");
+    is(count_text($chat, qr/talked with helper talky/), 1, "the talk is in one message only");
+
+    # the chat runs on strix now: a helper at the chat's own place is named by its machine (stage 2's rule)
+    is(use_helper('talky', 'strix', "hang"), 202, "a task that hangs on strix (30 seconds)");
+    ok(wait_until(sub { slurp(agent_chat('strix', 'talky')) =~ /sleep 30/ }, 60), "the helper's bash runs on strix");
+    my ($st) = http('POST', '/helper/stop', $ACME, $J->encode({session => $hsess}));
+    is($st, 202, "the page stops the running task");
+    ok(wait_chat($chat, qr/\[job J\d+ \(helper\): failed\].*stopped by the user on the page/s, 90),
+        "the chat gets the stop as the job's error") or diag(slurp($chat) =~ s/\n/ | /gr);
+    my ($st2) = http('POST', '/helper/stop', $ACME, $J->encode({session => $hsess}));
+    is($st2, 409, "nothing runs now: a second stop is 409");
+    my ($bad) = http('POST', '/helper/stop', $ACME, $J->encode({session => '../x'}));
+    is($bad, 400, "a stop with a name that is not a session is 400");
 }
 
 FakeLLM::stop();

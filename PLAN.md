@@ -285,7 +285,7 @@ device's own.
 
 ### Plan: helpers (the chat stays here, the agents work for it)
 
-Status: stages 1, 2 and 3 are built (2026-12-29, see "Built" under each stage); stage 4 is a plan. It replaced a first plan the same day, in which
+Status: stages 1 to 4 are built (2026-12-29 and 2026-12-30, see "Built" under each stage). It replaced a first plan the same day, in which
 the chat itself moved from machine to machine (see "Not chosen" below).
 
 **The idea.** The user talks to one chat, and it always runs on this server. When a part of the work belongs on another
@@ -378,6 +378,20 @@ works as it always did, and the result can go to a helper as a file.
 
 **Stage 4. The page.** The helpers stand under the project's session, with their machine and what they do now. A click opens the
 helper's own conversation, live, and the user can write in it. The main chat is told what was said there.
+
+*Built (2026-12-30, `helpers.pm`, `ui.pm`, `ai/ui/index.html`; AGENTS.md "Helpers"):* a row of tabs above the log (the chat, then a tab per
+helper: its mark, name, place, seconds, a `!` for a failed last task, its doing line), from the event `helpers`; a click opens the helper
+(POST `/session`); the stop of a running, waiting or talking helper with yes/no (POST `/helper/stop`: the task ends with "stopped by the
+user on the page" for the chat); the words the user writes to a helper go into its report (before the first of them) and, when no task
+runs, into the chat's next message as a block "[talked with helper NAME (PLACE) meanwhile]" (once, the right chat only, 4 KB; the history
+shows it as "told: ..."); the box says whom it writes to, and keeps its draft per session; the menu leaves helpers out except the open one.
+Checks: t/227 (72 checks, the master's side with stand-ins), t/223 (120 checks; its last section is the page's: 26 checks), and a jsdom run of the page
+(`/data/node/helpers_page.js`, 48 checks, kept outside the repository).
+
+*Still open (stage 4):* nobody has looked at the row in a browser (360 px, both themes): the layout is by reading and by the jsdom run,
+not on a screen. The row's scroll position is kept by the code, not measured. The note is checked in the chat's file (the text the
+worker takes), not in the request the model gets. A message to a helper on an agent that is not connected ends with the agent's reason
+on the page (`_remote_connect` says so); no test drives that case.
 
 **What happens to "runs on".** It stays as it is, for a chat directly on an agent. Nobody needs it for the above.
 
