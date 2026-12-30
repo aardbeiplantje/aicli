@@ -388,7 +388,7 @@ shows it as "told: ..."); the box says whom it writes to, and keeps its draft pe
 Checks: t/227 (72 checks, the master's side with stand-ins), t/223 (120 checks; its last section is the page's: 26 checks), and a jsdom run of the page
 (`/data/node/helpers_page.js`, 48 checks, kept outside the repository).
 
-*Still open (stage 4):* nobody has looked at the row in a browser (360 px, both themes): the layout is by reading and by the jsdom run,
+*Still open (stage 4):* the row was seen in Firefox (Playwright, 360 and 1280 px, light and dark) with stand-in events, not on a phone;
 not on a screen. The row's scroll position is kept by the code, not measured. The note is checked in the chat's file (the text the
 worker takes), not in the request the model gets. A message to a helper on an agent that is not connected ends with the agent's reason
 on the page (`_remote_connect` says so); no test drives that case.

@@ -1629,6 +1629,16 @@
     }
     return frag;
   }
+  // the row scrolled sideways so far that the open tab and the buttons after it are seen
+  var helpersView = null;
+  function helpersShow() {
+    var first = helpersNav.querySelector("[aria-current]"), last = first;
+    if (!first) { return; }
+    while (last.nextElementSibling && last.nextElementSibling.classList.contains("hstop")) { last = last.nextElementSibling; }
+    var nav = helpersNav.getBoundingClientRect(), a = first.getBoundingClientRect(), z = last.getBoundingClientRect();
+    if (z.right > nav.right) { helpersNav.scrollLeft += z.right - nav.right; }
+    else if (a.left < nav.left) { helpersNav.scrollLeft += a.left - nav.left; }
+  }
   // the row, drawn from the list: the focus and the scroll position stay where they were
   function helpersDraw(d) {
     helpersData = d;
@@ -1665,7 +1675,7 @@
       if (r.state === "running") { mark.className += " hspin"; mark.textContent = FRAMES[0]; }
       else if (r.state === "talking") { mark.textContent = "\u25cf"; }
       else if (r.state === "waiting") { mark.textContent = "\u25f7"; }
-      line.appendChild(mark);
+      if (r.state !== "idle") { line.appendChild(mark); }
       var nm = el("span"); nm.textContent = r.name; line.appendChild(nm);
       var pl = el("span"); pl.className = "hplace"; pl.textContent = "\u00b7 " + placeWord(r.place); line.appendChild(pl);
       if (r.state !== "idle") {
@@ -1688,6 +1698,9 @@
       if (isOpen && r.state !== "idle") { helpersNav.appendChild(stopControls(r)); }
     });
     helpersNav.scrollLeft = scroll;
+    // the open tab and its stop (or yes and no) come into view when they are new, else the row stays where the user put it
+    var view = d.current + (openHelper && helpersArmed[d.current] ? " armed" : "");
+    if (view !== helpersView) { helpersView = view; helpersShow(); }
     if (keep) {
       for (var i = 0; i < helpersNav.children.length; i++) {
         if (helpersNav.children[i].getAttribute("data-key") === keep) { helpersNav.children[i].focus(); break; }
