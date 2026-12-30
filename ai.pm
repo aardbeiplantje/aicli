@@ -303,7 +303,7 @@ sub last_session {
         my $cwd = slurp("$SESSIONS_DIR/$s/cwd") // next;
         chomp $cwd;
         next unless $cwd eq $dir;
-        my $t = (stat("$SESSIONS_DIR/$s/chat"))[9] // next;
+        my $t = (Time::HiRes::stat("$SESSIONS_DIR/$s/chat"))[9] // next;
         ($best, $best_t) = ($s, $t) if !defined $best_t or $t > $best_t;
     }
     return $best;
@@ -7566,7 +7566,7 @@ EOb
     restart_agent => {
         job => 1, # a job (package jobs): the call answers when the agent is back (or refuses at once)
         description => "restart the agent program on a machine of the user (not this server, and not the machine itself): for example after its image was updated, or when it misbehaves. Use it only when the user asks for it. With update yes the machine fetches the newest version and rebuilds the agent's image first (it takes minutes). A session or helper that runs there is ended by a restart, unless force is yes: then a busy agent is restarted anyway",
-        syntax => "///RESTART_6d2a+EO_1a4c+EO_7e90+EO_c3b2\n{{machine}}\nEO_1a4c[LENGTH({{machine}})]\n{{force}}\nEO_7e90[LENGTH({{force}})]\n{{update}}\nEO_c3b2[LENGTH({{update}})]\nRESTART_6d2a",
+        syntax => "///RESTART_AGENT_6d2a+EO_1a4c+EO_7e90+EO_c3b2\n{{machine}}\nEO_1a4c[LENGTH({{machine}})]\n{{force}}\nEO_7e90[LENGTH({{force}})]\n{{update}}\nEO_c3b2[LENGTH({{update}})]\nRESTART_AGENT_6d2a",
         properties  => {
             "machine" => {type => "string", description => "Optional: an agent's name (or a unique part of it, or a tag). Empty: the agent this chat runs on, else the one connected agent"},
             "force"   => {type => "string", description => "yes to restart it even while a session or a helper runs there; empty for no"},
@@ -11334,7 +11334,7 @@ sub helper_3e8a {
 
 # restart_agent {machine, force, update}: restarts an agent of the user (update: fetches and builds the newest version first);
 # the master answers when the agent is back, as the helper tool's job does
-sub restart_6d2a {
+sub restart_agent_6d2a {
     my ($t_args) = @_;
     my $machine = utils::trim(ai::to_text($t_args->[0]));
     my $force = utils::trim(ai::to_text($t_args->[1]));

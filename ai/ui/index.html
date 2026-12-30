@@ -507,9 +507,9 @@
   function atEnd() { return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 40; }
   // the page follows what comes in while the reader is at the end (stick), and never pulls a reader back: not one that
   // scrolled up, by however little, and not while a finger is on the screen. force: a chat that was drawn anew
-  var lastY = 0, touching = false;
+  var lastY = 0, touching = false, wheeled = -1e9;
   function scrollEnd(force) {
-    if (building || (force !== true && (!stick || touching))) { return; }
+    if (building || (force !== true && (!stick || touching || performance.now() - wheeled < 400))) { return; }
     if (force === true) { stick = true; }
     window.scrollTo(0, document.documentElement.scrollHeight);
     lastY = window.scrollY;
@@ -522,6 +522,8 @@
     else if (y > lastY && atEnd()) { stick = true; }
     lastY = y;
   });
+  // the wheel turns before its scroll is seen: the page waits for that, else a drawing in between takes the reader to the end
+  window.addEventListener("wheel", function (ev) { if (ev.deltaY < 0) { wheeled = performance.now(); } }, { passive: true });
   window.addEventListener("touchstart", function () { touching = true; }, { passive: true });
   function touchOver(ev) { touching = !!(ev.touches && ev.touches.length); }
   window.addEventListener("touchend", touchOver, { passive: true });

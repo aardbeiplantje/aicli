@@ -153,7 +153,7 @@ SKIP: {
     ($out, $rc) = $ai->("proj", "--prompt -", "go\nfrom stdin\n");
     is($rc, 0, "-p -: prompt from stdin");
     like($out, qr/The tool said: e2e-42/, "-p -: answered");
-    my ($last) = sort {(stat($b))[9] <=> (stat($a))[9]} glob("$tmp/cli/sessions/*/chat");
+    my ($last) = sort {(Time::HiRes::stat($b))[9] <=> (Time::HiRes::stat($a))[9]} glob("$tmp/cli/sessions/*/chat");
     local $ai::STATUS_FILE = $last;
     is((ai::load_messages())[1]{content}, "go\nfrom stdin\n", "-p -: all of stdin is one request");
 

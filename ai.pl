@@ -346,7 +346,7 @@ if($::AGENT){
     my $level = $::ORIG_ENV{AI_AGENT_RESTART} // '';
     $remote_agent::RESTART_LEVEL = $level =~ m/\A[12]\z/ ? 0 + $level : 0;
     $remote_agent::AUTO_UPDATE = (($::ORIG_ENV{AI_AGENT_AUTO_UPDATE} // '') eq '0') ? 0 : 1;
-    $remote_agent::STATE_DIR = $BASE_DIR;
+    { no warnings 'once'; $remote_agent::STATE_DIR = $BASE_DIR; }
     # the broker, name and token: the options, else the enrollment's file
     my $saved = remote_agent::load_credentials("$BASE_DIR/agent.json") // {};
     my $url   = $::AGENT->{url}   // $saved->{url};
