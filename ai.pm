@@ -2479,7 +2479,7 @@ sub after_opt {
 # An entry: {m => message, chat_index => its index in the chat (chat messages only), compacted => 1 when the chat was
 # compacted just before it, gone => [{how, messages}] the groups taken out (revert, redo, restart) that sat right after it}.
 # A pruned message is shown with its full output (its original is in the archive); its pruned copy in the chat is skipped.
-# Old archive lines (no archived field) are compact-like when the session has a compactions file, else left out.
+# Old archive lines (no archived field) are compact-like when the session has a compactions file and the note of one, else left out.
 sub chat_timeline {
     my ($dir) = @_;
     my @lines;
@@ -2491,7 +2491,9 @@ sub chat_timeline {
         }
         close $fh;
     }
-    my $has_compactions = -f "$dir/compactions";
+    my $chat = eval {[load_messages("$dir/chat")]} // [];
+    # what a compaction took leaves its note in the chat: with no note, old lines with no mark are what reverts took out
+    my $has_compactions = (-f "$dir/compactions" and grep {is_context_note($_)} @$chat) ? 1 : 0;
     my ($legacy_dup, @compactions) = (0);
     if (open(my $cfh, '<', "$dir/compactions")) {
         while (my $l = <$cfh>) {
@@ -2501,7 +2503,7 @@ sub chat_timeline {
         close $cfh;
     }
     # the groups: consecutive lines of one call; the old lines (no group) are one compact-like group
-    my @groups;
+    my (@groups, %old_full);
     for my $r (@lines) {
         my $a = delete $r->{archived};
         if (ref $a eq 'HASH' and defined $a->{g}) {
@@ -2516,9 +2518,10 @@ sub chat_timeline {
             } else {
                 push @groups, {how => 'compact', legacy => 1, msgs => [$r]};
             }
+        } elsif (is_tool_result($r)) {
+            $old_full{message_sig($r)} = $r; # not shown by itself: the full output of a pruned one in the chat
         }
     }
-    my $chat = eval {[load_messages("$dir/chat")]} // [];
     push @groups, {how => 'chat', msgs => $chat};
 
     my (@list, %dup, %sig_at, $pending);
@@ -2566,7 +2569,7 @@ sub chat_timeline {
                         last;
                     }
                 } else {
-                    $add->($m, $sig, $i);
+                    $add->($old_full{$sig} // $m, $sig, $i);
                 }
             } else { # compact, or the old lines
                 if ($dup{$sig}) {
@@ -2800,11 +2803,32 @@ sub undo_compaction {
     return 1;
 }
 
+# The last exchange that the archive shows goes back into the chat, after the note: for an archive of before 2026-12-30 that does
+# not say which lines the last compaction took (undo_compaction). The summary stays. Returns 1, or 0 when there is none.
+sub last_exchange_back {
+    my @msgs = load_messages();
+    my ($at) = grep {is_context_note($msgs[$_])} reverse 0 .. $#msgs;
+    return 0 unless defined $at;
+    my $file  = "$AI_SESSION_DIR/chat.archive";
+    my @lines = grep {m/\S/} split /\n/, slurp($file) // '';
+    my @r     = map {eval {$::JSON->decode($_)} // {}} @lines;
+    # what a compaction took: not what a revert, a redo or a restart did, and not the originals of what was pruned
+    my @shown = grep {ref $r[$_]{archived} ne 'HASH' or ($r[$_]{archived}{how} // '') eq 'compact'} 0 .. $#r;
+    my ($q) = grep {is_user_input($r[$_])} reverse @shown;
+    return 0 unless defined $q;
+    my %out = map {($_ => 1)} grep {$_ >= $q} @shown;
+    my @back = map {my %m = %{$r[$_]}; delete $m{archived}; \%m} grep {$out{$_} and !is_context_note($r[$_])} 0 .. $#r;
+    write_messages(@msgs[0 .. $at], @back, @msgs[$at + 1 .. $#msgs]);
+    spew($file, join('', map {"$lines[$_]\n"} grep {!$out{$_}} 0 .. $#lines));
+    log::info("the last exchange of the archive is in the chat again: ".scalar(@back)." messages");
+    return 1;
+}
+
 # the chat with the last question of the user in it: a compaction that took it away is taken back first
 sub messages_with_question {
     my @msgs = load_messages();
     while (!grep {is_user_input($_)} @msgs) {
-        last unless undo_compaction();
+        last unless undo_compaction() or last_exchange_back();
         @msgs = load_messages();
     }
     return @msgs;

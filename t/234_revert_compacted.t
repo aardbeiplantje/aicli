@@ -83,8 +83,20 @@ fresh(ctx_note('x'), a_('end'));
 put('chat.archive', q_('other'), a_('a1'), q_('q2'));
 put('compactions', {how => 'summarized 3 older messages', time => 1});
 ui::_rewind(1);
-is(chat(), 's NOTE end', 'an old archive that does not say where it starts: the chat stays');
-is($events[-1][0], 'failed', 'and it is said');
+is(chat(), 's NOTE', 'an old archive that does not say where it starts: the last exchange goes, the summary stays');
+is(shown(), 'other a1', 'and the page does not show it any more');
+ui::_rewind(1);
+is(shown(), '', 'the next one goes too');
+ui::_rewind(1);
+is($events[-1][0], 'failed', 'then nothing is left, and it is said');
+
+# old reverts are no part of a chat with no note, though it was compacted once (the page showed them, and no revert could take them out)
+fresh(q_('now'), a_('yes'));
+put('chat.archive', q_('reverted long ago'), a_('r'));
+put('compactions', {how => 'summarized 3 older messages', time => 1});
+is(shown(), 'now yes', 'an old revert is not shown');
+ui::_rewind(1);
+is(shown(), '', 'after the revert of the last exchange the page is empty');
 
 # a redo of such a question: its answer goes, the question is asked again
 {

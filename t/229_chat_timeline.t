@@ -128,8 +128,10 @@ the summary'), msg(user => 'second question'), msg(assistant => 'second answer')
     is_deeply([texts(ai::chat_timeline($d))], ['now'], "old lines: left out without a compactions file");
 
     put("$d/compactions", $J->encode({how => 'summarized 2 older messages', time => 1})."\n");
-    is_deeply([texts(ai::chat_timeline($d))], [$LONG, 'old answer', 'now'], "old lines: one compact-like sequence with a compactions file");
-    is_deeply([map {$_->{compacted} ? 1 : 0} ai::chat_timeline($d)], [0, 0, 0], "old lines: no mark without a note");
+    is_deeply([texts(ai::chat_timeline($d))], ['now'], "old lines: left out with no note in the chat (a revert took them out)");
+    put("$d/chat", msg(user => '[Summary of the conversation so far, w]'), msg(user => 'now'));
+    is_deeply([texts(ai::chat_timeline($d))], [$LONG, 'old answer', 'now'], "old lines: one compact-like sequence with a compactions file and a note");
+    is_deeply([map {$_->{compacted} ? 1 : 0} ai::chat_timeline($d)], [0, 0, 1], "old lines: the mark is where the note is");
 }
 {
     my $d = fresh();
