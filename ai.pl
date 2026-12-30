@@ -341,6 +341,12 @@ if($::ENROLL){
 if($::AGENT){
     # a remote agent: it asks the broker for jobs and runs them, until ctrl-C or TERM
     require remote_agent;
+    # the restart level (AI_AGENT_RESTART: 1 detached, 2 in agent.sh's loop, which also updates) and the automatic
+    # update (AI_AGENT_AUTO_UPDATE=0 turns it off); the agent's state directory keeps restart.last
+    my $level = $::ORIG_ENV{AI_AGENT_RESTART} // '';
+    $remote_agent::RESTART_LEVEL = $level =~ m/\A[12]\z/ ? 0 + $level : 0;
+    $remote_agent::AUTO_UPDATE = (($::ORIG_ENV{AI_AGENT_AUTO_UPDATE} // '') eq '0') ? 0 : 1;
+    $remote_agent::STATE_DIR = $BASE_DIR;
     # the broker, name and token: the options, else the enrollment's file
     my $saved = remote_agent::load_credentials("$BASE_DIR/agent.json") // {};
     my $url   = $::AGENT->{url}   // $saved->{url};
@@ -349,9 +355,11 @@ if($::AGENT){
     die "--agent needs a broker (--broker URL, or an enrollment: --enroll)\n" unless length($url // '');
     die "--agent needs a name (--name, or an enrollment)\n" unless length($name // '');
     die "--agent needs its token (an enrollment, --token or AI_AGENT_TOKEN)\n" unless length($token // '');
+    # restart: announced only with the chat's control mailbox (a --no-chat agent has none, so it announces 0)
     my $agent = remote_agent->new(url => $url, name => $name,
         work => $::AGENT->{work}, token => $token,
         pin => $::AGENT->{pin}, tools => $::AGENT->{tools},
+        restart => ($::AGENT->{chat} ? $remote_agent::RESTART_LEVEL : 0), auto_update => $remote_agent::AUTO_UPDATE,
         project => $::AGENT->{project}, work_given => $::AGENT->{work_given}, fallback => "$BASE_DIR/work");
     my $chat_home;
     if ($::AGENT->{chat}) {
@@ -378,7 +386,8 @@ if($::AGENT){
     $agent->start();
     $chat_home->start() if $chat_home;
     loop::run(sub { !$::LOOP });
-    exit 0;
+    # 75: the agent asked for a restart, 76 for an update (agent.sh starts it again); 0 otherwise
+    { no warnings 'once'; exit $remote_agent::EXIT; }
 }
 ai::chat_setup($BASE_DIR);
 if($::TUNNEL_HOST){
@@ -1366,6 +1375,19 @@ The bound project (see C<--project>) when that option is not given. Empty or uns
 
 The agent's own state directory. C<agent.sh> gives each directory its own C<AI_DIR> several levels deep
 (under the agent's home volume), so two directories never share an agent file or a session.
+
+=item B<AI_AGENT_RESTART>
+
+Set by F<agent.sh> for C<--agent>: C<2> in its foreground loop (the agent can restart and update), C<1> detached
+(docker starts the same container again: restart only), empty or C<0> none. The agent announces it to the broker
+with its chat. Without it a restart request is refused in the audit lines. The exit code of C<--agent>: C<75> when
+the agent asked for a restart, C<76> for an update (F<agent.sh> then starts it again; an update fetches and builds
+the newest version first), C<0> when it was stopped by ctrl-C or TERM.
+
+=item B<AI_AGENT_AUTO_UPDATE>
+
+C<0> when the server must not update this agent by itself (C<agent.sh --no-auto-update>). Announced to the broker
+as C<auto_update: false>; the server asks an older agent to update itself otherwise (see README.md).
 
 =item B<AI_AGENT_WORK>
 

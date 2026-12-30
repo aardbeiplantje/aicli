@@ -7563,6 +7563,19 @@ EOb
         # only in the web interface, for a chat of an account's project, and not from a helper
         available => sub {($ai::HELPERS and !$ai::IN_AGENT and $ai::IS_HELPER eq '') ? 1 : 0},
     },
+    restart_agent => {
+        job => 1, # a job (package jobs): the call answers when the agent is back (or refuses at once)
+        description => "restart the agent program on a machine of the user (not this server, and not the machine itself): for example after its image was updated, or when it misbehaves. Use it only when the user asks for it. With update yes the machine fetches the newest version and rebuilds the agent's image first (it takes minutes). A session or helper that runs there is ended by a restart, unless force is yes: then a busy agent is restarted anyway",
+        syntax => "///RESTART_6d2a+EO_1a4c+EO_7e90+EO_c3b2\n{{machine}}\nEO_1a4c[LENGTH({{machine}})]\n{{force}}\nEO_7e90[LENGTH({{force}})]\n{{update}}\nEO_c3b2[LENGTH({{update}})]\nRESTART_6d2a",
+        properties  => {
+            "machine" => {type => "string", description => "Optional: an agent's name (or a unique part of it, or a tag). Empty: the agent this chat runs on, else the one connected agent"},
+            "force"   => {type => "string", description => "yes to restart it even while a session or a helper runs there; empty for no"},
+            "update"  => {type => "string", description => "yes: the machine fetches the newest version and rebuilds the agent's image first; empty for no"},
+        },
+        required => [],
+        # the same as the helper tool: in the web interface, for a chat of an account's project, and not from a helper
+        available => sub {($ai::HELPERS and !$ai::IN_AGENT and $ai::IS_HELPER eq '') ? 1 : 0},
+    },
     helpers => {
         description => "look up, without giving any work: which machines are connected and what they have, and what each helper is doing or did before (its state, last task and report). With a name: its last three tasks with their reports, for a question about what it found or why something failed. With a search text too: the lines of its history that contain the text. To have something done, call helper directly, not this first",
         syntax => "///HELPERS_c41d+EO_9f02+EO_4b6e\n{{name}}\nEO_9f02[LENGTH({{name}})]\n{{search}}\nEO_4b6e[LENGTH({{search}})]\nHELPERS_c41d",
@@ -11307,6 +11320,34 @@ sub helper_3e8a {
             ui::publish(helper => $req);
         },
         # the report (or the error) is the job's result; an error ends the job as a failure
+        finish => sub {
+            my ($r) = @_;
+            die "$r->{error}\n" if ref $r eq 'HASH' and defined $r->{error};
+            return ref $r eq 'HASH' ? $r->{text} : $r;
+        },
+        cancel => sub {
+            delete $HELPER_WAIT{$id};
+            ui::publish(helper => {op => 'cancel', id => $id});
+        },
+    }, 'tools::job');
+}
+
+# restart_agent {machine, force, update}: restarts an agent of the user (update: fetches and builds the newest version first);
+# the master answers when the agent is back, as the helper tool's job does
+sub restart_6d2a {
+    my ($t_args) = @_;
+    my $machine = utils::trim(ai::to_text($t_args->[0]));
+    my $force = utils::trim(ai::to_text($t_args->[1]));
+    my $update = utils::trim(ai::to_text($t_args->[2]));
+    my $id = _helper_id();
+    my $req = {op => 'restart', id => $id, (length $machine ? (machine => $machine) : ()),
+        force => ($force =~ m/\A(?:yes|y|true|1)\z/i ? 1 : 0), update => ($update =~ m/\A(?:yes|y|true|1)\z/i ? 1 : 0)};
+    return bless({
+        start => sub {
+            my ($done, $note) = @_;
+            $HELPER_WAIT{$id} = {done => $done, note => $note};
+            ui::publish(helper => $req);
+        },
         finish => sub {
             my ($r) = @_;
             die "$r->{error}\n" if ref $r eq 'HASH' and defined $r->{error};

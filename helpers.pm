@@ -47,6 +47,14 @@ our %TALK_AT;  # helper session => when its turn without a task started
 our %DELETING; # helper session => 1 while the page deletes it (ui.pm _delete_helper): not listed, not a task's helper
 our %BACK;     # "helper\0tid" => the task whose files are fetched for its chat (their callback is told when it is deleted)
 
+# --- automatic updates (the server updates older agents; see the README, "Restarts and updates") -----------------------
+our $COMMIT_RX = qr/\A[0-9a-f]{7,40}(?![0-9a-z])/;   # a version starts with its commit
+our $AUTO_TICK = 60;        # seconds between the checks (the first one 60 s after the master's start)
+our %AUTO_FLIGHT;           # account => the automatic update in flight (its restart record, see _start_restart)
+our %AUTO_SEEN;             # agent => 1 when its update was wanted at the last check too
+our %AUTO_FAILED;           # agent => the server version of its failed automatic update (the helpers list says so)
+our %AUTO_STOP;             # account => the server version whose automatic updates stopped (after a failure)
+
 sub timeout_limit {
     my $n = $::ORIG_ENV{AI_HELPER_TIMEOUT};
     return defined $n && $n =~ m/\A\d+\z/ && $n > 0 ? 0 + $n : 7200;
@@ -90,6 +98,8 @@ sub _short {
     my @tags = @{$a->{tags} // []};
     my @w = ($a->{online} ? 'connected' : 'not connected');
     push @w, @{$ab->{gpu} // []};
+    push @w, _version_words($a, $ab);
+    push @w, 'automatic update failed' if (($AUTO_FAILED{$a->{name} // ''} // '') eq (utils::version() // ''));
     push @w, "$ab->{cores} cores" if defined $ab->{cores};
     push @w, "$ab->{memory_gb} GB" if defined $ab->{memory_gb};
     my $os = _os_short($ab->{os});
@@ -99,6 +109,21 @@ sub _short {
     push @w, "has the checkout of $a->{project}"
         if defined $a->{project} and defined $project and length $project and $a->{project} eq $project;
     return join(', ', @w);
+}
+
+# the agent's version (about.version, its commit first) against the server's: another version is said, and a detached
+# agent (restart 1) says that it does not update itself
+sub _version_words {
+    my ($a, $ab) = @_;
+    my $v = $ab->{version} // '';
+    return () unless length $v;
+    my @w = ("version ".((split ' ', $v)[0]));
+    my $server = utils::version() // '';
+    if (((split ' ', $v)[0] // '') ne ((split ' ', $server)[0] // '')) {
+        push @w, "another version than the server ($server)";
+        push @w, "does not update itself: it runs detached" if ($a->{restart} // 0) == 1;
+    }
+    return @w;
 }
 
 # the machines as the page and the model read them: this server, then the agents of the account
@@ -299,6 +324,319 @@ sub _typed {
     return ai::is_user_input($m) && _text_of($m) !~ m/\A\[helper task / ? 1 : 0;
 }
 
+# --- restarts of an agent (the restart_agent tool; remote_chat.pm request_restart, remote_agent.pm restart_request) ----------
+# The chat asks for a restart (or an update: update yes) of one of its account's agents. The agent is asked through its
+# control mailbox, and the answer is the job's result once the agent is back (its start is later than the one before).
+# A chat on the agent itself is answered at once, and the restart comes when its turn is over (restart_after_turn).
+
+our $RESTART_BACK = 150;    # seconds an agent may take to come back after a restart
+our $UPDATE_BACK  = 2700;   # seconds an agent may take to come back after an update (its running job, at most 10 minutes, and a build)
+our $CHECK_EVERY  = 3;      # seconds between the checks of an agent's start
+our %RESTARTING;            # agent name => 1 while its restart (or update) is asked and not yet back
+our %RESTART_WAIT;          # "asker\0id" => the restart of a chat's job while it waits (cancel stops the waiting)
+our %RESTART_LATER;         # asking session => {agent, update, account}: the restart when its turn is over
+
+sub _restart {
+    my ($asker, $id, $req) = @_;
+    return _fail($asker, $id, "a helper starts no helper and restarts no agent") if defined record($asker);
+    my ($rel, $account) = _account_of($asker);
+    return _fail($asker, $id, "restarting an agent is for the projects of an account") unless defined $account;
+    my $given = $req->{machine};
+    return _fail($asker, $id, "the machine is a word") if defined $given and ref $given;
+    my $update = $req->{update} ? 1 : 0;
+    my $force = $req->{force} ? 1 : 0;
+    my $asker_place = ui::_agent_of_project($rel) // '';
+    _with_agents($account, sub {
+        my ($agents, $why) = @_;
+        return _fail($asker, $id, "the agents of the account cannot be asked now: $why") unless defined $agents;
+        my ($place, $err) = _restart_place($given, $agents, $asker_place);
+        return _fail($asker, $id, $err) unless defined $place;
+        my ($a) = grep {$_->{name} eq $place} @$agents;
+        my $refused = _restart_check($a, $update);
+        return _fail($asker, $id, $refused) if defined $refused;
+        return _fail($asker, $id, "a restart of $place is under way: wait for it") if $RESTARTING{$place};
+        my $own = $place eq $asker_place ? 1 : 0;   # the chat's own turn is not busy: it ends after the answer
+        unless ($force) {
+            my @busy = _busy_on($account, $place, $own ? $asker : undef);
+            return _fail($asker, $id, "$place is busy (".join(', ', @busy).") and a restart would end them: wait for them, or ask again with force")
+                if @busy;
+        }
+        if ($own) {
+            $RESTART_LATER{$asker} = {agent => $place, update => $update, account => $account};
+            _reply($asker, {helper_result => {id => $id, text => "$place ".($update ? 'updates itself and ' : '')."restarts when this answer is over"}});
+            log::audit("restart of $place asked by $asker: after its turn");
+            return;
+        }
+        _start_restart($asker, $id, $account, $a, $update);
+    });
+    return;
+}
+
+# the agent a restart is asked of: the named one (a word), else the chat's own, else the one connected agent. Returns
+# (name) or (undef, why). This server is never restarted from here.
+sub _restart_place {
+    my ($given, $agents, $asker_place) = @_;
+    my $word = machine_word($given);
+    if (defined $word) {
+        my ($place, $why) = named_place($word, $agents);
+        return (undef, $why) unless defined $place;
+        return (undef, "this server is deployed, not restarted from here") if $place eq '';
+        return ($place);
+    }
+    return ($asker_place) if length $asker_place;
+    my @c = grep {$_->{online}} @$agents;
+    return (undef, "no agent is connected: start one with ai.pl --agent") unless @c;
+    return (undef, "several machines are connected: name one with machine (".join(', ', map {$_->{name}} @c).")") if @c > 1;
+    return ($c[0]{name});
+}
+
+# why an agent cannot be restarted (undef when it can)
+sub _restart_check {
+    my ($a, $update) = @_;
+    return "the agent is not known to the broker: start it with ai.pl --agent" unless $a;
+    my $name = $a->{name};
+    return "the agent $name is not connected now: start it with ai.pl --agent" unless $a->{online};
+    return "the agent $name was started without agent.sh of this version (no restart): stop it and start it once with the new agent.sh"
+        unless ($a->{restart} // 0) > 0;
+    return "the agent $name runs detached, and a detached agent does not update itself: agent.sh --stop, then start it without -d (in tmux or as a service)"
+        if $update and $a->{restart} < 2;
+    return undef;
+}
+
+# the names of what runs on an agent of the account: the chats' sessions with a busy worker there, the helper tasks running
+# or waiting there ($except: a session that is not counted)
+sub _busy_on {
+    my ($account, $place, $except) = @_;
+    my @names;
+    for my $s (sort keys %ui::worker) {
+        next if defined $except and $s eq $except;
+        my $w = $ui::worker{$s} or next;
+        next unless ($w->{remote} // '') eq $place and $w->{busy};
+        my (undef, $acct) = _account_of($s);
+        next unless defined $acct and $acct eq $account;
+        push @names, _name_of($s);
+    }
+    my %helpers = map {($_ => 1)} (keys %RUN, keys %QUEUE);
+    for my $h (sort keys %helpers) {
+        next unless place_of($h) eq $place;
+        my (undef, $acct) = _account_of($h);
+        next unless defined $acct and $acct eq $account;
+        push @names, "helper "._name_of($h);
+    }
+    return @names;
+}
+
+# the restart itself: the host of the account must run (its token makes the control mailbox's writes), the request is
+# written to the agent's control mailbox, and the wait for the agent's start begins
+sub _start_restart {
+    my ($asker, $id, $account, $a, $update, %extra) = @_;
+    my $place = $a->{name};
+    ui::_host_for($account, sub {
+        my ($why) = @_;
+        if (defined $why) {
+            $extra{on_done}->(undef, $why) if $extra{on_done};   # no request was sent: the caller ends its flight
+            return _fail($asker, $id, "the agent $place cannot be asked: $why");
+        }
+        my $rec = {agent => $place, update => $update, asker => $asker, id => $id, account => $account,
+            t0 => Time::HiRes::time(), started => ($a->{started} // 0), version => ($a->{about}{version} // ''),
+            deadline => time() + ($update ? $UPDATE_BACK : $RESTART_BACK), on_done => $extra{on_done}};
+        $extra{on_rec}->($rec) if $extra{on_rec};
+        $RESTARTING{$place} = 1;
+        $RESTART_WAIT{"$asker\0$id"} = $rec if defined $asker and defined $id;
+        remote_chat::request_restart(url => $ui::AGENT_URL, token => $ui::HOST{$account}{token}, agent => $place, update => $update);
+        log::audit(($update ? "update" : "restart")." of $place asked by ".($asker // 'a chat turn'));
+        _progress_line($rec, $update ? "updating $place: the newest version is built there, this can take minutes"
+            : "restarting $place");
+        loop::timer($CHECK_EVERY, sub { _check_back($rec) });
+    });
+    return;
+}
+
+sub _progress_line {
+    my ($rec, $text) = @_;
+    return unless defined $rec->{asker} and defined $rec->{id};
+    _reply($rec->{asker}, {helper_progress => {id => $rec->{id}, text => substr($text, 0, $PROGRESS_CHARS)}});
+    return;
+}
+
+# the agent's start is later than the one before, and it is online: back. The deadline ends the wait.
+sub _check_back {
+    my ($rec) = @_;
+    ui::_agents_of($rec->{account}, sub {
+        my ($agents) = @_;
+        my ($a) = $agents ? grep {$_->{name} eq $rec->{agent}} @$agents : ();
+        if ($a and $a->{online} and ($a->{started} // 0) > $rec->{started}) {
+            return _restart_done($rec, $a);
+        }
+        return _restart_done($rec, undef) if time() >= $rec->{deadline};
+        loop::timer($CHECK_EVERY, sub { _check_back($rec) });
+    });
+    return;
+}
+
+# the end of a restart: the result of the job (unless its wait was cancelled), the agent is free again
+sub _restart_done {
+    my ($rec, $a) = @_;
+    delete $RESTARTING{$rec->{agent}};
+    $rec->{on_done}->($rec, $a) if $rec->{on_done};
+    delete $RESTART_WAIT{"$rec->{asker}\0$rec->{id}"} if defined $rec->{asker} and defined $rec->{id};
+    my $secs = int(Time::HiRes::time() - $rec->{t0} + 0.5);
+    my $name = $rec->{agent};
+    my $old = $rec->{version};
+    my ($msg, $err);
+    if (!$a) {
+        $err = $rec->{update}
+            ? "$name did not come back in ".int($UPDATE_BACK / 60)." minutes after its update: agent.sh's output on the machine shows why"
+            : "$name did not come back in $RESTART_BACK s: agent.sh's output on the machine shows why";
+    } elsif ($rec->{update}) {
+        my $new = $a->{about}{version} // '';
+        if (((split ' ', $new)[0] // '') eq ((split ' ', $old)[0] // '')) {
+            $msg = "$name is back with the same version $new: nothing newer, or the update failed (agent.sh's output on the machine says which)";
+        } else {
+            $msg = "$name updated from $old to $new in $secs s";
+        }
+    } else {
+        $msg = "$name restarted in $secs s, version ".($a->{about}{version} // 'unknown');
+    }
+    log::audit("restart of $name: ".($err // $msg));
+    return unless defined $rec->{asker} and defined $rec->{id} and !$rec->{cancelled};
+    _reply($rec->{asker}, {helper_result => {id => $rec->{id}, defined $err ? (error => $err) : (text => $msg)}});
+    return;
+}
+
+# --- the automatic updates: the server asks an older agent to update itself, one try per agent and server version -------
+
+# the account's projects, from the directory of the projects: an account with a project is asked (see auto_update_tick)
+sub _accounts {
+    my %seen;
+    for my $p (glob("$ai::ROOT/*/*")) {
+        next unless -d $p;
+        my ($acct) = $p =~ m{\A\Q$ai::ROOT\E/([^/]+)/[^/]+\z} or next;
+        next unless $acct =~ m/\A[A-Za-z0-9][A-Za-z0-9_]{0,95}\z/;
+        $seen{$acct} = 1;
+    }
+    return sort keys %seen;
+}
+
+# is an agent's automatic update in flight (a restart of its account's agent asked by the server)?
+sub auto_updating {
+    my ($agent) = @_;
+    return 0 unless defined $agent and length $agent;
+    for my $f (values %AUTO_FLIGHT) { return 1 if $f->{agent} eq $agent }
+    return 0;
+}
+
+# the file of the automatic updates: {account => {agents => {name => {server, at}}, stopped => server version}}, in BASE_DIR.
+# undef when it cannot be read as that (then nothing is asked: the file is kept as it is)
+sub _auto_read {
+    my $file = "$ai::BASE_DIR/auto-update.json";
+    return {} unless -e $file;
+    open(my $fh, '<', $file) or return undef;
+    my $text = do { local $/; <$fh> };
+    close($fh);
+    my $d = eval { $JSON->decode($text // '') };
+    return ref($d) eq 'HASH' ? $d : undef;
+}
+
+# written atomically and checked: 1, or undef (the reason is logged)
+sub _auto_write {
+    my ($d) = @_;
+    my $file = "$ai::BASE_DIR/auto-update.json";
+    my $tmp = "$file.tmp$$";
+    open(my $fh, '>', $tmp) or return log_fail("cannot write $tmp: $!");
+    my $wrote = print {$fh} $JSON->encode($d);
+    my $closed = close($fh);
+    unless ($wrote and $closed) { unlink($tmp); return log_fail("cannot write $tmp: $!") }
+    unless (rename($tmp, $file)) { my $e = $!; unlink($tmp); return log_fail("cannot rename $tmp to $file: $e") }
+    return 1;
+}
+
+sub log_fail { my ($why) = @_; log::error("automatic update: $why"); return undef }
+
+# an agent whose update is wanted now: connected, restart 2 (it can update), auto_update on, a version it announced whose
+# commit (its first word) is not the server's
+sub _auto_wanted {
+    my ($a, $sc) = @_;
+    return 0 unless $a->{online} and ($a->{restart} // 0) == 2 and ($a->{auto_update} // 1);
+    my $v = $a->{about}{version} // '';
+    return 0 unless $v =~ $COMMIT_RX;   # not known: not older either
+    return 0 if ((split ' ', $v)[0] // '') eq $sc;
+    return 1;
+}
+
+# the timer of the checks (ui.pm): each account with a project, one agent at a time
+sub auto_update_tick {
+    my $server = utils::version() // '';
+    my $sc = (split ' ', $server)[0] // '';
+    return unless $sc =~ $COMMIT_RX;
+    for my $acct (_accounts()) {
+        ui::_agents_of($acct, sub {
+            my ($agents) = @_;
+            _auto_account($acct, $agents, $server) if defined $agents;
+        });
+    }
+    return;
+}
+
+sub _auto_account {
+    my ($acct, $agents, $server) = @_;
+    return if defined $AUTO_STOP{$acct} and $AUTO_STOP{$acct} eq $server;
+    return if $AUTO_FLIGHT{$acct};   # the first one is still updating: the next is asked when it is back or its time is over
+    my $sc = (split ' ', $server)[0] // '';
+    for my $a (sort {$a->{name} cmp $b->{name}} @$agents) {
+        my $name = $a->{name};
+        my $ok = _auto_wanted($a, $sc) && !$RESTARTING{$name} && !_busy_on($acct, $name, undef) ? 1 : 0;
+        my $seen = $AUTO_SEEN{$name} // 0;   # wanted at the last check too
+        $AUTO_SEEN{$name} = $ok;
+        next unless $ok and $seen;
+        my $file = _auto_read();
+        if (!defined $file) {
+            log::error("automatic update: $ai::BASE_DIR/auto-update.json cannot be read: no update is asked");
+            return;
+        }
+        my $acct_rec = $file->{$acct} //= {};
+        next if (($acct_rec->{agents}{$name}{server} // '') eq $server);   # asked before for this server version: once only
+        $acct_rec->{agents}{$name} = {server => $server, at => time()};
+        my $written = _auto_write($file);
+        return unless $written;   # the request is not sent when its record is not kept
+        log::audit("automatic update of $name (account $acct) asked: the server is $server");
+        $AUTO_FLIGHT{$acct} = {agent => $name};
+        _start_restart(undef, undef, $acct, $a, 1, on_rec => sub { $AUTO_FLIGHT{$acct}{rec} = $_[0] }, on_done => sub {
+            my ($rec, $new) = @_;
+            delete $AUTO_FLIGHT{$acct};
+            return log::audit("automatic update of $name not asked: the host of $acct is not up ($new)") if !$rec;
+            my $old_sc = ((split ' ', $rec->{version} // '')[0] // '') if $rec;
+            my $back_same = $new && (((split ' ', $new->{about}{version} // '')[0] // '') eq ($old_sc // '\0'));
+            if (!$new or $back_same) {
+                $AUTO_STOP{$acct} = $server;
+                $AUTO_FAILED{$name} = $server;
+                log::error("automatic update of $name failed: ".($new ? "it came back with the version it had" : "it did not come back")
+                    .": the automatic updates of account $acct stop for server version $server");
+            } else {
+                delete $AUTO_FAILED{$name};
+                log::audit("automatic update of $name done");
+            }
+        });
+        return;   # one per account at a time
+    }
+    return;
+}
+
+# a restart asked of a chat's own agent: when that chat's turn is over (ui.pm, _apply_pending). The job was answered
+# already, so nothing is replied; the account's current agent start is looked up for the wait.
+sub restart_after_turn {
+    my ($asker) = @_;
+    my $r = delete $RESTART_LATER{$asker} or return;
+    _with_agents($r->{account}, sub {
+        my ($agents) = @_;
+        my ($a) = $agents ? grep {$_->{name} eq $r->{agent}} @$agents : ();
+        my $refused = _restart_check($a, $r->{update});
+        return log::audit("restart of $r->{agent} after the turn of $asker: $refused") if defined $refused;
+        _start_restart(undef, undef, $r->{account}, $a, $r->{update});
+    });
+    return;
+}
+
 # --- the events of the workers (ui.pm, _worker_event) -----------------------------------------------------------------
 
 sub _reply {
@@ -317,9 +655,10 @@ sub from_worker {
     return log::audit("session $asker: a helper request without a valid id is refused")
         unless defined $id and !ref $id and $id =~ $ID_RX;
     return _reply($asker, {helper_result => {id => $id, error => "the helper request is not known: $op"}})
-        unless $op =~ m/\A(?:task|list|cancel)\z/;
+        unless $op =~ m/\A(?:task|list|cancel|restart)\z/;
     return _cancel($asker, $id) if $op eq 'cancel';
     return _list($asker, $id, $req) if $op eq 'list';
+    return _restart($asker, $id, $req) if $op eq 'restart';
     return _task($asker, $id, $req);
 }
 
@@ -842,6 +1181,11 @@ sub worker_gone {
 # starts when it has ended: see check)
 sub _cancel {
     my ($asker, $id) = @_;
+    # a restart that waits for its agent: the waiting stops (the restart itself goes on)
+    if (my $w = delete $RESTART_WAIT{"$asker\0$id"}) {
+        $w->{cancelled} = 1;
+        return;
+    }
     my $rec = $BY{"$asker\0$id"} or return;
     my $s = $rec->{helper};
     if ($rec->{state} eq 'queued') {

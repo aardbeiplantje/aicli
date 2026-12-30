@@ -685,6 +685,24 @@ and the tags (`regular` for bash). `agent.sh --project NAME` binds the directory
 (`--no-project` forgets it). `agent.sh -d` runs the agent detached (it restarts by itself) and
 `agent.sh --stop` stops and removes its container. `agent.sh -h` has the rest.
 
+Restarts and updates (the chat's `restart_agent` tool): the agent exits with 75 to be
+restarted, or with 76 to be updated. In the foreground `agent.sh` starts it again with the same arguments: an update
+first fetches the newest commit of the project into its own clone (`src/` in `agent.sh`'s config directory, the address from `AICLI_REPO` or
+the bake file's default), builds the agent's image from that commit, and runs that clone's `agent.sh` with the original
+arguments (without `--build`, `--update` and the enrollment token). A failed update is one line, and the agent starts
+again as it was. `agent.sh` uses a private copy of `pods/` and itself for each start, so a file the agent changes is
+never run. The old image is removed after an update when no other tag has it. A detached agent (`-d`) restarts with
+docker's restart policy and does not update.
+
+The server updates an older agent by itself, on by default (`ui.pm` checks each minute, `helpers.pm`
+`auto_update_tick`): an agent that is connected, can update (restart 2), is not switched off, and runs another commit
+than the server's, with no session or helper task busy there, is asked to update, one agent of an account at a time.
+Each agent is asked once per server version (the record is `auto-update.json` in the master's state directory, written
+before the request); an update that does not bring it back, or brings back the same commit, stops the automatic updates of
+that account for this server version (the `helpers` list says "automatic update failed"). A session open on the agent ends
+with a note that it goes on after the update. `agent.sh --no-auto-update` keeps an agent out of that (`--auto-update` puts it
+back); the choice is kept for the directory.
+
 The agents keep their state in one docker volume per image, `aicli-agent-<flavor>` (the device images install
 programs in the home, so the flavors do not share one), each directory in its own folder of it. Each directory's
 container gets `/work` (the directory) and `AI_AGENT_WORK=/work`.
@@ -808,6 +826,15 @@ In the web interface the chat has two tools, for a project of an account with a 
 `remote_list` (the account's agents, connected or not, and their tools) and `remote_call` (the agent,
 the tool, the arguments as a JSON object). The session picks the agent on each call. The output of a
 call is the result (cut at 64 KB); an exit code other than 0 is an error with the output.
+
+### Restarts and updates of an agent
+
+The chat's `restart_agent` tool restarts an agent of the user (not the machine, and not this server): `machine` names it
+(else the agent the chat runs on, else the one connected agent), `force yes` restarts it while a session or a helper runs
+there, and `update yes` makes the machine fetch and build the newest version first (minutes). The answer comes when the
+agent is back: its version, or why it is not. A restart waits for the agent's running job (60 seconds at most, 10 minutes before an update). A session
+on the agent ends with its usual message. An agent started without the new `agent.sh` cannot be restarted: stop it and
+start it once. The `helpers` list says each agent's version, and when it is another version than the server's.
 
 ### Helpers
 

@@ -42,12 +42,27 @@ write_file("$bin/docker", <<'SH', 0755);
 S="$AICLI_STUB"
 { for a in "$@"; do printf '%s\001' "$a"; done; printf '\n'; } >> "$S/calls" || exit 1
 case "$1" in
-    info|image|buildx) exit 0 ;;
+    info) exit 0 ;;
+    image)
+        # the image ids: stub/image_id is the tag's image, stub/tags_ID the number of tags of an image
+        if [ "$2" = rm ]; then [ -e "$S/rm_fail" ] && exit 1; exit 0; fi
+        if [ "$2" = inspect ] && [ "$3" = -f ]; then
+            case "$4" in
+                '{{.Id}}') [ -e "$S/image_id" ] || exit 1; cat "$S/image_id"; exit 0 ;;
+                '{{len .RepoTags}}') if [ -e "$S/tags_$5" ]; then cat "$S/tags_$5"; else echo 0; fi; exit 0 ;;
+            esac
+        fi
+        exit 0 ;;
+    buildx)
+        echo "$AICLI_REF" > "$S/build_ref"
+        [ -e "$S/build_fail" ] && exit 1
+        [ -e "$S/build_id" ] && cp "$S/build_id" "$S/image_id"
+        exit 0 ;;
     volume)
         [ "$2" = inspect ] && [ -e "$S/volumes/$3" ] && exit 0
         exit 1 ;;
     container)
-        if [ "$2" = inspect ] && [ -e "$S/containers/$5" ]; then cat "$S/containers/$5"; exit 0; fi
+        if [ "$2" = inspect ] && [ -e "$S/containers/${*: -1}" ]; then cat "$S/containers/${*: -1}"; exit 0; fi
         exit 1 ;;
     stop)
         [ -e "$S/containers/$2" ] || exit 1
@@ -57,7 +72,40 @@ case "$1" in
     run)
         # the enrollment step (--machine-file) fails when stub/enroll_fail is there
         case " $* " in *" --machine-file "*) [ -e "$S/enroll_fail" ] && exit 1 ;; esac
+        # an agent's start (--agent) exits with the next code of stub/run_codes (0 when there is none)
+        case " $* " in
+            *" --agent "*)
+                if [ -s "$S/run_codes" ]; then
+                    code=$(head -n 1 "$S/run_codes"); tail -n +2 "$S/run_codes" > "$S/run_codes.new"; mv "$S/run_codes.new" "$S/run_codes"
+                    exit "$code"
+                fi ;;
+        esac
         exit 0 ;;
+esac
+exit 0
+SH
+# the stand-in git: clone and fetch from stub/remote (an agent.sh and pods/ fixture), the commit is stub/commit;
+# stub/clone_fail and stub/fetch_fail make them fail. The options -C DIR and -c KEY=VALUE are taken off first.
+write_file("$bin/git", <<'SH', 0755);
+#!/bin/bash
+S="$AICLI_STUB"
+{ printf 'git\001'; for a in "$@"; do printf '%s\001' "$a"; done; printf '\n'; } >> "$S/calls" || exit 1
+dir=""
+while [ $# -gt 0 ]; do case "$1" in -C) dir=$2; shift 2 ;; -c) shift 2 ;; *) break ;; esac; done
+cmd=$1; shift
+args=(); for a in "$@"; do case "$a" in --quiet|--) ;; *) args+=("$a") ;; esac; done
+case "$cmd" in
+    clone)
+        [ -e "$S/clone_fail" ] && exit 1
+        target=${args[-1]}
+        mkdir -p "$target/.git" && cp -a "$S/remote/." "$target/" || exit 1 ;;
+    fetch)
+        [ -e "$S/fetch_fail" ] && exit 1
+        exit 0 ;;
+    rev-parse)
+        [ -e "$S/commit" ] || exit 1
+        cat "$S/commit" ;;
+    checkout) exit 0 ;;
 esac
 exit 0
 SH
@@ -523,6 +571,215 @@ reset_calls();
     mkdir($ok) or die "mkdir $ok: $!";
     run_script(script => $entry_sh, args => ['bash', '-c', 'true'], cwd => $proj, env => {%{base_env()}, AI_DIR => $ok});
     ok(!scalar(grep { $_->[0] eq 'sudo' } calls()), "a writable AI_DIR: sudo is not called");
+}
+
+# --- restarts (exit 75) and updates (exit 76): agent.sh starts the agent again ---
+sub set_codes { my ($text) = @_; write_file("$stub/run_codes", $text) }
+sub agent_runs { return grep {index_of($_, '--agent') >= 0 && index_of($_, '--machine-file') < 0} map {[@{$_}[1 .. $#$_]]} grep {$_->[0] eq 'run'} calls() }
+sub sid { return "$stub/$_[0]" }
+
+# a restart: 75 twice, then 0. The three starts are the same docker run (its arguments), in the foreground
+reset_calls(); set_codes("75\n75\n0\n");
+{
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 0, "75, 75, 0: the last exit is the exit code");
+    my @runs = agent_runs();
+    is(scalar(@runs), 3, "three agent starts");
+    is_deeply($runs[0], $runs[1], "the second start has the same arguments as the first");
+    is_deeply($runs[1], $runs[2], "the third start has the same arguments too");
+    my $n = () = $out =~ /asked for a restart: starting it again/g;
+    is($n, 2, "one line each time it is started again");
+    ok(has_pair($runs[0], '-e', 'AI_AGENT_RESTART=2'), "in the foreground the agent gets AI_AGENT_RESTART=2");
+}
+
+# a quick exit (less than the wait) waits first, and says so
+reset_calls(); set_codes("75\n0\n");
+{
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 1});
+    is($rc, 0, "a quick restart: exit 0 in the end");
+    like($out, qr/ran less than 1 s: waiting 1 s before it starts again/, "a quick agent waits, and says so");
+}
+
+# another code is this script's exit code, with one start
+reset_calls(); set_codes("3\n");
+{
+    my ($rc) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 3, "exit 3 of the agent: agent.sh exits 3");
+    is(scalar(agent_runs()), 1, "and it is not started again");
+}
+
+# detached (-d): no loop; the agent gets AI_AGENT_RESTART=1 and docker's restart policy does the rest
+reset_calls(); set_codes("75\n0\n");
+{
+    my ($rc) = agent($proj, ['-d'], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 75, "-d: the agent's code 75 is the exit of agent.sh (docker restarts the container)");
+    is(scalar(agent_runs()), 1, "-d: one start, no loop");
+    my ($run) = agent_runs();
+    ok(has_pair($run, '-e', 'AI_AGENT_RESTART=1'), "-d: AI_AGENT_RESTART=1");
+}
+unlink "$stub/run_codes";
+
+# the enrollment step is not restarted (it is not the agent): its exit is its own
+reset_calls(); set_codes("75\n");
+{
+    write_file("$stub/enroll_fail", "");
+    my ($rc) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 1, "a failed enrollment step is an error, not a restart");
+    unlink "$stub/enroll_fail";
+    ok(!scalar(agent_runs()), "and the agent is not started");
+    unlink "$stub/run_codes";
+}
+
+# the private copy: the checkout's pods/run.sh is rewritten by the first start and the agent exits 75; the second
+# start runs the copy made at the start, not the rewritten file
+{
+    my $ck = "$tmp/ck";
+    File::Path::make_path("$ck/pods") or die "make_path $ck: $!";
+    write_file("$ck/agent.sh", slurp_file($agent_sh), 0755);
+    write_file("$ck/pods/run.sh", <<'SH', 0755);
+#!/bin/bash
+echo "ORIGINAL $*" >> "$AICLI_STUB/rlog"
+if [[ " $* " == *" --agent "* ]] && [ ! -e "$AICLI_STUB/rewritten" ]; then
+    : > "$AICLI_STUB/rewritten"
+    printf '#!/bin/bash\necho REWRITTEN >> "$AICLI_STUB/rlog"\nexit 0\n' > "$CKRUN"
+    exit 75
+fi
+exit 0
+SH
+    write_file("$ck/pods/docker-bake.hcl", "variable \"AICLI_REPO\" {\n  default = \"https://github.com/aardbeiplantje/aicli\"\n}\n");
+    unlink "$stub/rlog", "$stub/rewritten";
+    my ($rc) = run_script(script => "$ck/agent.sh", args => [], cwd => $proj,
+        env => {%{base_env()}, AICLI_CONFIG => $cfg, CKRUN => "$ck/pods/run.sh", AGENT_RESTART_QUICK => 0});
+    is($rc, 0, "a checkout rewritten during a run: the start ends with the agent's code");
+    my $log = slurp_file("$stub/rlog");
+    my @orig = ($log =~ /ORIGINAL/g);
+    is(scalar(@orig), 3, "the restart runs the private copy, the original, each time (enrollment and two starts)");
+    unlike($log, qr/REWRITTEN/, "the rewritten file is never run");
+}
+
+# --- the update (exit 76): a stand-in git (stub/remote is the fixture of the clone) and docker
+sub slurp_file { my ($f) = @_; open(my $fh, '<', $f) or return ''; local $/; my $t = <$fh>; close($fh); return $t // '' }
+my $remote = "$stub/remote";
+File::Path::make_path("$remote/pods") or die "make_path $remote: $!";
+write_file("$remote/agent.sh", "#!/bin/bash\necho \"EXEC \$*\" >> \"\$AICLI_STUB/exec.log\"\necho \"DA=\$DOCKER_ARGS\" >> \"\$AICLI_STUB/exec.log\"\nexit 0\n", 0755);
+write_file("$remote/pods/run.sh", "#!/bin/bash\nexit 0\n", 0755);
+my $C1 = 'a' x 40;
+my $C2 = 'b' x 40;
+my $cfg_src = "$cfg/src";
+sub reset_update {
+    unlink glob("$stub/{run_codes,build_fail,build_id,image_id,clone_fail,fetch_fail,exec.log,build_ref,commit,tags_*}");
+    File::Path::remove_tree($cfg_src);
+    write_file("$stub/commit", "$C1\n");
+    write_file("$stub/image_id", "old1\n");
+    write_file("$stub/build_id", "new2\n");
+    write_file("$stub/tags_old1", "0\n");
+    unlink "$cfg/dirs/$id/version";
+}
+my $ORIG_DA = '-e X=1 -e Y=2';
+
+# the update: the clone is made, fetched, built from the commit, the exec runs its agent.sh with the original arguments
+reset_update(); reset_calls(); set_codes("76\n");
+{
+    my ($rc, $out) = agent($proj, ['--build', '--foo', '--enroll', $TOKEN, '--broker', $BROKER],
+        env => {AGENT_RESTART_QUICK => 0, DOCKER_ARGS => $ORIG_DA});
+    is($rc, 0, "an update: the new agent.sh ends the run");
+    ok(-f "$cfg_src/agent.sh" && -d "$cfg_src/.git", "the clone is made in the config's src");
+    my $ex = slurp_file("$stub/exec.log");
+    like($ex, qr/^EXEC --foo --broker \Q$BROKER\E$/m, "the original arguments, without --build, --enroll and its token");
+    unlike($ex, qr/\Q$TOKEN\E|--build/, "the token is gone, --build is not kept");
+    like($ex, qr/^DA=\Q$ORIG_DA\E$/m, "the environment is the same: DOCKER_ARGS is not added to twice");
+    is(slurp_file("$stub/build_ref") =~ s/\s+//gr, $C1, "the image is built from the fetched commit (AICLI_REF)");
+    is(slurp_file("$cfg/dirs/$id/version"), "$C1 new2\n", "the commit and the image of the update are kept for this directory");
+    my @clone = grep {$_->[0] eq 'git' && index_of($_, 'clone') >= 0} calls();
+    ok(@clone && grep({$_ eq 'https://github.com/aardbeiplantje/aicli'} @{$clone[0]}), "the default address is the bake file's");
+}
+
+# the address: AICLI_REPO wins over the bake file
+reset_update(); reset_calls(); set_codes("76\n0\n");
+{
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0, AICLI_REPO => 'https://example.invalid/fork'});
+    my @clone = grep {$_->[0] eq 'git' && index_of($_, 'clone') >= 0} calls();
+    ok(@clone && grep({$_ eq 'https://example.invalid/fork'} @{$clone[0]}), "AICLI_REPO is the address of the clone");
+}
+
+# no newer version: the same commit again, the agent starts again as it was
+reset_update(); reset_calls(); set_codes("76\n0\n");
+write_file("$cfg/dirs/$id/version", "$C1 old1\n");
+{
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 0, "no newer version: the agent is started again");
+    like($out, qr/no newer version/, "and says so");
+    is(scalar(agent_runs()), 2, "two agent starts");
+    ok(!-e "$stub/exec.log", "no exec");
+}
+
+# a failed fetch, a failed clone, a failed build: one line each, the agent started again as it was
+for my $case ([fetch_fail => 'cannot fetch'], [clone_fail => 'cannot clone'], [build_fail => 'does not build']) {
+    my ($flag, $text) = @$case;
+    reset_update(); reset_calls(); set_codes("76\n0\n");
+    write_file("$stub/$flag", "");
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 0, "$flag: the agent is started again, and exits as it does");
+    like($out, qr/update failed: .*\Q$text\E/, "$flag: one line says why");
+    is(scalar(agent_runs()), 2, "$flag: two agent starts");
+    ok(!-e "$stub/exec.log", "$flag: no exec");
+    ok(!-e "$cfg/dirs/$id/version", "$flag: no version kept");
+}
+
+# the old image is removed after the build when no other tag has it, never when another tag has it
+reset_update(); reset_calls(); set_codes("76\n");
+{
+    my ($rc) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    ok(scalar(grep {$_->[0] eq 'image' && $_->[1] eq 'rm' && $_->[2] eq 'old1' && @$_ == 3} calls()), "the old image is removed (plain image rm)");
+}
+reset_update(); reset_calls(); set_codes("76\n");
+write_file("$stub/tags_old1", "1\n");
+{
+    my ($rc) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    ok(!scalar(grep {$_->[0] eq 'image' && $_->[1] eq 'rm'} calls()), "an old image with another tag is kept");
+}
+reset_update(); unlink "$stub/exec.log";
+
+# an update of a detached agent is not done here: no loop, no update, only the restart level 1
+reset_update(); reset_calls(); set_codes("76\n");
+{
+    my ($rc) = agent($proj, ['-d'], env => {AGENT_RESTART_QUICK => 0});
+    ok(!scalar(grep {$_->[0] eq 'git'} calls()), "-d: no update is fetched");
+}
+
+# --- the automatic update of an agent: --no-auto-update is kept for the directory, --auto-update forgets it ---
+reset_calls(); set_codes("0\n");
+{
+    my ($rc) = agent($proj, ['--no-auto-update'], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 0, "--no-auto-update: exit 0");
+    is(read_line_of("$cfg/dirs/$id/auto-update"), 'off', "the choice is kept for the directory: off");
+    my (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_AUTO_UPDATE=0'), "the agent gets AI_AGENT_AUTO_UPDATE=0");
+    ok(!scalar(grep {$_ eq '--no-auto-update'} @{$s2->[0]}), "and the flag does not go to ai.pl");
+}
+reset_calls(); set_codes("0\n");
+{
+    my ($rc) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    my (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_AUTO_UPDATE=0'), "a later start keeps it off");
+}
+reset_calls(); set_codes("0\n");
+{
+    my ($rc) = agent($proj, ['--auto-update'], env => {AGENT_RESTART_QUICK => 0});
+    ok(!-e "$cfg/dirs/$id/auto-update", "--auto-update forgets the choice");
+    my (undef, $s2) = steps();
+    ok(!scalar(grep {$_ =~ m/\AAI_AGENT_AUTO_UPDATE=/} @{$s2->[0]}), "and the agent is updated by the server again (no variable)");
+}
+
+# the old image in use by a container: docker refuses its removal, quietly; the update goes on
+reset_update(); reset_calls(); set_codes("76\n");
+write_file("$stub/rm_fail", "");
+{
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 0});
+    is($rc, 0, "an old image that is in use: the update goes on (exit 0 of the new agent.sh)");
+    unlike($out, qr/removed the old image/, "and no removal is reported");
+    ok(scalar(grep {$_->[0] eq 'image' && $_->[1] eq 'rm'} calls()), "docker image rm was tried");
+    unlink "$stub/rm_fail";
 }
 
 # --- shellcheck, when it is installed ---

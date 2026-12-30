@@ -52,7 +52,13 @@ sub _control {
     $self->{cbuf} .= $bytes;
     while ($self->{cbuf} =~ s/^([^\n]*)\n//) {
         my $m = eval {$JSON->decode($1)};
-        next unless ref($m) eq 'HASH' and defined $m->{open};
+        next unless ref($m) eq 'HASH';
+        # a restart or update request (remote_agent.pm restart_request): {restart, at, update}
+        if (defined $m->{restart}) {
+            remote_agent::restart_request($m->{restart}, $m->{at}, $m->{update} ? 1 : 0);
+            next;
+        }
+        next unless defined $m->{open};
         $self->_open($m->{open}, $m->{project}, $m->{mail}, $m->{at});
     }
     return;
@@ -70,6 +76,8 @@ sub _open {
         unless defined $mail and !ref($mail) and $mail =~ m/\A[0-9a-f]{16,64}\z/;
     return _log("session $session: an open of $at is old, ignored")
         unless defined $at and !ref($at) and $at =~ m/\A\d{1,12}\z/ and time() - $at <= $OPEN_MAX;
+    return _log("session $session: not opened, the agent restarts")
+        if $remote_agent::RESTARTING;
     my $have = $self->{sessions}{$session};
     return if $have and $have->{mail} eq $mail;   # the same open again (read twice): nothing to do
     $self->_end_session($session) if $have;
@@ -153,6 +161,17 @@ sub new_mailbox_id {
     read($r, $raw, 12) == 12 or die "remote chat: no random source\n";
     close($r) or die "remote chat: closing the random source failed: $!\n";
     return unpack('H*', $raw);
+}
+
+# The master's side of a restart or an update of an agent: a request in the agent's control mailbox. Returns the
+# request's ID (16 to 64 hex digits, the agent checks it). %a: url, token, pin, agent, update (1 or 0).
+sub request_restart {
+    my (%a) = @_;
+    my $id = new_mailbox_id();
+    my $ctl = remote_tunnel::mail->new(url => $a{url}, token => $a{token}, pin => $a{pin},
+        key => "$a{agent}/_ctl", write => 'up');
+    $ctl->write($JSON->encode({restart => $id, at => time, update => ($a{update} ? JSON::XS::true() : JSON::XS::false())})."\n");
+    return $id;
 }
 
 # the master's side: a socket for the page's worker of a session on an agent. Returns the page's end; the

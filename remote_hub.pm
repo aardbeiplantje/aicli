@@ -94,6 +94,7 @@ sub new {
                 unless ref($a) eq 'HASH' and ref($a->{tags}) eq 'ARRAY' and defined $a->{token_sha256};
             $agents{$name} = {tags => [@{$a->{tags}}], token_sha256 => $a->{token_sha256},
                 user => $a->{user}, enrolled => $a->{enrolled} // 0, tools => [@{$a->{tools} // []}],
+                restart => $a->{restart} // 0, auto_update => $a->{auto_update} // 1,
                 (defined $a->{machine} ? (machine => $a->{machine}) : ()),
                 (defined $a->{project} ? (project => $a->{project}) : ())};
             $by_token{$a->{token_sha256}}++;
@@ -341,6 +342,7 @@ sub agents_of {
     my $now = time;
     return [map {{name => $_, tags => [@{$self->{agents}{$_}{tags}}], enrolled => $self->{agents}{$_}{enrolled},
             online => ($self->_online($_, $now) ? 1 : 0), started => ($self->{started}{$_} // 0),
+            restart => ($self->{agents}{$_}{restart} // 0), auto_update => ($self->{agents}{$_}{auto_update} // 1),
             (defined $self->{agents}{$_}{machine} ? (machine => $self->{agents}{$_}{machine}) : (machine => undef)),
             (defined $self->{agents}{$_}{project} ? (project => $self->{agents}{$_}{project}) : (project => undef)),
             (defined $self->{agents}{$_}{about} ? (about => $self->{agents}{$_}{about}) : (about => undef))}}
@@ -453,6 +455,14 @@ sub http {
         # what the machine has: optional, checked, cleared by a start without one
         my ($about, $why) = check_about($r->{about});
         return $send->(400, _err($why)) if defined $why;
+        # restart: 0 (none), 1 (restart, detached) or 2 (restart and update), kept as announced (absent: 0);
+        # auto_update: false when the agent is not updated by the server (absent: true)
+        my $restart = $r->{restart} // 0;
+        return $send->(400, _err('restart is 0, 1 or 2')) if ref($restart) or $restart !~ m/\A[012]\z/;
+        return $send->(400, _err('auto_update is true or false'))
+            if exists $r->{auto_update} and !(JSON::XS::is_bool($r->{auto_update}) or $r->{auto_update} =~ m/\A[01]\z/);
+        $self->{agents}{$name}{restart} = $restart + 0;
+        $self->{agents}{$name}{auto_update} = (exists $r->{auto_update} and !$r->{auto_update}) ? 0 : 1;
         $self->{agents}{$name}{tools} = $tools;
         $self->{agents}{$name}{project} = $project;
         $self->{agents}{$name}{about} = $about;

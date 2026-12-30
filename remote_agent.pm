@@ -26,6 +26,21 @@ my $JSON = JSON::XS->new->canonical(1)->utf8;
 our $MAX_OUT = 1024 * 1024;   # the output of a job that is posted, at most this many bytes
 our $RETRY   = 5;             # seconds before the next poll after an error
 
+# Restarts and updates (PLAN.md, "remote agents"; agent.sh): the chat asks for one through the control mailbox
+# (remote_chat.pm). A restart ends the loop after the running job has posted its result (at most $RESTART_WAIT
+# seconds) and the process exits with $EXIT: 75 for a restart, 76 for an update (agent.sh fetches and builds
+# the newest version first). $RESTART_LEVEL is what AI_AGENT_RESTART says: 0 none, 1 restart only (detached:
+# docker starts the same container again), 2 restart and update (the foreground agent.sh runs the loop).
+our $RESTART_WAIT = 60;        # seconds a running job gets to finish and post its result before a restart
+our $UPDATE_WAIT  = 600;       # the same before an update: the server may ask it by itself, and a build or a test is not cut
+our $RESTART_AGE  = 60;        # seconds a restart request is good for (as an open is)
+our $RESTART_LEVEL = 0;        # set by ai.pl from AI_AGENT_RESTART
+our $STATE_DIR;                # set by ai.pl: the agent's state directory (restart.last is kept there)
+our $AUTO_UPDATE = 1;          # set by ai.pl from AI_AGENT_AUTO_UPDATE (0 announces auto_update false)
+our $RESTARTING = 0;           # a restart or update is under way: no job is polled, no session opened
+our $EXIT = 0;                 # the exit code of the agent when its loop ends: 75 restart, 76 update
+our %OPEN;                     # job id => 1 while its program runs or its result is posted (the restart waits for these)
+
 sub new {
     my ($class, %a) = @_;
     my $url = $a{url} // die "remote agent: the broker's URL is needed (https://...)\n";
@@ -55,7 +70,11 @@ sub new {
         die "remote agent: a bound project needs the directory of the other projects (fallback)\n"
             unless defined $a{fallback} and length $a{fallback};
     }
+    my $restart = $a{restart} // 0;
+    die "remote agent: restart is 0, 1 or 2, '$restart'\n" unless $restart =~ m/\A[012]\z/;
     return bless {
+        restart   => $restart,
+        auto_update => ($a{auto_update} // 1) ? 1 : 0,
         bound     => $bound,
         fallback  => $a{fallback},
         url       => $url,
@@ -208,8 +227,11 @@ sub _announce {
     my @public = map {remote_tools::public_of($self->{tools}{$_})} sort keys %{$self->{tools}};
     # the bound project (its name) goes with the tools; a start without one clears it at the broker
     # what the machine has (about): read once at the start, sent with the tools; no about when none could be read
+    # restart: 1 or 2 when the agent can restart (the chat's control mailbox is on: no restart without it); auto_update
+    # false when this agent is not updated by the server (AI_AGENT_AUTO_UPDATE=0); both are sent at each start
     my $body = $JSON->encode({tools => \@public, (defined $self->{bound} ? (project => $self->{bound}) : ()),
-        (defined $self->{about} ? (about => $self->{about}) : ())});
+        (defined $self->{about} ? (about => $self->{about}) : ()),
+        restart => $self->{restart} + 0, (!$self->{auto_update} ? (auto_update => JSON::XS::false()) : ())});
     loop::http(method => 'POST', url => $self->{url} . '/agents/tools', data => $body,
         headers => $self->_headers("Content-Type: application/json"), timeout => 60, pin => $self->{pin},
         on_done => sub {
@@ -231,6 +253,7 @@ sub _headers {
 
 sub _poll {
     my ($self) = @_;
+    return if $RESTARTING;   # no new job while the agent restarts (the broker's job waits for the next agent)
     loop::http(method => 'GET', url => $self->{url} . '/agents/poll', data => '',
         headers => $self->_headers(), timeout => $self->{poll_wait} + 10, pin => $self->{pin},
         on_done => sub { $self->_polled(@_) });
@@ -267,6 +290,11 @@ sub _run {
     my $id = $job->{id};
     my $project = $job->{project} // '';
     $self->{jobs}++;
+    if ($RESTARTING) {
+        _say("job $id: not run, the agent restarts");
+        return $self->_result($id, 75, "the agent restarts: the job is not run\n") if $id =~ m/\A[0-9a-f]{24}\z/;
+        return;
+    }
     return $self->_run_tool($job) if defined $job->{tool};
     my $argv = $job->{argv};
     if ($id !~ m/\A[0-9a-f]{24}\z/ or ref($argv) ne 'ARRAY' or !@$argv or grep {ref($_) or !defined $_} @$argv) {
@@ -316,6 +344,7 @@ sub _spawn {
     my $dir = project_dir(project => $project, bound => $self->{bound}, work => $self->{work}, fallback => $self->{fallback});
     eval { File::Path::make_path($dir); 1 } or return $self->_result($id, 1, "cannot make $dir\n");
     _say("job $id: ".($what // $argv->[0])." in $project");
+    $OPEN{$id} = 1;
     my $t0 = time;
     loop::spawn(sub {
         chdir($dir) or die "cannot enter $dir: $!\n";
@@ -340,6 +369,7 @@ sub _result {
     loop::http(method => 'POST', url => $self->{url} . "/agents/result/$id", data => $body,
         headers => $self->_headers("Content-Type: application/json"), timeout => 60, pin => $self->{pin}, on_done => sub {
             my ($req) = @_;
+            delete $OPEN{$id};   # posted (or failed): the job is over for a restart
             if (defined $req->{error} or $req->{code} != 200) {
                 log::error("remote agent: the broker did not take the result of job $id: ".($req->{error} // $req->{code}));
             } else {
@@ -347,6 +377,79 @@ sub _result {
             }
             $self->_poll();
         });
+    return;
+}
+
+# A restart or update request of the control mailbox (remote_chat.pm): {restart => ID, at => TIME, update => BOOL}.
+# Accepted when this agent can restart (AI_AGENT_RESTART), the ID is new (restart.last holds the ID of the last one
+# done: the mailbox keeps the request and this agent reads it again after its start), the request is young, the update
+# has level 2, and the ID can be written to restart.last (before anything else: no restart without it). Returns 1 when
+# accepted, else undef (the reason is in the audit lines).
+sub restart_request {
+    my ($id, $at, $update) = @_;
+    return _restart_refused("a restart request has no valid ID")
+        unless defined $id and !ref $id and $id =~ m/\A[0-9a-f]{16,64}\z/;
+    return _restart_refused("a restart request came to an agent that cannot restart (AI_AGENT_RESTART is not set)")
+        unless $RESTART_LEVEL >= 1;
+    return _restart_refused("an update request came to an agent with AI_AGENT_RESTART=1 (detached: it cannot update)")
+        if $update and $RESTART_LEVEL < 2;
+    return _restart_refused("a restart is under way") if $RESTARTING;
+    my $last = _read_restart_last();
+    return undef if defined $last and $last eq $id;   # the same request again (the mailbox keeps it): nothing to do
+    return _restart_refused("a restart request is old, ignored")
+        unless defined $at and !ref $at and $at =~ m/\A\d{1,12}\z/ and time() - $at <= $RESTART_AGE;
+    return _restart_refused("no state directory for restart.last") unless defined $STATE_DIR and length $STATE_DIR;
+    my $why = _write_restart_last($id);
+    return _restart_refused("the restart is not done: $why") if defined $why;
+    $RESTARTING = 1;
+    $EXIT = $update ? 76 : 75;
+    _say(($update ? "update" : "restart")." asked: the agent stops after its running jobs (".(scalar(keys %OPEN))." running), at most ".($update ? $UPDATE_WAIT : $RESTART_WAIT)." s");
+    _drain(time(), $update ? $UPDATE_WAIT : $RESTART_WAIT);
+    return 1;
+}
+
+sub _restart_refused {
+    my ($why) = @_;
+    log::audit("remote agent: $why");
+    return undef;
+}
+
+sub _read_restart_last {
+    my $file = "$STATE_DIR/restart.last";
+    return undef unless defined $STATE_DIR and -f $file;
+    open(my $fh, '<', $file) or return undef;
+    my $id = <$fh>;
+    close($fh);
+    return undef unless defined $id;
+    chomp $id;
+    return $id;
+}
+
+# the ID of the restart kept in restart.last (atomically, checked). Returns undef, or the reason it failed.
+sub _write_restart_last {
+    my ($id) = @_;
+    my $file = "$STATE_DIR/restart.last";
+    my $tmp = "$file.tmp$$";
+    umask(077);
+    open(my $fh, '>', $tmp) or return "cannot write $tmp: $!";
+    my $wrote = print {$fh} "$id\n";
+    my $closed = close($fh);
+    unless ($wrote and $closed) { unlink($tmp); return "cannot write $tmp: $!" }
+    unless (rename($tmp, $file)) { my $e = $!; unlink($tmp); return "cannot rename $tmp to $file: $e" }
+    return undef;
+}
+
+# the loop ends once no job is open (or $wait seconds passed): $EXIT says why the process ends
+sub _drain {
+    my ($t0, $wait) = @_;
+    my $open = scalar keys %OPEN;
+    if (!$open or time() - $t0 >= $wait) {
+        _say($open ? "$open job(s) still running after $wait s: the agent stops anyway" : "no job running: the agent stops");
+        _say("exit $EXIT: the agent is started again by agent.sh");
+        $::LOOP = 0;
+        return;
+    }
+    loop::timer(0.5, sub { _drain($t0, $wait) });
     return;
 }
 

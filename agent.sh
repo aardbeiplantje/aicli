@@ -13,6 +13,8 @@
 #   agent.sh --project NAME                     bind this directory to the project NAME (kept)
 #   agent.sh --no-project                       forget the binding
 #   agent.sh --stop                             stop and remove this directory's container
+#   agent.sh --no-auto-update | --auto-update   the server updates this directory's agent by itself (on, the
+#                                               default) or not (kept for the directory)
 #   agent.sh -h                                 this text
 #
 #   --name NAME, --tags LIST                    the directory's agent (the name is kept from its first start;
@@ -28,6 +30,8 @@
 #   machine.json        the machine's credential (ai.pl --machine-file); mounted only in the enrollment step
 #   dirs/<id>/name      the directory's agent name (made at its first start)
 #   dirs/<id>/project   the bound project, if any
+#   dirs/<id>/version   the commit and the image of the last update of this directory's agent (see "Restarts")
+#   src/                this script's own clone of the project (made at the first update; see "Restarts")
 # The containers keep the agents' state in one home volume per image: aicli-agent-<flavor> (AGENT_VOLUME
 # overrides it). Each directory's state is AI_DIR=/home/agent/.aicli/agents/<id> in it. <id> is the
 # directory's name and a short hash of its full path, so two directories of one name never share an agent.
@@ -35,6 +39,21 @@
 # Each start has two steps. (1) A short container with the machine file mounted at /machine enrolls this
 # directory's agent (once) and exits. (2) The agent runs without the machine file and without the enrollment
 # token: the chat that drives it must not get the machine's credential.
+#
+# Restarts. The agent can ask for one (the chat's restart_agent tool): ai.pl --agent then exits with 75 after
+# its running job, and in the foreground this script starts it again with the same arguments and environment
+# (the old container is gone first, at most 15 s; an agent that ran less than 10 s waits 10 s first, see
+# AGENT_RESTART_QUICK). With an update (the chat's tool with update yes) the agent exits with 76: this script
+# first fetches the newest commit of the project into its own clone ($cfg/src; the address is AICLI_REPO or
+# the default of pods/docker-bake.hcl), builds the image of this flavor from that commit (AICLI_REF), and runs
+# that clone's agent.sh with the original arguments (without --build, --update and the enrollment token).
+# Any failure of an update is one line on stderr, and the agent is started again as it was. ctrl-C or TERM
+# ends this script, never restarts it. Detached (-d) there is no loop and no update: docker's restart policy
+# starts the container again with its old image. The enrollment step is not restarted.
+#
+# Every start uses a private copy of pods/ and this script, made when the start begins (a private directory,
+# removed at the end): the agent's directory may be, or contain, this checkout, so a file the agent changes
+# is never run by this script.
 #
 # By default there is no bluetooth and no ssh-agent: the chat drives this agent, so your ssh keys are shared
 # only with --ssh-agent, and the host's bluetooth only with --bluetooth.
@@ -48,194 +67,374 @@ die() {
     exit 1
 }
 
+# the private copy (made by main, removed by the EXIT trap after main has returned: a global)
+priv=""
+
 usage() {
     cat <<'EOF'
 usage: agent.sh --enroll TOKEN --broker URL     once: enroll this machine, start the agent here
        agent.sh                                 each start, in any directory
        agent.sh --project NAME | --no-project   bind this directory to a project (or forget it)
        agent.sh -d | --stop | -h
+       agent.sh --no-auto-update | --auto-update    the server's automatic update of this agent (kept)
        options: --name NAME --tags LIST --bash --rocm --arduino --android, the run.sh device flags,
                 --build --update, --ssh-agent --no-ssh-agent; anything else goes to ai.pl (see README.md)
+       the agent may ask for a restart (exit 75: started again here) or an update (exit 76: the newest
+       version is fetched and built first); see the header of this script
 EOF
 }
 
-here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd) || die "cannot find the directory of this script"
-
-enroll=""
-enrolling=0
-broker=${AICLI_BROKER:-}
-tags=""
-agent_name=""
-project=""
-set_project=0
-no_project=0
-detach=0
-stop=0
-flavor=bash
-runopts=()
-aiargs=()
-
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --enroll)
-            [ $# -ge 2 ] || die "--enroll needs the enrollment token"
-            enroll=$2; enrolling=1; shift 2 ;;
-        --broker)
-            [ $# -ge 2 ] || die "--broker needs the broker's URL"
-            broker=$2; shift 2 ;;
-        --tags)
-            [ $# -ge 2 ] || die "--tags needs a list"
-            tags=$2; shift 2 ;;
-        --name)
-            [ $# -ge 2 ] || die "--name needs a name"
-            agent_name=$2; shift 2 ;;
-        --project)
-            [ $# -ge 2 ] || die "--project needs the project's name"
-            project=$2; set_project=1; shift 2 ;;
-        --no-project) no_project=1; shift ;;
-        -d)       detach=1; shift ;;
-        --stop)   stop=1; shift ;;
-        -h|--help) usage; exit 0 ;;
-        --bash|--rocm|--arduino|--android)
-            flavor=${1#--}; runopts+=("$1"); shift ;;
-        --serial|--no-serial|--usb|--no-usb|--rtlsdr|--no-rtlsdr|--nrf-sniffer|--no-nrf-sniffer| \
-        --bluetooth|--no-bluetooth|--build|--update|--ssh-agent|--no-ssh-agent)
-            runopts+=("$1"); shift ;;
-        *)
-            aiargs+=("$1"); shift ;;
-    esac
-done
-
-[ "$set_project" = 0 ] || [ "$no_project" = 0 ] || die "--project and --no-project do not go together"
-if [ "$set_project" = 1 ] && ! [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
-    die "a project is a name of letters, digits, '.', '_' or '-' (up to 63): '$project'"
-fi
-
-command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH: the agent runs in a container"
-[ "$(id -u)" != 0 ] || die "refuses to run as root: run it as your own user"
-
-dir=$(readlink -f -- "${WORKSPACE:-$PWD}") || die "cannot resolve the directory ${WORKSPACE:-$PWD}"
-[ "$dir" != / ] || die "the agent's directory is /: cd into the directory the agent works in"
-home=$(readlink -f -- "$HOME") || die "cannot resolve \$HOME"
-[ "$dir" != "$home" ] || die "the agent's directory is your home ($home): cd into a directory for the agent"
-[ -d "$dir" ] || die "$dir is not a directory"
-[ -w "$dir" ] || die "$dir is not writable by you (uid $(id -u))"
-
-command -v sha256sum >/dev/null 2>&1 || die "sha256sum is needed for the agent's name"
-base=$(basename "$dir")
-base=${base%.git}
-safe=$(printf '%s' "$base" | LC_ALL=C tr -c 'a-zA-Z0-9_.-' '-')
-hash=$(printf '%s' "$dir" | sha256sum) || die "cannot hash $dir"
-hash=${hash:0:6}
-id="$safe-$hash"
-cname="aicli-agent-$id"
-volume=${AGENT_VOLUME:-aicli-agent-$flavor}
-agent_dir="/home/agent/.aicli/agents/$id"
-
-cfg=${AICLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/aicli}
-machine_file="$cfg/machine.json"
-mydir="$cfg/dirs/$id"
-
-docker info >/dev/null 2>&1 || die "docker does not answer (is the daemon running, and may you use it?)"
-
-if [ "$stop" = 1 ]; then
-    if state=$(docker container inspect -f '{{.State.Running}}' "$cname" 2>/dev/null); then
-        if [ "$state" = true ]; then
-            docker stop "$cname" >/dev/null || die "cannot stop container $cname"
-        fi
-        docker rm "$cname" >/dev/null || die "cannot remove container $cname"
-        echo "stopped and removed $cname (volume $volume kept)"
-    else
-        echo "no container $cname"
+# the update of the agent (exit 76): the newest commit of the project in this script's own clone, its image built
+# from that commit, then that clone's agent.sh runs with the original arguments (this process is replaced). Returns
+# (with one line on stderr) when the update does not happen: the caller starts the agent as it was.
+update_agent() {
+    local repo commit src
+    export GIT_TERMINAL_PROMPT=0   # a question for a password would wait for ever: the fetch fails instead
+    src="$cfg/src"
+    repo=${AICLI_REPO:-}
+    if [ -z "$repo" ]; then
+        repo=$(awk '/^variable "AICLI_REPO"/ {f = 1} f && /default *=/ {sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit}' "$here/pods/docker-bake.hcl" 2>/dev/null) || repo=""
     fi
-    exit 0
-fi
-
-# the host's config: made 0700, and this directory's files in it
-mkdir -p -- "$cfg" || die "cannot make the config directory $cfg"
-chmod 700 -- "$cfg" || die "cannot chmod 700 $cfg"
-mkdir -p -- "$mydir" || die "cannot make $mydir"
-
-if [ "$enrolling" = 0 ] && [ ! -f "$machine_file" ]; then
-    die "this machine is not enrolled: agent.sh --enroll TOKEN --broker URL once (web page: new enrollment token)"
-fi
-if [ "$enrolling" = 1 ] && [ -z "$broker" ] && [ ! -f "$machine_file" ]; then
-    die "--enroll needs --broker URL (or AICLI_BROKER): the broker of the enrollment"
-fi
-
-# the project binding of this directory: kept, changed or forgotten
-if [ "$set_project" = 1 ]; then
-    printf '%s\n' "$project" > "$mydir/project" || die "cannot write $mydir/project"
-elif [ "$no_project" = 1 ]; then
-    rm -f -- "$mydir/project" || die "cannot remove $mydir/project"
-fi
-project=""
-if [ -f "$mydir/project" ]; then
-    project=$(head -n 1 "$mydir/project") || die "cannot read $mydir/project"
-fi
-
-# the agent's name: made at the first start from the host name and the directory's name; another
-# directory's agent with that name makes this one's the longer name (with the hash of its path)
-if [ -n "$agent_name" ]; then
-    printf '%s\n' "$agent_name" > "$mydir/name" || die "cannot write $mydir/name"
-fi
-if [ ! -f "$mydir/name" ]; then
-    short=$(hostname 2>/dev/null || echo agent)
-    short=${short%%.*}
-    name=$(printf '%s' "$short-$base" | LC_ALL=C tr -c 'a-zA-Z0-9._-' '-')
-    while [[ $name =~ ^[^a-zA-Z0-9] ]]; do name=${name:1}; done
-    name=${name:0:63}
-    [ -n "$name" ] || name=agent
-    for other in "$cfg"/dirs/*/name; do
-        [ -f "$other" ] || continue
-        [ "$other" = "$mydir/name" ] && continue
-        if [ "$(head -n 1 "$other")" = "$name" ]; then
-            name=$(printf '%s-%s' "$name" "$hash" | cut -c1-63)
-            break
+    if ! [[ $repo =~ ^https://[A-Za-z0-9._/:-]+$ ]]; then
+        echo "agent.sh: the update failed: no address of the project ('$repo'): set AICLI_REPO" >&2
+        return 1
+    fi
+    if [ ! -d "$src/.git" ]; then
+        if [ -e "$src" ] && ! rm -rf -- "$src"; then
+            echo "agent.sh: the update failed: cannot remove $src" >&2
+            return 1
         fi
+        if ! git clone --quiet -- "$repo" "$src" >/dev/null 2>&1; then
+            echo "agent.sh: the update failed: cannot clone $repo into $src" >&2
+            return 1
+        fi
+    fi
+    if ! git -C "$src" -c core.hooksPath=/dev/null fetch --quiet "$repo" main >/dev/null 2>&1; then
+        echo "agent.sh: the update failed: cannot fetch main of $repo" >&2
+        return 1
+    fi
+    if ! commit=$(git -C "$src" -c core.hooksPath=/dev/null rev-parse --verify --quiet 'FETCH_HEAD^{commit}'); then
+        echo "agent.sh: the update failed: no commit fetched" >&2
+        return 1
+    fi
+    if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
+        echo "agent.sh: the update failed: '$commit' is not a commit" >&2
+        return 1
+    fi
+    if ! git -C "$src" -c core.hooksPath=/dev/null checkout --quiet --detach "$commit" >/dev/null 2>&1; then
+        echo "agent.sh: the update failed: cannot check out $commit" >&2
+        return 1
+    fi
+    # the image the tag has now (removed after the build when nothing else has it: see below)
+    local old_id new_id
+    old_id=$(docker image inspect -f '{{.Id}}' "aicli-pod:$flavor" 2>/dev/null) || old_id=""
+    # nothing to build when the tag still has the image of that commit (another start may have built an older one since)
+    if [ -n "$old_id" ] && [ -f "$mydir/version" ] && [ "$(head -n 1 "$mydir/version")" = "$commit $old_id" ]; then
+        echo "agent.sh: no newer version ($commit): the agent starts again as it was"
+        return 1
+    fi
+    # the image of this flavor, built from the commit (the build run.sh does, without a container)
+    if ! (
+        cd "$src/pods" && env AICLI_REPO="$repo" AICLI_REF="$commit" IMAGE_REPO=aicli-pod \
+            AGENT_USER=agent AGENT_UID="$(id -u)" AGENT_GID="$(id -g)" NRFUTIL_REFRESH=0 \
+            docker buildx bake ${BUILDER:+--builder "$BUILDER"} --set "$flavor.tags=aicli-pod:$flavor" "$flavor"
+    ) >&2; then
+        echo "agent.sh: the update failed: the image of $commit does not build" >&2
+        return 1
+    fi
+    [ -z "$stopped" ] || return 1
+    new_id=$(docker image inspect -f '{{.Id}}' "aicli-pod:$flavor" 2>/dev/null) || new_id=""
+    if ! printf '%s\n' "$commit $new_id" > "$mydir/version"; then
+        echo "agent.sh: the update failed: cannot write $mydir/version" >&2
+        return 1
+    fi
+    if [ ! -x "$src/agent.sh" ]; then
+        echo "agent.sh: the update failed: $src/agent.sh is not there" >&2
+        return 1
+    fi
+    echo "agent.sh: updated to $commit: starting the new agent.sh"
+    # the old image: removed when the tag moved away from it and no other tag has it (never forced, no prune;
+    # docker refuses an image a container uses, and that is quiet). No old image is kept for a way back.
+    if [ -n "$old_id" ]; then
+        local tags
+        if [ -n "$new_id" ] && [ "$new_id" != "$old_id" ]; then
+            tags=$(docker image inspect -f '{{len .RepoTags}}' "$old_id" 2>/dev/null) || tags=""
+            if [ "$tags" = 0 ]; then
+                if docker image rm "$old_id" >/dev/null 2>&1; then
+                    echo "agent.sh: removed the old image $old_id"
+                fi
+            fi
+        fi
+    fi
+    # the private copy goes before the exec (an exec runs no trap)
+    rm -rf -- "$priv" || true
+    trap - EXIT
+    exec "$src/agent.sh" ${exec_args[@]+"${exec_args[@]}"}
+}
+
+main() {
+    here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd) || die "cannot find the directory of this script"
+    local orig_args=("$@")
+    local enroll=""
+    local enrolling=0
+    local broker=${AICLI_BROKER:-}
+    local tags=""
+    local agent_name=""
+    local project=""
+    local set_project=0
+    local no_project=0
+    local detach=0
+    local stop=0
+    local flavor=bash
+    local runopts=()
+    local aiargs=()
+    local exec_args=()
+    local stopped=""
+    local auto_flag=""
+    local quick=${AGENT_RESTART_QUICK:-10}
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --enroll)
+                [ $# -ge 2 ] || die "--enroll needs the enrollment token"
+                enroll=$2; enrolling=1; shift 2 ;;
+            --broker)
+                [ $# -ge 2 ] || die "--broker needs the broker's URL"
+                broker=$2; shift 2 ;;
+            --tags)
+                [ $# -ge 2 ] || die "--tags needs a list"
+                tags=$2; shift 2 ;;
+            --name)
+                [ $# -ge 2 ] || die "--name needs a name"
+                agent_name=$2; shift 2 ;;
+            --project)
+                [ $# -ge 2 ] || die "--project needs the project's name"
+                project=$2; set_project=1; shift 2 ;;
+            --no-project) no_project=1; shift ;;
+            -d)       detach=1; shift ;;
+            --no-auto-update) auto_flag=off; shift ;;
+            --auto-update)    auto_flag=on; shift ;;
+            --stop)   stop=1; shift ;;
+            -h|--help) usage; exit 0 ;;
+            --bash|--rocm|--arduino|--android)
+                flavor=${1#--}; runopts+=("$1"); shift ;;
+            --serial|--no-serial|--usb|--no-usb|--rtlsdr|--no-rtlsdr|--nrf-sniffer|--no-nrf-sniffer| \
+            --bluetooth|--no-bluetooth|--build|--update|--ssh-agent|--no-ssh-agent)
+                runopts+=("$1"); shift ;;
+            *)
+                aiargs+=("$1"); shift ;;
+        esac
     done
-    printf '%s\n' "$name" > "$mydir/name" || die "cannot write $mydir/name"
-fi
-agent_name=$(head -n 1 "$mydir/name") || die "cannot read $mydir/name"
-[ -n "$tags" ] || { [ "$flavor" = bash ] && tags=regular || tags=$flavor; }
 
-# a container of this directory: running is an error, stopped is removed
-if state=$(docker container inspect -f '{{.State.Running}}' "$cname" 2>/dev/null); then
-    [ "$state" != true ] || die "the agent for $dir runs in container $cname: agent.sh --stop stops it"
-    docker rm "$cname" >/dev/null || die "cannot remove the stopped container $cname"
-fi
+    [ "$set_project" = 0 ] || [ "$no_project" = 0 ] || die "--project and --no-project do not go together"
+    if [ "$set_project" = 1 ] && ! [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
+        die "a project is a name of letters, digits, '.', '_' or '-' (up to 63): '$project'"
+    fi
 
-echo "agent directory $dir, volume $volume, container $cname, name $agent_name${project:+, project $project}"
+    command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH: the agent runs in a container"
+    [ "$(id -u)" != 0 ] || die "refuses to run as root: run it as your own user"
 
-# (1) the enrollment step: the machine file is mounted at /machine (here only), with this directory's
-# agent name and tags; it exits when the agent is enrolled (or was, at an earlier start)
-enrol=(--machine-file /machine/machine.json --name "$agent_name" --tags "$tags")
-if [ "$enrolling" = 1 ]; then
-    # named here: in the container the host name is the container's
-    machine=$(hostname 2>/dev/null || echo machine)
-    machine=$(printf '%s' "${machine%%.*}" | LC_ALL=C tr -c 'a-zA-Z0-9._-' '-' | sed 's/^[^a-zA-Z0-9]*//' | cut -c1-63)
-    enrol=(--enroll "$enroll" ${broker:+--broker "$broker"} --machine "${machine:-machine}" "${enrol[@]}")
-fi
-# the enrollment needs the image only, no devices: the flavor and the build options
-enrol_opts=()
-for o in ${runopts[@]+"${runopts[@]}"}; do
-    case "$o" in
-        --bash|--rocm|--arduino|--android|--build|--update) enrol_opts+=("$o") ;;
+    local dir home base safe hash id cname volume agent_dir
+    dir=$(readlink -f -- "${WORKSPACE:-$PWD}") || die "cannot resolve the directory ${WORKSPACE:-$PWD}"
+    [ "$dir" != / ] || die "the agent's directory is /: cd into the directory the agent works in"
+    home=$(readlink -f -- "$HOME") || die "cannot resolve \$HOME"
+    [ "$dir" != "$home" ] || die "the agent's directory is your home ($home): cd into a directory for the agent"
+    [ -d "$dir" ] || die "$dir is not a directory"
+    [ -w "$dir" ] || die "$dir is not writable by you (uid $(id -u))"
+
+    command -v sha256sum >/dev/null 2>&1 || die "sha256sum is needed for the agent's name"
+    base=$(basename "$dir")
+    base=${base%.git}
+    safe=$(printf '%s' "$base" | LC_ALL=C tr -c 'a-zA-Z0-9_.-' '-')
+    hash=$(printf '%s' "$dir" | sha256sum) || die "cannot hash $dir"
+    hash=${hash:0:6}
+    id="$safe-$hash"
+    cname="aicli-agent-$id"
+    volume=${AGENT_VOLUME:-aicli-agent-$flavor}
+    agent_dir="/home/agent/.aicli/agents/$id"
+
+    local cfg machine_file mydir
+    cfg=${AICLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/aicli}
+    machine_file="$cfg/machine.json"
+    mydir="$cfg/dirs/$id"
+
+    docker info >/dev/null 2>&1 || die "docker does not answer (is the daemon running, and may you use it?)"
+
+    local state
+    if [ "$stop" = 1 ]; then
+        if state=$(docker container inspect -f '{{.State.Running}}' "$cname" 2>/dev/null); then
+            if [ "$state" = true ]; then
+                docker stop "$cname" >/dev/null || die "cannot stop container $cname"
+            fi
+            docker rm "$cname" >/dev/null || die "cannot remove container $cname"
+            echo "stopped and removed $cname (volume $volume kept)"
+        else
+            echo "no container $cname"
+        fi
+        exit 0
+    fi
+
+    # the host's config: made 0700, and this directory's files in it
+    mkdir -p -- "$cfg" || die "cannot make the config directory $cfg"
+    chmod 700 -- "$cfg" || die "cannot chmod 700 $cfg"
+    mkdir -p -- "$mydir" || die "cannot make $mydir"
+
+    if [ "$enrolling" = 0 ] && [ ! -f "$machine_file" ]; then
+        die "this machine is not enrolled: agent.sh --enroll TOKEN --broker URL once (web page: new enrollment token)"
+    fi
+    if [ "$enrolling" = 1 ] && [ -z "$broker" ] && [ ! -f "$machine_file" ]; then
+        die "--enroll needs --broker URL (or AICLI_BROKER): the broker of the enrollment"
+    fi
+
+    # the automatic update of this directory's agent: off is kept in $mydir/auto-update (the server then does not update
+    # it), --auto-update forgets it; the agent gets AI_AGENT_AUTO_UPDATE=0 when it is off
+    case "$auto_flag" in
+        off) printf 'off\n' > "$mydir/auto-update" || die "cannot write $mydir/auto-update" ;;
+        on)  rm -f -- "$mydir/auto-update" || die "cannot remove $mydir/auto-update" ;;
     esac
-done
-rc=0
-env WORKSPACE="$cfg" WORKSPACE_DIR=/machine HOME_VOLUME="$volume" NAME="$cname" \
-    DOCKER_ARGS="${DOCKER_ARGS:-} -e AI_DIR=$agent_dir" \
-    "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${enrol_opts[@]+"${enrol_opts[@]}"} "${enrol[@]}" || rc=$?
-[ "$rc" = 0 ] || die "the enrollment step failed (exit $rc): the agent did not start"
+    local auto_env=""
+    if [ -f "$mydir/auto-update" ] && [ "$(head -n 1 "$mydir/auto-update")" = off ]; then
+        auto_env=" -e AI_AGENT_AUTO_UPDATE=0"
+    fi
 
-# (2) the agent: this directory, its bound project; no machine file and no enrollment token
-ai=(--agent ${aiargs[@]+"${aiargs[@]}"})
-export WORKSPACE="$dir"
-export WORKSPACE_DIR=/work
-export HOME_VOLUME="$volume"
-export NAME="$cname"
-export DOCKER_ARGS="${DOCKER_ARGS:-} -e AI_AGENT_WORK=/work -e AI_DIR=$agent_dir${project:+ -e AI_AGENT_PROJECT=$project}"
-[ "$detach" = 0 ] || export DETACH=1
+    # the project binding of this directory: kept, changed or forgotten
+    if [ "$set_project" = 1 ]; then
+        printf '%s\n' "$project" > "$mydir/project" || die "cannot write $mydir/project"
+    elif [ "$no_project" = 1 ]; then
+        rm -f -- "$mydir/project" || die "cannot remove $mydir/project"
+    fi
+    project=""
+    if [ -f "$mydir/project" ]; then
+        project=$(head -n 1 "$mydir/project") || die "cannot read $mydir/project"
+    fi
 
-exec "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}"
+    # the agent's name: made at the first start from the host name and the directory's name; another
+    # directory's agent with that name makes this one's the longer name (with the hash of its path)
+    if [ -n "$agent_name" ]; then
+        printf '%s\n' "$agent_name" > "$mydir/name" || die "cannot write $mydir/name"
+    fi
+    if [ ! -f "$mydir/name" ]; then
+        local short name other
+        short=$(hostname 2>/dev/null || echo agent)
+        short=${short%%.*}
+        name=$(printf '%s' "$short-$base" | LC_ALL=C tr -c 'a-zA-Z0-9._-' '-')
+        while [[ $name =~ ^[^a-zA-Z0-9] ]]; do name=${name:1}; done
+        name=${name:0:63}
+        [ -n "$name" ] || name=agent
+        for other in "$cfg"/dirs/*/name; do
+            [ -f "$other" ] || continue
+            [ "$other" = "$mydir/name" ] && continue
+            if [ "$(head -n 1 "$other")" = "$name" ]; then
+                name=$(printf '%s-%s' "$name" "$hash" | cut -c1-63)
+                break
+            fi
+        done
+        printf '%s\n' "$name" > "$mydir/name" || die "cannot write $mydir/name"
+    fi
+    agent_name=$(head -n 1 "$mydir/name") || die "cannot read $mydir/name"
+    [ -n "$tags" ] || { [ "$flavor" = bash ] && tags=regular || tags=$flavor; }
+
+    # a container of this directory: running is an error, stopped is removed
+    if state=$(docker container inspect -f '{{.State.Running}}' "$cname" 2>/dev/null); then
+        [ "$state" != true ] || die "the agent for $dir runs in container $cname: agent.sh --stop stops it"
+        docker rm "$cname" >/dev/null || die "cannot remove the stopped container $cname"
+    fi
+
+    # the private copy of pods/ and this script: every step below runs from it (see the header)
+    priv=$(mktemp -d "${TMPDIR:-/tmp}/agent-sh.XXXXXX") || die "cannot make a private directory"
+    chmod 700 -- "$priv" || die "cannot chmod 700 $priv"
+    trap '[ -z "$priv" ] || rm -rf -- "$priv"' EXIT
+    cp -a -- "$here/pods" "$here/agent.sh" "$priv/" || die "cannot copy pods/ and agent.sh to $priv"
+    here=$priv
+
+    echo "agent directory $dir, volume $volume, container $cname, name $agent_name${project:+, project $project}"
+
+    # the arguments of an update: this start's, without the build flags and the enrollment (the token is used up)
+    local a skip=0
+    for a in "${orig_args[@]}"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$a" in
+            --enroll) skip=1 ;;
+            --build|--update) ;;
+            *) exec_args+=("$a") ;;
+        esac
+    done
+
+    # (1) the enrollment step: the machine file is mounted at /machine (here only), with this directory's
+    # agent name and tags; it exits when the agent is enrolled (or was, at an earlier start)
+    local enrol=(--machine-file /machine/machine.json --name "$agent_name" --tags "$tags")
+    if [ "$enrolling" = 1 ]; then
+        # named here: in the container the host name is the container's
+        local machine
+        machine=$(hostname 2>/dev/null || echo machine)
+        machine=$(printf '%s' "${machine%%.*}" | LC_ALL=C tr -c 'a-zA-Z0-9._-' '-' | sed 's/^[^a-zA-Z0-9]*//' | cut -c1-63)
+        enrol=(--enroll "$enroll" ${broker:+--broker "$broker"} --machine "${machine:-machine}" "${enrol[@]}")
+    fi
+    # the enrollment needs the image only, no devices: the flavor and the build options
+    local enrol_opts=() o
+    for o in ${runopts[@]+"${runopts[@]}"}; do
+        case "$o" in
+            --bash|--rocm|--arduino|--android|--build|--update) enrol_opts+=("$o") ;;
+        esac
+    done
+    local rc=0
+    env WORKSPACE="$cfg" WORKSPACE_DIR=/machine HOME_VOLUME="$volume" NAME="$cname" \
+        DOCKER_ARGS="${DOCKER_ARGS:-} -e AI_DIR=$agent_dir" \
+        "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${enrol_opts[@]+"${enrol_opts[@]}"} "${enrol[@]}" || rc=$?
+    [ "$rc" = 0 ] || die "the enrollment step failed (exit $rc): the agent did not start"
+
+    # (2) the agent: this directory, its bound project; no machine file and no enrollment token. Its environment
+    # is made per start (nothing is exported here: an update runs this script again with the same environment).
+    local ai=(--agent ${aiargs[@]+"${aiargs[@]}"})
+    local level=2
+    [ "$detach" = 0 ] || level=1
+    local agent_args="-e AI_AGENT_WORK=/work -e AI_DIR=$agent_dir${project:+ -e AI_AGENT_PROJECT=$project} -e AI_AGENT_RESTART=$level$auto_env"
+    local run_step=(env WORKSPACE="$dir" WORKSPACE_DIR=/work HOME_VOLUME="$volume" NAME="$cname"
+        "DOCKER_ARGS=${DOCKER_ARGS:-} $agent_args")
+    [ "$detach" = 0 ] || run_step+=(DETACH=1)
+
+    if [ "$detach" = 1 ]; then
+        # detached: run.sh returns at once and docker's restart policy starts the agent again after an exit
+        "${run_step[@]}" "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}"
+        return $?
+    fi
+
+    # foreground: an exit 75 is a restart, 76 an update (see the header); any other code is this script's exit code
+    trap 'stopped=INT' INT
+    trap 'stopped=TERM' TERM
+    local ran waited
+    while :; do
+        SECONDS=0
+        rc=0
+        "${run_step[@]}" "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}" || rc=$?
+        if { [ "$rc" != 75 ] && [ "$rc" != 76 ]; } || [ -n "$stopped" ]; then
+            # a stop by a signal is never a restart: the codes 75 and 76 become 0 then
+            if [ "$rc" = 75 ] || [ "$rc" = 76 ]; then rc=0; fi
+            exit "$rc"
+        fi
+        ran=$SECONDS
+        if [ "$rc" = 76 ]; then
+            echo "agent.sh: the agent asked for an update: fetching the newest version"
+            update_agent || true
+            # ctrl-C or TERM while it fetched or built: the end, not another start
+            [ -z "$stopped" ] || exit 130
+        else
+            echo "agent.sh: the agent asked for a restart: starting it again"
+        fi
+        if [ "$ran" -lt "$quick" ]; then
+            echo "agent.sh: the agent ran less than $quick s: waiting $quick s before it starts again"
+            sleep "$quick"
+            [ -z "$stopped" ] || exit 130
+        fi
+        # the foreground container is --rm: its name is free a moment after its exit
+        waited=0
+        while docker container inspect "$cname" >/dev/null 2>&1; do
+            [ -z "$stopped" ] || exit 130
+            [ "$waited" -lt 15 ] || die "the container $cname is still there 15 s after the agent's exit: docker container inspect $cname"
+            sleep 1
+            waited=$((waited + 1))
+        done
+    done
+}
+
+main "$@"; exit $?

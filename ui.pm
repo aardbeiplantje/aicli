@@ -89,6 +89,7 @@ sub start {
     # the broker's agent listener (the hosts of the bound projects, and the mailboxes of their sessions)
     $AGENT_URL = $::ORIG_ENV{AI_BROKER_AGENT_URL};
     loop::timer($AGENT_CHECK, \&_remote_tick);
+    loop::timer($helpers::AUTO_TICK, \&_auto_update_tick);   # the server's automatic updates (helpers.pm)
     $SIG{PIPE} = 'IGNORE'; # a worker that went away is an end of file, not a signal
     _worker_for($active) if defined $active;
     loop::timer(60, \&_idle_check);
@@ -599,6 +600,13 @@ sub _set_project_agent {
     return;
 }
 
+# the automatic updates of the older agents: the first check a minute after the start, then each minute (helpers.pm)
+sub _auto_update_tick {
+    helpers::auto_update_tick();
+    loop::timer($helpers::AUTO_TICK, \&_auto_update_tick);
+    return;
+}
+
 # the time passes for the remote sessions: an agent that is gone, or that started again (its sessions are gone with
 # its old process), ends the session on the page; the hosts of the bound accounts are kept (or made again)
 sub _remote_tick {
@@ -616,10 +624,14 @@ sub _remote_tick {
                 my $w = $worker{$name} or next;
                 next unless $w->{remote} and $w->{fh};
                 my ($a) = grep {$_->{name} eq $w->{remote}} @$agents;
+                # an agent that updates itself (helpers.pm): the session ends with a note, not as a failure
+                my $auto = helpers::auto_updating($w->{remote});
                 if (!$a or !$a->{online}) {
-                    _worker_gone($name, "the agent $w->{remote} is not connected: the session ended (start the agent with ai.pl --agent)");
+                    _worker_gone($name, $auto ? "the agent $w->{remote} updates itself, which takes a few minutes: a message after that continues here"
+                        : "the agent $w->{remote} is not connected: the session ended (start the agent with ai.pl --agent)");
                 } elsif (($a->{started} // 0) != $w->{started}) {
-                    _worker_gone($name, "the agent $w->{remote} started again: the session ended (its next message starts it again)");
+                    _worker_gone($name, $auto ? "the agent $w->{remote} updates itself, which takes a few minutes: a message after that continues here"
+                        : "the agent $w->{remote} started again: the session ended (its next message starts it again)");
                 }
             }
         });
@@ -1331,6 +1343,7 @@ sub _create_session {
 # the other session if the page is still on this one; then the rename (the page follows it)
 sub _apply_pending {
     my ($name) = @_;
+    helpers::restart_after_turn($name);   # a restart the chat asked of its own agent (helpers.pm)
     if (defined(my $to = delete $pending_switch{$name})) {
         if (defined $active and $name eq $active) {
             if (_activate($to)) {
