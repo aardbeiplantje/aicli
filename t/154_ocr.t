@@ -21,6 +21,17 @@ my $bin = File::Temp::tempdir(CLEANUP => 1);
 my $stub = <<'SH';
 #!/bin/sh
 printf '%s\n' "$@" > "__BIN__/tesseract.args"
+# the orientation (--psm 0, to stdout) of the model's picture: what ori.mode says; upright unless it says otherwise
+if [ "$2" = stdout ]; then
+  case "$(cat "__BIN__/ori.mode" 2>/dev/null)" in
+    rot90) printf 'Page number: 0\nOrientation in degrees: 90\nRotate: 90\nOrientation confidence: 15.30\n' ;;
+    rot90err) printf 'Rotate: 90\nOrientation confidence: 12.00\n' >&2 ;;
+    lowconf) printf 'Rotate: 90\nOrientation confidence: 1.20\n' ;;
+    fail) echo 'Too few characters. Skipping this page' >&2; exit 1 ;;
+    *) printf 'Rotate: 0\nOrientation confidence: 9.00\n' ;;
+  esac
+  exit 0
+fi
 mode=$(cat "__BIN__/ocr.mode" 2>/dev/null)
 case "$mode" in
   empty) : > "$2.txt"; exit 0 ;;
@@ -37,6 +48,10 @@ sub mode_of { my ($m) = @_; open(my $fh, '>', "$bin/ocr.mode") or die $!; print 
 sub args_of { open(my $fh, '<', "$bin/tesseract.args") or die $!; my @a = map {chomp; $_} <$fh>; close($fh); return @a }
 sub leftovers { my @l = glob(ai::tmpdir()."/aicli-ocr-*"); return scalar(@l) }
 sub put { my ($f, $d) = @_; open(my $h, '>:raw', $f) or die "$f: $!"; print {$h} $d; close $h; return }
+sub slurp { my ($f) = @_; open(my $h, '<:raw', $f) or die "$f: $!"; local $/; my $d = <$h>; close $h; return $d }
+# the parts of an OCR result: the picture, the engine, the text (ocr_split), and the workspace name of its file ("" for none)
+sub parts { my @p = tools::ocr_split($_[0]); return join('|', map {defined $_ ? $_ : 'undef'} @p) }
+sub file_of { my ($r) = @_; my ($f) = $r =~ m/\n\[aicli file\] ([^\n]+)\n/; return defined $f ? $f : '' }
 
 my $tmp = TestAI::setup(PATH => "$bin:$ENV{PATH}", AI_SANDBOX_WRITE => $bin); # the stand-in logs there
 my $ws = "$tmp/work";
@@ -52,7 +67,9 @@ ok(tools::available('ocr'), "the ocr tool is offered where tesseract is installe
 mode_of('text');
 {
     my $r = tools::ocr_b8e4(["scan.png"]);
-    is($r, "text of scan.png (eng):\nHello OCR\nsecond line", "ocr: the text of the picture, with its language");
+    is(parts($r), "scan.png|eng|Hello OCR\nsecond line", "ocr: the text of the picture, with its language");
+    is(file_of($r), "scan.txt", "ocr: the text is saved beside the picture, as scan.txt");
+    is(slurp("$ws/scan.txt"), "Hello OCR\nsecond line\n", "ocr: the file has the text (UTF-8, a final newline)");
     my @a = args_of();
     like($a[0], qr{scan\.png\z}, "ocr: the picture, named in the workspace");
     like($a[1], qr{/aicli-ocr-\d+-\d+\z}, "ocr: the output base is a temp file");
@@ -142,7 +159,7 @@ mode_of('text');
     {
         @REQ = ();
         my $r = tools::ocr_b8e4(["scan.png", "", "", "model", "only the table"]);
-        is($r, "text of scan.png (nanonets-ocr2-3b):\nHello OCR\nsecond line", "model: the text of the picture, with the model's id");
+        is(parts($r), "scan.png|nanonets-ocr2-3b|Hello OCR\nsecond line", "model: the text of the picture, with the model's id");
         my ($post) = grep { $_->{method} eq 'post' } @REQ;
         is($post->{url}, 'http://ocr.test:8000/rocm/v1/ocr/jobs', "model: the job is started on the jobs path");
         is_deeply($J->decode($post->{data}),
@@ -173,7 +190,7 @@ mode_of('text');
         @REQ = ();
         mode_of('text');
         my $r = tools::ocr_b8e4(["scan.png"]);
-        is($r, "text of scan.png (eng):\nHello OCR\nsecond line", "default engine: no OCR model listed: Tesseract");
+        is(parts($r), "scan.png|eng|Hello OCR\nsecond line", "default engine: no OCR model listed: Tesseract");
         is(scalar(@REQ), 0, "default engine: nothing is asked of the model service");
     }
 
@@ -197,7 +214,7 @@ mode_of('text');
         mode_of('text');
         @REQ = ();
         my $r = tools::ocr_b8e4(["scan.png", "eng", "3", "tesseract"]);
-        is($r, "text of scan.png (eng):\nHello OCR\nsecond line", "engine tesseract: the program reads the picture, though the model is there");
+        is(parts($r), "scan.png|eng|Hello OCR\nsecond line", "engine tesseract: the program reads the picture, though the model is there");
         is(scalar(@REQ), 0, "engine tesseract: nothing is asked of the model service");
         mode_of('text');
         $r = tools::ocr_b8e4(["scan.png", "", "", "none"]);
@@ -288,9 +305,13 @@ mode_of('text');
         like($@, qr/no text found in scan\.png/, "a picture with no text is said");
         $CONTENT = $content->("caf\x{e9} \x{20ac} \x{65e5}\x{672c}\n");
         my $r = tools::ocr_b8e4(["scan.png", "", "", "model"]);
-        my $want = "text of scan.png (nanonets-ocr2-3b):\ncaf\x{e9} \x{20ac} \x{65e5}\x{672c}";
+        my $want = "scan.png|nanonets-ocr2-3b|caf\x{e9} \x{20ac} \x{65e5}\x{672c}";
         utf8::encode($want);
-        is($r, $want, "non-ASCII text (é, €, 日本) comes as its bytes");
+        is(parts($r), $want, "non-ASCII text (é, €, 日本) comes as its bytes");
+        my $f = file_of($r);
+        my $want_file = "caf\x{e9} \x{20ac} \x{65e5}\x{672c}\n";
+        utf8::encode($want_file);
+        is(slurp("$ws/$f"), $want_file, "non-ASCII: the saved file has the same UTF-8 bytes, and a final newline");
         $CONTENT = $saved;
     }
 
@@ -324,6 +345,104 @@ mode_of('text');
         is($del->{url} // '', 'http://ocr.test:8000/rocm/v1/ocr/jobs/ocr_1_1', "cancel: the DELETE is for the job's URL");
         @STATES = ();
     }
+
+    # the upright check (tools::_ocr_turn): tesseract's orientation (the stand-in: ori.mode) turns a copy of the picture for the
+    # model; the workspace's file is never changed, the copy is removed, and the note says the turn. A doubt, a failure, a missing
+    # program or an upright page: the picture goes as it is, with no error
+    SKIP: {
+        my $magick = tools::_magick();
+        skip "ImageMagick is not installed here: the picture is not turned", 11 unless $magick;
+        system($magick, '-size', '8x4', 'xc:red', "$ws/wide.png") == 0 or die "wide.png: no picture made";
+        my $orig = slurp("$ws/wide.png");
+        my $posted = sub { my ($post) = grep { $_->{method} eq 'post' } @REQ; MIME::Base64::decode_base64($J->decode($post->{data})->{image}) };
+        my $left = sub { scalar(glob(ai::tmpdir()."/aicli-ocr-upright-*")) };
+        my $r;
+        put("$bin/ori.mode", 'rot90');
+        @REQ = ();
+        $r = tools::ocr_b8e4(["wide.png", "", "", "model"]);
+        my $png = $posted->();
+        is(join(' x ', unpack('NN', substr($png, 16, 8))), "4 x 8", "turned: the model gets the picture turned 90 degrees (8 x 4 becomes 4 x 8)");
+        like($r, qr/The picture was turned 90 degrees to read it upright\. /, "turned: the result's note for the model says so");
+        is(slurp("$ws/wide.png"), $orig, "turned: the workspace's picture is not changed");
+        is($left->(), 0, "turned: the turned copy is removed");
+        put("$bin/ori.mode", 'rot90err');
+        @REQ = ();
+        $r = tools::ocr_b8e4(["wide.png", "", "", "model"]);
+        like($r, qr/turned 90 degrees/, "the orientation is read from stderr too");
+        put("$bin/ori.mode", 'rot0');
+        @REQ = ();
+        $r = tools::ocr_b8e4(["wide.png", "", "", "model"]);
+        is($posted->(), $orig, "upright (Rotate 0): the picture goes as it is");
+        unlike($r, qr/turned/, "upright: no note of a turn");
+        put("$bin/ori.mode", 'lowconf');
+        @REQ = ();
+        $r = tools::ocr_b8e4(["wide.png", "", "", "model"]);
+        is($posted->(), $orig, "a low confidence (1.2): the picture goes as it is");
+        unlike($r, qr/turned/, "and no note of a turn");
+        put("$bin/ori.mode", 'fail');
+        @REQ = ();
+        $r = eval {tools::ocr_b8e4(["wide.png", "", "", "model"])};
+        ok(!$@ && defined $r, "a failure of the orientation (too few characters): no error, the picture is read") or diag($@);
+        is($posted->(), $orig, "and the picture goes as it is");
+        is($left->(), 0, "no copy is left after a failure");
+        {
+            local $::ORIG_ENV{PATH} = File::Temp::tempdir(CLEANUP => 1);
+            @REQ = ();
+            $r = eval {tools::ocr_b8e4(["wide.png", "", "", "model"])};
+            ok(!$@ && defined $r, "no tesseract: the picture is read as it is") or diag($@);
+            is($posted->(), $orig, "no tesseract: the picture goes as it is");
+        }
+        put("$bin/ori.mode", 'rot0');
+    }
+}
+
+# the saved text: beside its picture (also in a folder), a taken name goes to the next free one and the earlier file stays, a write
+# that fails keeps the text in the result and says why, and the note for the model is last and not part of the text
+mode_of('text');
+{
+    mkdir "$ws/pages" or die "pages: $!";
+    put("$ws/pages/p1.png", "\x89PNG\r\n\x1a\n" . ("x" x 20));
+    my $r = tools::ocr_b8e4(["pages/p1.png"]);
+    is(file_of($r), "pages/p1.txt", "saved beside the picture: in its folder, with the picture's name");
+    is(slurp("$ws/pages/p1.txt"), "Hello OCR\nsecond line\n", "the folder's file has the text");
+}
+{
+    my $before = slurp("$ws/scan.txt");
+    my $changes = scalar(@tools::CHANGES);
+    my $r = tools::ocr_b8e4(["scan.png"]);
+    my $f = file_of($r);
+    like($f, qr/\Ascan-\d+\.txt\z/, "a name taken: the next free one (scan-N.txt)");
+    is(scalar(@tools::CHANGES), $changes, "the saved text is no change for the diff (the page shows its block)");
+    is(slurp("$ws/scan.txt"), $before, "and the earlier file is not replaced");
+}
+{
+    my $r = tools::ocr_b8e4(["scan.png"]);
+    like($r, qr/\n\(The user sees this whole text in the chat already, and it is saved as scan-\d+\.txt\. Do not write it out again: say in a sentence that it is read, or answer what the user asked about it\.\)\z/,
+        "the note for the model is the last line, and says the text is saved");
+    my @p = tools::ocr_split($r);
+    is($p[2], "Hello OCR\nsecond line", "the note is not part of the text");
+    unlike($p[2], qr/The user sees/, "and the file line is not part of it either");
+}
+{
+    put("$ws/fail.png", "\x89PNG\r\n\x1a\n" . ("x" x 20));
+    no warnings 'redefine';
+    local *tools::_write_whole = sub { die "cannot write fail.txt: No space left on device\n" };
+    my $r = tools::ocr_b8e4(["fail.png"]);
+    is(parts($r), "fail.png|eng|Hello OCR\nsecond line", "a write that fails: the text is still in the result");
+    is(file_of($r), "", "and no file line is given for it");
+    like($r, qr/\(The user sees this whole text in the chat already\. It is not saved as a file: cannot write fail\.txt: No space left on device\. /,
+        "and the note says why it is not saved");
+    ok(!-e "$ws/fail.txt", "no file is left behind");
+}
+
+# a job's OCR text, as the page's block: the text of an OCR result, without the file line and the note; other tools have none
+{
+    my $r = "text of scan.png (nanonets-ocr2-3b):\nHello OCR\n[aicli file] scan.txt\n(The user sees this whole text in the chat already, and it is saved as scan.txt. Do not write it out again: say in a sentence that it is read, or answer what the user asked about it.)";
+    my $b = tools::ocr_block('ocr', $r);
+    is_deeply($b, {name => 'scan.png', engine => 'nanonets-ocr2-3b', text => "Hello OCR"}, "the block of an OCR result: its name, engine and text");
+    ok(!tools::ocr_block('bash', $r), "a block is only for the ocr tool");
+    ok(!tools::ocr_block('ocr', "text of scan.png (eng):\nno note here"), "a text without the note is not an OCR result");
+    ok(!tools::ocr_block('ocr', "job J1 started (ocr)"), "a job's start is no block");
 }
 
 # without the program the tool is not offered

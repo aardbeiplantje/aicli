@@ -82,4 +82,41 @@ is($m[1]{full}, "BASH\n  code: echo hi", "the whole call of a bash call: its nam
     is($t[1]{result_full}, "second\n", "and the later call gets its own result");
 }
 
+# an OCR read on the page: its text is a block of its own, once, in the history. A job's text is its message in the chat
+# ("[job J1 (ocr): done]" and the result: a block, not a message of the user); tesseract's is in its tool's result, after the
+# call's result. The note for the model and the file line are not in the block.
+{
+    my $name4 = 'history-ocr-test';
+    mkdir "$ai::SESSIONS_DIR/$name4" or die "mkdir: $!";
+    my $note = "(The user sees this whole text in the chat already, and it is saved as scan.txt. Do not write it out again: say in a sentence that it is read, or answer what the user asked about it.)";
+    my $job_text = "text of scan.png (nanonets-ocr2-3b):\nHello OCR\nsecond line\n[aicli file] scan.txt\n$note";
+    my $tess_text = "text of photo.png (eng):\nTesseract line\n[aicli file] photo.txt\n(The user sees this whole text in the chat already, and it is saved as photo.txt. Do not write it out again: say in a sentence that it is read, or answer what the user asked about it.)";
+    open(my $fh4, '>', "$ai::SESSIONS_DIR/$name4/chat") or die $!;
+    print {$fh4} map {$J->encode($_)."\n"} (
+        {role => 'user', content => 'read the scan'},
+        {role => 'assistant', content => '', tool_calls => [{id => 'call_j', type => 'function',
+            function => {name => 'ocr', arguments => $J->encode({input => 'scan.png', engine => 'model'})}}]},
+        {role => 'tool', tool_call_id => 'call_j', content => "job J1 started (ocr): reading scan.png"},
+        {role => 'user', content => "[job J1 (ocr): done]\n$job_text"},
+        {role => 'assistant', content => 'The scan is read.'},
+        {role => 'assistant', content => '', tool_calls => [{id => 'call_t', type => 'function',
+            function => {name => 'ocr', arguments => $J->encode({input => 'photo.png', engine => 'tesseract'})}}]},
+        {role => 'tool', tool_call_id => 'call_t', content => $tess_text},
+    );
+    close $fh4;
+    my @all = @{ui::_history_data($name4)->{messages}};
+    my @blocks = grep {$_->{role} eq 'ocr' or $_->{ocr}} @all;
+    is(scalar(@blocks), 2, "two OCR blocks in the history: the job's and tesseract's, each once");
+    my ($job) = grep {$_->{role} eq 'ocr'} @all;
+    is($job->{name}, 'scan.png', "the job's block: the picture's name");
+    is($job->{engine}, 'nanonets-ocr2-3b', "and its engine");
+    is($job->{text}, "Hello OCR\nsecond line", "and its text, without the file line and the note");
+    ok(!grep({$_->{role} eq 'user' and ($_->{text} // '') =~ m/\[job J1/} @all), "the job's message is not a message of the user");
+    my ($tool) = (grep {$_->{role} eq 'tool'} @all)[-1]; # the last tool item: tesseract's call (the job's start is the one before)
+    is($tool->{ocr}{text}, "Tesseract line", "tesseract's block is on its tool's item, with the text only");
+    is($tool->{ocr}{engine}, 'eng', "and its engine");
+    is_deeply([map {$_->{path}} @{$tool->{files} || []}], [], "no file is listed for a file that is not there (photo.txt)");
+    unlike(join("\n", map {$_->{text} // ''} @all), qr/The user sees this whole text/, "the note for the model is in no item of the page");
+}
+
 done_testing();

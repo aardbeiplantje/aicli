@@ -838,6 +838,9 @@ sub handle_llm_response {
         # a file the tool wrote is offered on the web page, after its result: a download, and a picture
         # or a sound inline
         if($EVENT_SINK and !$had_error){
+            # an OCR text is a block of its own on the page, before the files of the call (the text's file)
+            my $ocr = tools::ocr_block($c->{k}, $result);
+            emit(ocr => $ocr) if $ocr;
             my @files = tools::offered_files($c->{k}, $c->{args}, $WORKSPACE, $result);
             emit(file => {path => $_, v => tools::file_version($WORKSPACE, $_)}) for @files;
         }
@@ -985,7 +988,8 @@ sub execute_tool {
             chomp(my $err = $@);
             return "", truncate_output("[ERROR] problem running tool '$tool': $err");
         }
-        return "job $rec->{id} started ($k): its result comes into the chat when it is done, by itself. Nothing is to do meanwhile: end your answer, and do not ask the job's state again and again (the job tool shows it, and cancels it)", undef;
+        return "job $rec->{id} started ($k): its result comes into the chat when it is done, by itself. Nothing is to do meanwhile: end your answer, and do not ask the job's state again and again (the job tool shows it, and cancels it)"
+            .($k eq 'ocr' ? $jobs::OCR_WAIT : ''), undef;
     }
     my $ret = eval {&{$fn}($t_args)};
     if($@){
@@ -6587,16 +6591,19 @@ sub view {
     return [map {_summary($_)} @run, @old];
 }
 
+# said while an OCR job runs: a model that is told only to end its answer makes up a text (gemma 4 did)
+our $OCR_WAIT = ". You do not have the text of the picture yet: do not guess it, say only that it is being read";
 sub _summary {
     my ($id) = @_;
     my $r = $JOB{$id};
-    my ($note) = split /\n/, ($r->{text} // ''), 2;
-    my @files = files_of($r);
+    # the page gets characters: the record keeps the bytes (ai::to_bytes), and the page's JSON encodes them once more
+    my ($note) = split /\n/, ai::to_text($r->{text} // ''), 2;
+    my @files = map {ai::to_text($_)} files_of($r);
     return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
         note => substr($note // '', 0, 200),
-        ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
+        ($r->{state} eq 'running' && defined $r->{progress} ? (progress => ai::to_text($r->{progress})) : ()),
         ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
-        (defined $r->{file} ? (file => $r->{file}) : ()), (@files > 1 ? (files => \@files) : ())};
+        (defined $r->{file} ? (file => ai::to_text($r->{file})) : ()), (@files > 1 ? (files => \@files) : ())};
 }
 
 # a job whole, for the page's detail: its input (the arguments by name), its text (the result, or the failure's reason: 64 KB at
@@ -6608,13 +6615,14 @@ sub detail {
     my $file = $r->{file};
     my $size_of = sub { my ($f) = @_; (defined $f and defined $WORKSPACE and -f "$WORKSPACE/$f") ? -s "$WORKSPACE/$f" : undef };
     my $size = $size_of->($file);
-    my @files = map {my $s = $size_of->($_); +{path => $_, (defined $s ? (size => $s) : ())}} files_of($r);
+    my @files = map {my $s = $size_of->($_); +{path => ai::to_text($_), (defined $s ? (size => $s) : ())}} files_of($r);
+    # the page gets characters (see _summary): the text is decoded before it is cut, so a cut never lands inside a character
     return {id => $r->{id}, tool => $r->{tool}, state => $r->{state}, started => $r->{started}, ended => $r->{ended},
         seconds => 0 + sprintf('%.1f', $end - $r->{started}), input => $r->{input} // {},
-        text => substr($r->{text} // '', 0, 65536),
-        ($r->{state} eq 'running' && defined $r->{progress} ? (progress => $r->{progress}) : ()),
+        text => substr(ai::to_text($r->{text} // ''), 0, 65536),
+        ($r->{state} eq 'running' && defined $r->{progress} ? (progress => ai::to_text($r->{progress})) : ()),
         ($r->{state} eq 'running' && defined $r->{percent} ? (percent => 0 + $r->{percent}) : ()),
-        (defined $file ? (file => $file) : ()), (defined $size ? (file_size => $size) : ()), (@files ? (files => \@files) : ()),
+        (defined $file ? (file => ai::to_text($file)) : ()), (defined $size ? (file_size => $size) : ()), (@files ? (files => \@files) : ()),
         _seed_of($r)};
 }
 
@@ -6678,8 +6686,10 @@ sub _finish {
     }
     $rec->{ended} = Time::HiRes::time();
     delete @$rec{qw(finish cancel child)};
-    # a file the job wrote is offered on the page, as a tool's call would offer it
+    # an OCR text is a block of its own on the page, at the job's end; a file the job wrote is offered on the page, as a tool's call would offer it
     if ($rec->{state} eq 'done') {
+        my $ocr = tools::ocr_block($rec->{tool}, $rec->{text});
+        ai::emit(ocr => $ocr) if $ocr;
         my @files = eval {tools::offered_files($rec->{tool}, $rec->{args}, $WORKSPACE, $rec->{text})};
         if (@files) {
             $rec->{file}  = $files[0]; # the first, as a record before more files were kept has it
@@ -6799,6 +6809,7 @@ sub status {
     my $rec = $JOB{$id} or die "no job $id\n";
     my $line = _line($id);
     return "$line\nits result comes into the chat by itself when it is done: end your answer, do not ask again"
+            .($rec->{tool} eq 'ocr' ? $OCR_WAIT : '')
         if $rec->{state} eq 'running';
     return $line unless length($rec->{text} // '');
     # the model reads the text here: it is not delivered into the chat a second time
@@ -9311,8 +9322,7 @@ sub _ocr_picture {
     die "not a picture the OCR model reads here (PNG, JPEG, GIF, WebP, BMP or TIFF): $src\n" unless _picture_ok($head);
     my $type = _image_type($head) // '';
     if ($type eq 'image/png' or $type eq 'image/jpeg') {
-        my ($mime, $bytes) = picture_for_api($src);
-        return [$mime, $bytes];
+        return _ocr_upright_picture($src);
     }
     die "ImageMagick is not installed (convert or magick): $src is read by the OCR model as PNG\n" unless _magick();
     my $tmp = ai::tmpdir()."/aicli-ocr-png-$$-".time.".png";
@@ -9320,13 +9330,85 @@ sub _ocr_picture {
         local $tools::ASYNC; # the conversion runs here, in the call, not as a job of its own
         _magick_run(in => _magick_name($src), out => _magick_name($tmp));
         -f $tmp or die "ImageMagick wrote no picture\n";
-        my ($mime, $bytes) = picture_for_api($tmp);
-        [$mime, $bytes];
+        _ocr_upright_picture($tmp);
     };
     my $err = $@;
     unlink $tmp;
     die "$src could not be converted to PNG for the OCR model: ".((split m/\n/, $err)[0] // 'unknown error')."\n" unless $made;
     return $made;
+}
+
+# the picture for the OCR model: [mime, bytes, degrees turned] (the degrees are 0 when it goes as it is). A turned copy (_ocr_turn) is
+# what the model gets; the copy is removed here, and the workspace's file is never changed
+sub _ocr_upright_picture {
+    my ($file) = @_;
+    my ($copy, $deg) = _ocr_turn($file);
+    my $made = eval {
+        my ($mime, $bytes) = picture_for_api($copy // $file);
+        [$mime, $bytes, $deg // 0];
+    };
+    my $err = $@;
+    unlink $copy if defined $copy;
+    die $err unless $made;
+    return $made;
+}
+
+# The OCR model reads a page turned by 90 degrees with many slips, and the same page upright almost without. Tesseract's orientation
+# (--psm 0: its "Rotate" and "Orientation confidence" lines, on stdout or on stderr, both are read) says how far the page is turned;
+# a copy of the picture is turned by ImageMagick, in the temp directory (a PNG stays PNG, a JPEG is made at quality 95). Returns
+# (the copy, the degrees), or nothing: the picture goes as it is when a program is missing or fails, says too few characters, is
+# unsure (a confidence below 2) or is upright. Such a failure is logged, not an error of the call.
+sub _ocr_turn {
+    my ($file) = @_;
+    my $program = _program('tesseract');
+    return unless $program and _magick();
+    # tesseract does not look at a photo's own orientation (EXIF), ImageMagick and the OCR model do: it is asked about a copy that is
+    # turned by that already, so that a phone's photo is not turned twice
+    my $is_jpeg = (_image_type(_read_bytes($file, 16)) // '') eq 'image/jpeg';
+    my $look = $is_jpeg ? ai::tmpdir()."/aicli-ocr-look-$$-".time.".jpg" : $file;
+    my $out = eval {
+        local $tools::ASYNC; # the check runs here, in the call (as the conversion does)
+        _magick_run(in => _magick_name($file), out => _magick_name($look), quality => 95) if $is_jpeg;
+        _run(sub {
+            exec {$program} 'tesseract', $look, 'stdout', '--psm', '0'
+                or die "cannot exec tesseract: $!\n";
+        }, timeout => 15);
+    };
+    my $failed = $@;
+    unlink $look if $is_jpeg;
+    if (!defined $out) {
+        my $why = ((split /\n/, $failed)[0] // 'unknown error');
+        log::info("ocr: the orientation of $file is not read, it goes as it is: $why");
+        return;
+    }
+    my ($deg) = $out =~ m/^Rotate: (\d+)/m;
+    my ($conf) = $out =~ m/^Orientation confidence: ([\d.]+)/m;
+    if (!defined $deg or !defined $conf) {
+        my $why = ((split /\n/, $out)[0] // '');
+        log::info("ocr: no orientation for $file, it goes as it is".(length $why ? ": $why" : ''));
+        return;
+    }
+    return unless $deg =~ m/\A(?:90|180|270)\z/; # 0 is upright
+    if ($conf < 2) {
+        log::info("ocr: $file looks turned $deg degrees, but not surely (confidence $conf): it goes as it is");
+        return;
+    }
+    my $ext = (_image_type(_read_bytes($file, 16)) // '') eq 'image/png' ? 'png' : 'jpg';
+    my $copy = ai::tmpdir()."/aicli-ocr-upright-$$-".time.".$ext";
+    my $made = eval {
+        local $tools::ASYNC;
+        _magick_run(in => _magick_name($file), out => _magick_name($copy), rotate => $deg, quality => 95);
+        -f $copy or die "ImageMagick wrote no picture\n";
+        1;
+    };
+    if (!$made) {
+        my $why = ((split /\n/, ($@ // 'unknown error'))[0] // 'unknown error');
+        unlink $copy;
+        log::info("ocr: $file could not be turned $deg degrees, it goes as it is: $why");
+        return;
+    }
+    log::info("ocr: $file is turned $deg degrees: the OCR model reads it turned upright");
+    return ($copy, $deg);
 }
 
 # whether tesseract reads the picture: the formats it takes (PNG, JPEG, GIF, BMP, TIFF), not WebP
@@ -9340,7 +9422,7 @@ sub _tesseract_reads {
 # The text is the job's content; a failed job is its reason, and the hint to read with tesseract when it is installed.
 sub _ocr_model {
     my ($in, $picture, $prompt) = @_;
-    my ($mime, $bytes) = @$picture;
+    my ($mime, $bytes, $deg) = @$picture;
     my $model = _ocr_model_id();
     my %body = (model => $model, image => MIME::Base64::encode_base64($bytes, ''), max_tokens => 2048);
     $body{prompt} = ai::to_text($prompt) if length $prompt;   # what to extract (the model's own reading when it is empty)
@@ -9350,12 +9432,86 @@ sub _ocr_model {
     return _image_job(base => _ocr_base(), data => $data, proxy => $proxy, jobs => '/v1/ocr/jobs', env => 'AI_OCR', what => 'ocr',
                       accept => 'application/json', refused => 'the OCR service refused the picture',
                       busy => 'the OCR service is busy with other pictures', reading => 'reading',
-                      finish => sub { _finish_ocr($_[0], $in, $model) });
+                      finish => sub { _finish_ocr($_[0], $in, $model, $deg) });
+}
+
+# The result of an OCR read: the text of the picture, its "[aicli file]" line when the text is saved beside the picture (NAME.txt),
+# and the note for the model last. The page shows the text, not the note (ocr_split); the model gets all of it.
+our $OCR_NOTE_START = "\n(The user sees this whole text in the chat already";
+sub ocr_result {
+    my ($in, $engine, $text, $saved, $why, $deg) = @_;
+    $text = ai::to_text($text // '');
+    $text =~ s/\s+\z//;
+    my $tail = "Do not write it out again: say in a sentence that it is read, or answer what the user asked about it.)";
+    my $reason = $why // 'unknown error';
+    $reason .= '.' unless $reason =~ m/[.!?]\z/;
+    my $turn = $deg ? "The picture was turned $deg degrees to read it upright. " : '';
+    my $note = defined $saved
+        ? "(The user sees this whole text in the chat already, and it is saved as $saved. $turn$tail"
+        : "(The user sees this whole text in the chat already. It is not saved as a file: $reason $turn$tail";
+    return ai::to_text("text of $in ($engine):\n").$text."\n".(defined $saved ? "[aicli file] $saved\n" : '').$note;
+}
+
+# the parts of an OCR result (ocr_result): the picture's name, the engine and the text, without the file line and the note. Empty
+# when the text is not an OCR result.
+sub ocr_split {
+    my ($r) = @_;
+    return unless ($r // '') =~ m/\Atext of ([^\n]+?) \(([^\n()]+)\):\n/;
+    my ($in, $engine) = ($1, $2);
+    my $body = substr($r, $+[0]);
+    my $at = rindex($body, $OCR_NOTE_START);
+    return if $at < 0;
+    $body = substr($body, 0, $at);
+    $body =~ s/\n\[aicli file\] [^\n]*//g;
+    $body =~ s/\s+\z//;
+    return ($in, $engine, $body);
+}
+
+# the block of an OCR text on the page (the live event and the job's record): {name, engine, text}, none for another tool
+sub ocr_block {
+    my ($k, $result) = @_;
+    return unless ($k // '') eq 'ocr';
+    my ($name, $engine, $text) = ocr_split($result) or return;
+    return {name => ai::web_text($name), engine => ai::web_text($engine), text => ai::web_text($text)};
+}
+
+# The OCR text beside its picture, as NAME.txt (a taken name goes to the next free one, as a picture or a sound does), written as
+# the audio is. Returns (the workspace name it is saved under, undef) or (undef, why it is not saved): the text is in the result either way.
+sub _ocr_save {
+    my ($in, $text) = @_;
+    (my $name = $in) =~ s/\.[^.\/]*\z//;
+    $name .= '.txt';
+    my ($to, $ok);
+    my $changes = scalar(@tools::CHANGES);
+    $ok = eval {
+        _path($name); # refused here when it is outside the workspace
+        $to = free_name($name);
+        my $path = _path($to);
+        die "it is a link or a directory: $to\n" if -l $path or -d $path;
+        _write_whole($path, ai::to_bytes($text)."\n", 'ocr', $to);
+        1;
+    };
+    # the text is shown as the block, not as the diff of a file change (a change would take the call's result line, and a job's
+    # change would go to the next call's diff); the undo journal keeps the change (_changing)
+    splice(@tools::CHANGES, $changes);
+    return ($to, undef) if $ok;
+    my $why = ((split /\n/, ($@ // 'unknown error'))[0] // 'unknown error');
+    $why =~ s/\s+\z//;
+    return (undef, $why);
+}
+
+# the result of a read that has its text: the text is saved beside the picture, and the result says where (or why not)
+sub _ocr_done {
+    my ($in, $engine, $text, $deg) = @_;
+    $text = ai::to_text($text // '');
+    $text =~ s/\s+\z//;
+    my ($saved, $why) = _ocr_save($in, $text);
+    return ai::to_bytes(ocr_result($in, $engine, $text, $saved, $why, $deg));
 }
 
 # the text of an OCR job's content (JSON: text), as the tool's result; a failed job is an error with its reason
 sub _finish_ocr {
-    my ($r, $in, $model) = @_;
+    my ($r, $in, $model, $deg) = @_;
     if (defined $r->{error}) {
         my $hint = $r->{error} !~ m/\Acancelled/ && _program('tesseract')
             ? " (call ocr again with engine tesseract to read it with Tesseract)" : '';
@@ -9366,7 +9522,7 @@ sub _finish_ocr {
     my $text = ai::to_text($reply->{text} // '');
     $text =~ s/\s+\z//;
     die "no text found in $in\n" unless length $text;
-    return ai::to_bytes(ai::to_text("text of $in ($model):\n").$text);
+    return _ocr_done($in, $model, $text, $deg);
 }
 
 # the text of a picture by tesseract (the program, its language and page mode); see ocr_b8e4
@@ -9388,7 +9544,7 @@ sub _ocr_tesseract {
         unlink $txt;
         $text =~ s/\s+\z//;
         die "no text found in $in\n" unless length $text;
-        return "text of $in ($lang):\n$text";
+        return _ocr_done($in, $lang, $text);
     };
     my $run = eval {
         _run(sub {

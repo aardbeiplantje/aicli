@@ -802,6 +802,7 @@ sub _results_of {
 sub _describe_entry {
     my ($ents, $e) = @_;
     my $m = $ents->[$e]{m};
+    return ({kind => 'ocr', e => $e}) if _job_ocr($m); # a job's OCR text: a block of its own (not a message)
     return ({kind => 'user', e => $e}) if ai::is_user_input($m);
     return () unless ($m->{role} // '') eq 'assistant';
     my @d;
@@ -810,10 +811,23 @@ sub _describe_entry {
     return @d;
 }
 
+# a job's OCR text in the chat: the job's message "[job J1 (ocr): done]" and the result (ai::ocr_result). {name, engine, text}, or none
+sub _job_ocr {
+    my ($m) = @_;
+    return unless ($m->{role} // '') eq 'user';
+    my ($r) = ($m->{content} // '') =~ m/\A\[job J\d+ \(ocr\): done\]\n(.*)\z/s or return;
+    my ($name, $engine, $text) = tools::ocr_split($r) or return;
+    return {name => ai::web_text($name), engine => ai::web_text($engine), text => ai::web_text($text)};
+}
+
 # one item from its descriptor (reads the files a tool line shows: only what is sent is drawn)
 sub _render_desc {
     my ($x, $ents, $res, $meta, $root, $job_file, $dir) = @_;
     my $m = $ents->[$x->{e}]{m};
+    if ($x->{kind} eq 'ocr') {
+        my $o = _job_ocr($m) // {};
+        return {role => 'ocr', %$o};
+    }
     if ($x->{kind} eq 'user') {
         # the talk with a helper that a message carries (helpers::note_for_chat) is a note of the message, not its text
         my ($text, @notes) = defined $m->{content} ? helpers::strip_notes($m->{content}) : (undef);
@@ -1003,6 +1017,11 @@ sub _tool_item {
             }
             my @there = grep {-f "$root/$_"} @files;
             $item->{files} = [map {+{path => $_, v => tools::file_version($root, $_)}} @there] if @there;
+        }
+        # an OCR read by tesseract: its text is a block of its own, after the result (the job's text is the job's message)
+        if (($c->{k} // '') eq 'ocr' and $result !~ m/\A\[ERROR\]/) {
+            my ($name, $engine, $text) = tools::ocr_split($result);
+            $item->{ocr} = {name => ai::web_text($name), engine => ai::web_text($engine), text => ai::web_text($text)} if defined $name;
         }
     }
     return $item;
@@ -1265,6 +1284,13 @@ sub _worker_event {
         publish(file => {path => $data->{path} // '', session => $by,
                 (length($data->{v} // '') ? (v => $data->{v}) : ())})
             if defined $by and length($data->{path} // '');
+        return;
+    }
+    if ($type eq 'ocr') {
+        # the text of an OCR read: a block of its own on the page (the text, never the note for the model), by its session
+        my $by = $is_active ? $name : _asker_shows($name);
+        publish(ocr => {session => $by, name => $data->{name} // '', engine => $data->{engine} // '', text => $data->{text} // ''})
+            if defined $by;
         return;
     }
     if ($type eq 'turn') {

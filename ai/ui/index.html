@@ -115,6 +115,21 @@
      panel sits above the chat */
   #jobs { padding: 12px 16px 0; }
   #jobs[hidden] { display: none; }
+  /* the jobs on a phone (below 900 px): a button in the header opens them as an overlay under the header, shut by default, so that a
+     job that starts or ends does not move the chat. From 900 px up the jobs are a column at the right, and the button is not there */
+  #jobs-btn { flex: none; white-space: nowrap; font: inherit; font-size: 13px; line-height: 1.2; padding: 4px 8px; color: var(--fg);
+              background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  #jobs-btn[hidden] { display: none; }
+  #jobs-btn[aria-expanded="true"] { border-color: var(--fg); }
+  #jobs .jtop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #jobs .jtop h2 { margin: 0 0 6px; }
+  #jobs .jtop button { flex: none; font: inherit; font-size: 13px; padding: 3px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  @media (max-width: 899px) {
+    #jobs:not(.jopen) { display: none; }
+    #jobs.jopen { position: fixed; left: 0; right: 0; bottom: 0; top: var(--head-h, 52px); z-index: 2; background: var(--bg); color: var(--fg);
+                  overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 12px 16px 28px; }
+  }
+  @media (min-width: 900px) { #jobs-btn, #jobs .jtop button { display: none; } }
   #jobs h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
   #jobs h3 { margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
   #jobs .jempty { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
@@ -227,6 +242,12 @@
   .file .model canvas { display: block; width: 100%; height: 100%; }
   .file button { font-size: 13px; padding: 2px 10px; margin: 4px 0 6px; color: var(--accent); }
   .file a { color: var(--accent); }
+  /* the text of an OCR read: a block of its own, open; the text is scrolled in its box */
+  .msg.ocr { font-size: 13px; margin-left: 1.5em; }
+  .ocr-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 4px 0; }
+  .ocr-title { min-width: 0; overflow-wrap: anywhere; }
+  .ocr-copy { font-size: 13px; padding: 2px 10px; color: var(--accent); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  .ocr-text { max-height: 24em; overflow: auto; margin: 4px 0 6px; padding: 6px 8px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .tool-head { display: block; width: 100%; margin: 0; padding: 0; border: none; background: none; text-align: left;
                font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; white-space: pre-wrap; }
   .tool-head:hover { text-decoration: underline; }
@@ -374,6 +395,7 @@
   <button id="reload-btn" type="button" title="reload the page" aria-label="reload the page">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12A7 7 0 1 1 16.95 7.05"/><path d="M18 4.6V8.1H14.5"/></svg>
   </button>
+  <button id="jobs-btn" type="button" aria-expanded="false" aria-controls="jobs" title="the jobs of this chat" hidden>jobs</button>
   <button id="menu-btn" type="button" aria-expanded="false" aria-controls="menu" title="menu" aria-label="menu">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v2H3zM3 11h18v2H3zM3 16h18v2H3z"/></svg>
   </button>
@@ -578,7 +600,7 @@
   <p class="hsmall" id="hnocrash">no crash in the record</p>
 </section>
 <aside id="jobs" hidden aria-label="jobs of this chat">
-  <h2>jobs</h2>
+  <div class="jtop"><h2>jobs</h2><button type="button" id="jobsclose">close</button></div>
   <h3>running</h3>
   <ul id="joblist"></ul>
   <p id="jobnone" class="jempty">no job is running</p>
@@ -1350,6 +1372,34 @@
     return box;
   }
 
+  // the text of an OCR read: a block of its own, open, with a copy button; the text is text (never Markdown) and scrolls in its box
+  function ocrBlock(name, engine, text) {
+    var box = el("div");
+    box.className = "msg ocr";
+    var head = el("div");
+    head.className = "ocr-head";
+    var title = el("span");
+    title.className = "ocr-title";
+    title.textContent = "text of " + name + " \u00b7 " + engine;
+    var copy = el("button");
+    copy.type = "button";
+    copy.className = "ocr-copy";
+    copy.textContent = "copy";
+    copy.addEventListener("click", function () {
+      copyText(text).then(function () { copy.textContent = "copied"; }, function () { copy.textContent = "copy failed"; });
+    });
+    head.appendChild(title);
+    head.appendChild(copy);
+    var pre = el("pre");
+    pre.className = "ocr-text";
+    pre.textContent = text;
+    box.appendChild(head);
+    box.appendChild(pre);
+    log.appendChild(box);
+    scrollEnd();
+    return box;
+  }
+
   // the 3D view of a model file: the page keeps four open at once (each one is a WebGL context), and the
   // oldest is closed for a new one; a view that fails says why in its place
   var views = [];
@@ -1773,6 +1823,7 @@
   // again while the job runs. The server's clock comes with each list, so the seconds count here between the lists.
   var jobsEl = document.getElementById("jobs"), joblist = document.getElementById("joblist"), jobarchive = document.getElementById("jobarchive");
   var jobnone = document.getElementById("jobnone"), jobnoarch = document.getElementById("jobnoarch");
+  var jobsBtn = document.getElementById("jobs-btn"), jobsClose = document.getElementById("jobsclose");
   var jobsOffset = 0; // the server's clock minus this page's, in seconds
   var JOB_ICON = {running: "\u23F3", done: "\u2705", failed: "\u274C", cancelled: "\u23F9\uFE0F"}; // hourglass, check, cross, stop
   var JOB_WORD = {running: "running", done: "ok", failed: "exited badly", cancelled: "stopped"};
@@ -1898,7 +1949,22 @@
     });
     jobnone.hidden = running > 0;
     jobnoarch.hidden = archived > 0;
+    // the button (a phone): "jobs", and the running ones counted; hidden when the chat has no job. A panel with no job is shut
+    jobsBtn.hidden = list.length === 0;
+    jobsBtn.textContent = running > 0 ? "jobs \u23f3 " + running : "jobs";
+    if (list.length === 0) { jobsSet(false); }
   }
+  // a phone (below 900 px): the jobs panel is an overlay under the header, opened and shut by the button, close or Escape
+  function jobsSet(open) {
+    if (open) { document.documentElement.style.setProperty("--head-h", document.querySelector("header").offsetHeight + "px"); }
+    jobsEl.classList.toggle("jopen", open);
+    jobsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  jobsBtn.addEventListener("click", function () { jobsSet(!jobsEl.classList.contains("jopen")); });
+  jobsClose.addEventListener("click", function () { jobsSet(false); jobsBtn.focus({ preventScroll: true }); });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && jobsEl.classList.contains("jopen")) { jobsSet(false); jobsBtn.focus({ preventScroll: true }); }
+  });
   // a list from the server: drawn; an open job that runs is asked again (its progress, its seconds), and an open one without its
   // detail is asked for it
   function renderJobs(d) {
@@ -2612,6 +2678,7 @@
   function drawItem(m) {
     if (m.compacted) { add("usage", "the chat was compacted here: the model has a summary of what is above"); }
     if (m.role === "gone") { drawGone(m); return; }
+    if (m.role === "ocr") { ocrBlock(m.name, m.engine, m.text); return; }
     if (m.role === "user") {
       add("user", m.text);
       // the words a message carried to its helpers (the server takes them out of the text): a muted line under it
@@ -2624,6 +2691,7 @@
       toolLine(m.text, m.full);
       if (m.output || m.result_full !== undefined) { resultBlock(m.result, m.result_full, m.output, historySession); }
       else if (m.result !== undefined && m.result !== null) { add("result", m.result); }
+      if (m.ocr) { ocrBlock(m.ocr.name, m.ocr.engine, m.ocr.text); }
       (m.files || []).forEach(function (f) { fileBlock(historySession, f.path, f.v); });
       return;
     }
@@ -3104,6 +3172,14 @@
     waitHide();
     thinkEnd();
     fileBlock(d.session, d.path, d.v);
+    current = null;
+  });
+  // the text of an OCR read: its block (the text, not the note for the model), after the tool's result
+  es.addEventListener("ocr", function (e) {
+    var d = JSON.parse(e.data);
+    waitHide();
+    thinkEnd();
+    ocrBlock(d.name, d.engine, d.text);
     current = null;
   });
   es.addEventListener("status", function (e) {

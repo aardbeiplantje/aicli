@@ -627,7 +627,7 @@ and not kept, and the turn ends there. Without the answer the model asked again 
 local model on the GPU that makes the picture. The result comes in with the job's end (`_finish`), or with the user's next
 message. A status of a job that is done goes on with the model as before, and so does a turn with any other call in it.
 
-The web page shows the chat's jobs beside the chat (on a phone above it), in two lists: the running ones (`#joblist`, with a
+The web page shows the chat's jobs beside the chat (at 900 px and up, a column at the right; below 900 px an overlay under the header, opened by the `#jobs-btn` button with the running count and shut by it again, Escape or `#jobsclose`: the chat does not move), in two lists: the running ones (`#joblist`, with a
 cancel: `POST /job/cancel`, the worker stops it at once, also during a turn), and the archived ones (`#jobarchive`: done shows
 as ok, failed as exited badly, cancelled as stopped; `jobs::view()`: the newest 100 of the archived ones, `$SHOWN`).
 Each row has its state's icon (`index.html`, `JOB_ICON`), its tool, its id and its seconds; a running one has its progress (a 3D
@@ -651,6 +651,14 @@ worker starts (after its state event).
 
 A result wakes an idle web chat at most `AI_JOB_TURNS` (3) times in a row without a message of the user (`jobs::wake_limit`,
 `jobs::user_wrote` in `chat_completion`): a model that answers each result with another job would otherwise go on without end.
+
+The OCR text (`ocr`, ai.pm `tools::ocr_result`): the result is the text, its `[aicli file] NAME.txt` line, and the note for the model
+last; the note is not shown (`ocr_split` takes the text out). A model read's text comes at the job's end as the job's message
+(`[job J1 (ocr): done]`), a tesseract text in its call's result. The page's block: `jobs::_finish` and the answer path emit the
+event `ocr` (`tools::ocr_block`, ui.pm), drawn by `ocrBlock` (index.html); from history, `ui::_describe_entry`/`_job_ocr` and
+`_tool_item` (`item.ocr`). The block has no class `file`, so a revert (`takeAnswerOff`) takes it off with its answer.
+A model read's picture is turned first when tesseract's orientation (`--psm 0`, stdout and stderr) says so (`_ocr_turn`, a copy in the temp directory).
+Job texts: the record keeps bytes (`ai::to_bytes`); anything the page gets goes through `ai::to_text` first (`jobs::detail`, `_summary`), since the page's JSON encodes once.
 
 ## Sub-agents
 
@@ -974,7 +982,9 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/235_stream_resume.t` | the event stream after a cut connection: the events kept with their IDs, what a page missed (one account's only, pieces of a text joined), an ID not known any more (the whole chat), the running answer for a page that opens the chat in the middle of a turn |
 | `t/126_enrollment.t` | the enrollment without sockets: a user's token (only its hash kept, a new one replaces it, used once: a second use is refused), agents enrolled with it (own token, hash only), the names and tags checked, the list of a user, revocation (owner only, the token stops), the state file over a restart |
 | `t/135_error_display.t` | the errors of a tool read whole on the page (a line is not cut at the terminal width there; an error has up to 40 lines, a result 8) |
-| `t/134_history_tools.t` | the whole call of a tool line (`full`: each argument in full, a multi-line value indented), a result is the one of its own answer (an id may come again), the history of a session on the page: the tool calls of the chat with their results, in their place between what was said and the answers, a call without a result yet has none |
+| `t/154_ocr.t` | the ocr tool: the text of a picture (tesseract's program stood in, the OCR service's job stood in); the text saved beside the picture as NAME.txt (a folder, a taken name goes to the next free one, a write that fails keeps the text and says why, non-ASCII bytes); the result is the text, its `[aicli file]` line and the note for the model last (`tools::ocr_result`, `ocr_split`, `ocr_block`); the engine, the language, the page mode, the prompt, the job's states |
+| `t/237_job_text.t` | a job's text, progress, file names and list note reach the page once encoded (`jobs::detail`, `jobs::view`): the characters of a quote, a dash, a bullet, é, €, 日本 are not double-encoded, and a cut at 65536 characters is between characters; the OCR block's data the same way |
+| `t/134_history_tools.t` | the OCR block of the page once in the history (a job's message `[job J1 (ocr): done]`, not a message of the user; tesseract's text on its tool's item, after its result); the whole call of a tool line (`full`: each argument in full, a multi-line value indented), a result is the one of its own answer (an id may come again), the history of a session on the page: the tool calls of the chat with their results, in their place between what was said and the answers, a call without a result yet has none |
 | `t/133_favicon.t` | the icon of the pages: favicon.ico (16, 32, 48, 64, 256 pixels) and favicon.svg, a strawberry drawn for aicli (not emoji artwork); both pages link it; nginx serves it publicly; the local interface answers it without a login |
 | `t/136_api_token.t` | the API tokens of the services (`/auth/api/token`, aud=flm): issued from a login only, verified with `?aud=flm` (a login refused for it, an API token refused for the page), no renewal, a user that is not an account, a token past its time, the end at logout |
 | `t/137_agent_defaults.t` | the enrollment defaults: the name is a random UUID version 4 (each new), no tags are made from programs (the tags are the enrollment's own, `--tags`) |
