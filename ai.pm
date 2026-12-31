@@ -971,7 +971,9 @@ sub execute_tool {
     return "", "[ERROR] Unknown tool '$tool'" unless $fn;
     return "", "[ERROR] tool '$tool' is not available here" unless tools::available($k);
     # a slow tool runs as a job (package jobs): its call answers the job's id at once, the result comes later
-    if ($t->{job} and !$tools::ASYNC) {
+    # (a job flag that is a sub is asked with the call: ocr is a job only when the model reads the picture)
+    my $is_job = ref($t->{job}) eq 'CODE' ? $t->{job}->($t_args) : $t->{job};
+    if ($is_job and !$tools::ASYNC) {
         my $job = eval {local $tools::ASYNC = 1; local $tools::RUNNING = $k; &{$fn}($t_args)};
         if($@){
             chomp(my $err = $@);
@@ -4157,13 +4159,14 @@ sub models_fresh {
 # when the list says nothing about it. %KIND_ABOUT: the kinds in words, and the tool that uses a model of that kind.
 our %KIND_ABOUT = (chat => ['chat'], embedding => ['embeddings'], transcription => ['speech to text', 'transcribe'],
                    speech => ['text to speech', 'speech'], image => ['image generation', 'generate_image'],
-                   audio => ['sound generation', 'generate_audio'], '3d' => ['image to 3D model', 'generate_3d']);
+                   audio => ['sound generation', 'generate_audio'], '3d' => ['image to 3D model', 'generate_3d'],
+                   ocr => ['text reading (OCR)', 'ocr']);
 sub model_kind {
     my ($label) = @_;
     return $MODEL_KIND{$label} if defined $MODEL_KIND{$label};
     my $caps = $MODEL_CAPS{$label} or return;
     return 'chat' if grep {$_ eq 'completion'} @$caps;
-    for my $k (qw(embedding transcription speech image audio 3d)) {
+    for my $k (qw(embedding transcription speech image audio 3d ocr)) {
         return $k if grep {$_ eq $k} @$caps;
     }
     return;
@@ -7405,16 +7408,19 @@ EOb
         available => sub {tools::_program('qrencode') ? 1 : 0},
     },
     ocr => {
-        description => "read the text in a picture of the workspace (PNG, JPEG, GIF, BMP or TIFF) with Tesseract OCR: printed text such as scans, screenshots and documents, the text in order. The language is a name such as eng (the default), nld, deu or fra, or several joined with +, such as eng+nld. The page mode (0 to 13) tells how the page is laid out: 3 (the default) finds the layout itself, 6 is one block of text, 7 one line, 11 scattered text. Handwriting and poor photos are read badly: for those, the image tool does better, where the model can see pictures",
-        syntax => "///OCR_b8e4+EO_1d7a+EO_9f3c+EO_e25b\n{{input}}\nEO_1d7a[LENGTH({{input}})]\n{{language}}\nEO_9f3c[LENGTH({{language}})]\n{{mode}}\nEO_e25b[LENGTH({{mode}})]\nOCR_b8e4",
+        job => sub {_ocr_is_job(@_)}, # a slow tool when the model reads (a job of the service); tesseract runs at once
+        description => "read the text in a picture of the workspace (PNG, JPEG, GIF, WebP, BMP or TIFF; the first frame of a GIF, WebP, BMP or TIFF) with the OCR model of the server: it reads scans, photos, handwriting and tables, the text in order, and answers the tables in Markdown or HTML. The prompt says what to extract (for example: only the table; empty for all the text). The model is a job: the text comes into the chat when it is done. Tesseract (engine tesseract) is quick and for plain printed text: its language (a name such as eng, the default, nld, deu or fra, or several joined with +, such as eng+nld) and page mode (0 to 13: 3, the default, finds the layout itself; 6 is one block of text, 7 one line, 11 scattered text) apply to it only. The engine: model, tesseract, or empty for the model when the server has one, else Tesseract",
+        syntax => "///OCR_b8e4+EO_1d7a+EO_9f3c+EO_e25b+EO_4b7e+EO_a1c9\n{{input}}\nEO_1d7a[LENGTH({{input}})]\n{{language}}\nEO_9f3c[LENGTH({{language}})]\n{{mode}}\nEO_e25b[LENGTH({{mode}})]\n{{engine}}\nEO_4b7e[LENGTH({{engine}})]\n{{prompt}}\nEO_a1c9[LENGTH({{prompt}})]\nOCR_b8e4",
         properties  => {
             "input"    => {type => "string", description => "The picture file in the workspace"},
-            "language" => {type => "string", description => "The language: eng (the default), nld, deu or fra, or several joined with +, such as eng+nld"},
-            "mode"     => {type => "string", description => "The page mode, from 0 to 13; empty for 3"},
+            "language" => {type => "string", description => "Tesseract only: the language, eng (the default), nld, deu or fra, or several joined with +, such as eng+nld"},
+            "mode"     => {type => "string", description => "Tesseract only: the page mode, from 0 to 13; empty for 3"},
+            "engine"   => {type => "string", description => "model (the server's OCR model), tesseract, or empty: the model when the server has one, else tesseract"},
+            "prompt"   => {type => "string", description => "The model only: what to extract from the picture, at most 1000 characters; empty for all the text"},
         },
         required => ["input"],
-        # only where the tesseract program is installed (its language data for the language asked for, too)
-        available => sub {tools::_program('tesseract') ? 1 : 0},
+        # with the OCR model (AI_OCR_URL, or AI_IMAGE_URL, and the flag AI_OCR), or with the tesseract program installed (its language data for the language asked for, too)
+        available => sub {(tools::_program('tesseract') or (length(_ocr_base()) and ai::flag_allows('AI_OCR', 'ocr'))) ? 1 : 0},
     },
     theme => {
         description => "change the colours of the web interface to one of: ".join(', ', @THEMES)
@@ -8367,7 +8373,8 @@ sub _image_job {
                 ($jid) = @_;
                 $stop_watch = _watch_qi1(base => $base, id => $jid, common => \%common, every => $every, limit => $limit,
                                          poll_timeout => $poll_timeout, poll_retries => $poll_retries,
-                                         done => $done, note => $note, jobs => $jobs, accept => $accept, what => $what, env => $env);
+                                         done => $done, note => $note, jobs => $jobs, accept => $accept, what => $what, env => $env,
+                                         reading => $o{reading});
             });
         },
         finish => $finish,
@@ -8458,7 +8465,8 @@ sub _watch_qi1 {
             my $status = $state->{status} // '';
             if ($status eq 'queued' or $status eq 'in_progress') {
                 return if $over->('cancelled in the service');
-                my ($text, $pct) = _image_progress($state->{progress});
+                # a job with no progress of its own (the OCR model's): "reading" while it runs
+                my ($text, $pct) = $o{reading} && $status eq 'in_progress' ? ($o{reading}, undef) : _image_progress($state->{progress});
                 $note->(progress => $text);
                 $note->(percent => $pct);
                 return $wait->();
@@ -9216,15 +9224,154 @@ sub qr_encode_9d42 {
     return $run;
 }
 
-# ocr: the text of a picture of the workspace (tesseract, from the tesseract-ocr package). The program writes its
-# text to a file in the temp directory: that file is read and removed. What the program says on stderr is shown
-# only when it fails.
+# ocr: the text of a picture of the workspace. The OCR model of the server (AI_OCR_URL, else AI_IMAGE_URL: a job of the service,
+# see _image_job) reads scans, photos, handwriting and tables; tesseract (the tesseract-ocr package) reads plain printed text.
+# The engine is model, tesseract, or empty: the model when the server has one, else tesseract. Tesseract's program writes its
+# text to a file in the temp directory: that file is read and removed. What the program says on stderr is shown only when it fails.
 sub ocr_b8e4 {
     my ($t_args) = @_;
-    my $in   = utils::trim($t_args->[0] // '');
-    my $lang = utils::trim($t_args->[1] // '');
-    my $mode = utils::trim($t_args->[2] // '');
+    my ($in, $lang, $mode, $engine, $prompt) = map {utils::trim($t_args->[$_] // '')} 0 .. 4;
     die "no picture to read is given\n" unless length $in;
+    die "the prompt is at most 1000 characters: what to extract from the picture\n"
+        if length(ai::to_text($prompt)) > 1000;
+    my ($use, $auto) = _ocr_engine($engine);
+    my $src = _path($in);
+    die "not a file: $src\n" unless -f $src;
+    my $max = 52428800; # 50 MB, as convert
+    die sprintf("%s is %d bytes, more than 50 MB\n", $src, -s $src) if -s $src > $max;
+    if ($use eq 'tesseract') {
+        return _ocr_tesseract($in, $src, $lang, $mode);
+    }
+    my $picture = eval {_ocr_picture($src)};
+    unless ($picture) {
+        my $err = $@;
+        # an empty engine: Tesseract reads the picture when the model can not (a conversion failed, no ImageMagick)
+        die $err unless $auto and _program('tesseract') and _tesseract_reads($src);
+        return _ocr_tesseract($in, $src, $lang, $mode);
+    }
+    return _ocr_model($in, $picture, $prompt);
+}
+
+# the engine of an ocr call: 'model' or 'tesseract', and whether it was left to the tool (empty, or none, / , default, auto).
+# The empty one is the model when the server has an OCR model, else tesseract. Asked for one that is not there, the error names the other.
+sub _ocr_engine {
+    my ($engine) = @_;
+    $engine = lc($engine // '');
+    $engine = '' if $engine =~ m/\A(?:none|\/|default|auto)\z/;
+    die "engine: model, tesseract, or empty: $engine\n" unless $engine =~ m/\A(?:model|tesseract)?\z/;
+    my $model = _ocr_model_ok();
+    if ($engine eq 'model') {
+        die "the OCR model is not available here (AI_OCR_URL, or AI_IMAGE_URL, and a server model with the ocr capability): use engine tesseract\n"
+            unless $model;
+        return ('model', 0);
+    }
+    if ($engine eq 'tesseract') {
+        die "tesseract is not installed (the tesseract-ocr package): use engine model\n" unless _program('tesseract');
+        return ('tesseract', 0);
+    }
+    return ('model', 1) if $model;
+    die "no OCR is available: no OCR model here (AI_OCR_URL), and tesseract is not installed (the tesseract-ocr package)\n"
+        unless _program('tesseract');
+    return ('tesseract', 1);
+}
+
+# whether the OCR model is there for the chat: a base address, and the flag AI_OCR (1 always, 0 never; unset: when the server lists an OCR model)
+sub _ocr_model_ok {
+    return length(_ocr_base()) && ai::flag_allows('AI_OCR', 'ocr') ? 1 : 0;
+}
+
+# the base address of the OCR service: AI_OCR_URL, or AI_IMAGE_URL when that is unset or empty
+sub _ocr_base {
+    my $base = length($::ORIG_ENV{AI_OCR_URL} // '') ? $::ORIG_ENV{AI_OCR_URL} : ($::ORIG_ENV{AI_IMAGE_URL} // '');
+    $base =~ s{/+\z}{};
+    return $base;
+}
+
+# the model the OCR service reads with: the first one the server lists with the capability ocr, else nanonets-ocr2-3b
+sub _ocr_model_id {
+    ai::models_fresh();
+    for my $id (@ai::MODELS) {
+        return $id if grep {$_ eq 'ocr'} @{$ai::MODEL_CAPS{"$ai::AI_PROVIDER/$id"} // []};
+    }
+    return 'nanonets-ocr2-3b';
+}
+
+# whether an ocr call is a job: the model reads it (a job runs in the background, see execute_tool); tesseract runs as before
+sub _ocr_is_job {
+    my ($t_args) = @_;
+    my ($use) = eval {_ocr_engine(utils::trim($t_args->[3] // ''))};
+    return ($use // '') eq 'model' ? 1 : 0;
+}
+
+# a picture for the OCR model: [mime, bytes]. PNG and JPEG as they are (shrunk when over AI_IMAGE_MAX, as for the vision model);
+# GIF, BMP, TIFF and WebP are converted to PNG first (the first frame, in the temp directory). Dies when that is not possible.
+sub _ocr_picture {
+    my ($src) = @_;
+    my $head = _read_bytes($src, 16);
+    die "not a picture the OCR model reads here (PNG, JPEG, GIF, WebP, BMP or TIFF): $src\n" unless _picture_ok($head);
+    my $type = _image_type($head) // '';
+    if ($type eq 'image/png' or $type eq 'image/jpeg') {
+        my ($mime, $bytes) = picture_for_api($src);
+        return [$mime, $bytes];
+    }
+    die "ImageMagick is not installed (convert or magick): $src is read by the OCR model as PNG\n" unless _magick();
+    my $tmp = ai::tmpdir()."/aicli-ocr-png-$$-".time.".png";
+    my $made = eval {
+        local $tools::ASYNC; # the conversion runs here, in the call, not as a job of its own
+        _magick_run(in => _magick_name($src), out => _magick_name($tmp));
+        -f $tmp or die "ImageMagick wrote no picture\n";
+        my ($mime, $bytes) = picture_for_api($tmp);
+        [$mime, $bytes];
+    };
+    my $err = $@;
+    unlink $tmp;
+    die "$src could not be converted to PNG for the OCR model: ".((split m/\n/, $err)[0] // 'unknown error')."\n" unless $made;
+    return $made;
+}
+
+# whether tesseract reads the picture: the formats it takes (PNG, JPEG, GIF, BMP, TIFF), not WebP
+sub _tesseract_reads {
+    my ($src) = @_;
+    my $head = _read_bytes($src, 16);
+    return _picture_ok($head) && (_image_type($head) // '') ne 'image/webp' ? 1 : 0;
+}
+
+# the OCR model's read of a picture: a job of the service (POST /v1/ocr/jobs), followed until its text is there (see _image_job).
+# The text is the job's content; a failed job is its reason, and the hint to read with tesseract when it is installed.
+sub _ocr_model {
+    my ($in, $picture, $prompt) = @_;
+    my ($mime, $bytes) = @$picture;
+    my $model = _ocr_model_id();
+    my %body = (model => $model, image => MIME::Base64::encode_base64($bytes, ''), max_tokens => 2048);
+    $body{prompt} = ai::to_text($prompt) if length $prompt;   # what to extract (the model's own reading when it is empty)
+    my $data = JSON::XS->new->utf8->canonical->encode(\%body);
+    my $proxy = $::ORIG_ENV{AI_OCR_PROXY} // '';   # the service is near: no proxy, unless AI_OCR_PROXY says so
+    $proxy = '' if $proxy =~ m/^(?:none|off|direct|no)$/i;
+    return _image_job(base => _ocr_base(), data => $data, proxy => $proxy, jobs => '/v1/ocr/jobs', env => 'AI_OCR', what => 'ocr',
+                      accept => 'application/json', refused => 'the OCR service refused the picture',
+                      busy => 'the OCR service is busy with other pictures', reading => 'reading',
+                      finish => sub { _finish_ocr($_[0], $in, $model) });
+}
+
+# the text of an OCR job's content (JSON: text), as the tool's result; a failed job is an error with its reason
+sub _finish_ocr {
+    my ($r, $in, $model) = @_;
+    if (defined $r->{error}) {
+        my $hint = $r->{error} !~ m/\Acancelled/ && _program('tesseract')
+            ? " (call ocr again with engine tesseract to read it with Tesseract)" : '';
+        die "$r->{error}$hint\n";
+    }
+    my $reply = eval {JSON::XS->new->utf8->decode($r->{body} // '')};
+    die "the OCR service sent no text: its answer is not JSON\n" unless ref($reply) eq 'HASH';
+    my $text = ai::to_text($reply->{text} // '');
+    $text =~ s/\s+\z//;
+    die "no text found in $in\n" unless length $text;
+    return ai::to_bytes(ai::to_text("text of $in ($model):\n").$text);
+}
+
+# the text of a picture by tesseract (the program, its language and page mode); see ocr_b8e4
+sub _ocr_tesseract {
+    my ($in, $src, $lang, $mode) = @_;
     my $program = _program('tesseract') or die "tesseract is not installed (the tesseract-ocr package)\n";
     $lang = 'eng' unless length $lang;
     die "the language is a name such as eng, or several joined with +, such as eng+nld: $lang\n"
@@ -9232,10 +9379,6 @@ sub ocr_b8e4 {
     $mode = 3 unless length $mode;
     die "the page mode must be a number from 0 to 13: $mode\n"
         unless $mode =~ m/\A\d+\z/ and $mode <= 13;
-    my $src = _path($in);
-    die "not a file: $src\n" unless -f $src;
-    my $max = 52428800; # 50 MB, as convert
-    die sprintf("%s is %d bytes, more than 50 MB\n", $src, -s $src) if -s $src > $max;
     die "not a picture tesseract reads here (PNG, JPEG, GIF, BMP or TIFF): $src\n"
         unless _picture_ok(_read_bytes($src, 16));
     my $base = ai::tmpdir()."/aicli-ocr-$$-".time; # tesseract adds .txt to it

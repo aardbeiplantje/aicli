@@ -97,6 +97,8 @@ services:
       AI_SPEECH_URL: ${AI_SPEECH_URL:-}
       # the audio service of the generate_audio tool (its base address; empty: no tool). As AI_IMAGE_URL
       AI_AUDIO_URL: ${AI_AUDIO_URL:-}
+      # the OCR service of the ocr tool's model (its base address; empty: AI_IMAGE_URL's service). As AI_IMAGE_URL
+      AI_OCR_URL: ${AI_OCR_URL:-}
       # the 3D service of the generate_3d tool (its base address; empty: no tool). As AI_IMAGE_URL
       AI_3D_URL: ${AI_3D_URL:-}
       UID: ${BROKER_UID:-1000}

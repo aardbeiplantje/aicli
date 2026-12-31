@@ -1,5 +1,6 @@
 #!/usr/bin/perl
-# the ocr tool: the text of a picture of the workspace, read by tesseract. A stand-in program checks the
+# the ocr tool: the text of a picture of the workspace, read by the OCR model of the server (a job of its service) or by
+# tesseract. A stand-in program checks the
 # arguments and writes the text to the file tesseract writes (base.txt); the real tesseract is used when it is
 # installed. A tool whose program is not on the PATH is not offered; the temp file is removed.
 use strict; use warnings;
@@ -7,6 +8,8 @@ use strict; use warnings;
 use Test::More;
 use FindBin;
 use File::Temp ();
+use JSON::XS ();
+use MIME::Base64 ();
 use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
 no warnings 'once';
 
@@ -98,6 +101,229 @@ mode_of('text');
     like($@, qr/outside of the workspace|not a file/, "refused: a path out of the workspace");
     eval {tools::ocr_b8e4([""])};
     like($@, qr/no picture to read/, "refused: no picture named");
+}
+
+# the OCR model: a job of the service (POST /v1/ocr/jobs), followed until its text is there. loop::http is a stand-in: the job's
+# POST answers its id, its state is asked in turn (@STATES, then completed), its content is the JSON text ($CONTENT).
+{
+    local $::ORIG_ENV{AI_OCR_POLL} = 0.01;   # the job's state is asked again at once (a timer)
+    local $::ORIG_ENV{AI_OCR} = 1;           # the model is offered (no list needed)
+    local $::ORIG_ENV{AI_OCR_URL} = 'http://ocr.test:8000/rocm/';
+    local $::ORIG_ENV{AI_IMAGE_URL} = '';
+    my $J = JSON::XS->new->canonical(1)->utf8;
+    my $PNG = "\x89PNG\r\n\x1a\n" . ("x" x 20);   # the scan.png of the tests above
+    my (@REQ, $REPLY, @STATES, $CONTENT);
+    {
+        no warnings 'redefine';
+        *loop::http = sub {
+            my (%r) = @_;
+            push @REQ, \%r;
+            my $res = $REPLY->(\%r);
+            # as loop::http does (utils.pm, _http_done): an answer that is not a 200 has an error too, a 202 included
+            $res->{error} //= ($res->{code} // 0) == 200 ? undef : "HTTP status $res->{code}";
+            $r{on_done}->($res);
+            return;
+        };
+    }
+    my $reply_job = sub {
+        my ($r) = @_;
+        return {code => 202, error => undef, headers => {}, body => $J->encode({object => 'ocr.job', id => 'ocr_1_1', status => 'queued'})}
+            if $r->{method} eq 'post';
+        return {code => 200, error => undef, headers => {}, body => $CONTENT} if $r->{url} =~ m{/content\z};
+        my $s = @STATES > 1 ? shift @STATES : ($STATES[0] // {status => 'completed'});
+        return {code => 200, error => undef, headers => {}, body => $J->encode({id => 'ocr_1_1', %$s})};
+    };
+    $REPLY = $reply_job;
+    my $content = sub { $J->encode({object => 'ocr', model => 'nanonets-ocr2-3b', created => 1, text => $_[0]}) };
+    $CONTENT = $content->("Hello OCR\nsecond line\n");
+    @STATES = ();
+
+    # the request: the picture as PNG, the model, 2048 tokens and the prompt; the job's URL, then its content's
+    {
+        @REQ = ();
+        my $r = tools::ocr_b8e4(["scan.png", "", "", "model", "only the table"]);
+        is($r, "text of scan.png (nanonets-ocr2-3b):\nHello OCR\nsecond line", "model: the text of the picture, with the model's id");
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        is($post->{url}, 'http://ocr.test:8000/rocm/v1/ocr/jobs', "model: the job is started on the jobs path");
+        is_deeply($J->decode($post->{data}),
+            {model => 'nanonets-ocr2-3b', image => MIME::Base64::encode_base64($PNG, ''), max_tokens => 2048, prompt => 'only the table'},
+            "model: the request: the model, the PNG, 2048 tokens and the prompt");
+        is($REQ[-1]{url}, 'http://ocr.test:8000/rocm/v1/ocr/jobs/ocr_1_1/content', "model: then the content of the job is fetched");
+    }
+
+    # the default engine: the model when the server lists one with the capability ocr (else Tesseract)
+    {
+        delete local $::ORIG_ENV{AI_OCR};
+        local $ai::AI_ENDPOINT_URL = '';
+        local $ai::AI_PROVIDER = 'testprov';
+        local %ai::MODEL_CAPS = ("testprov/chat-1" => ['completion'], "testprov/ocr-2" => ['ocr']);
+        local @ai::MODELS = ('chat-1', 'ocr-2');
+        @REQ = ();
+        my $r = tools::ocr_b8e4(["scan.png"]);
+        like($r, qr/\Atext of scan.png \(ocr-2\):/, "default engine: the model the server lists with the capability ocr");
+        is(scalar(grep { $_->{method} eq 'post' } @REQ), 1, "default engine: the job is asked of the service");
+        ok(tools::available('ocr'), "default engine: ocr is offered by the list alone");
+    }
+    {
+        delete local $::ORIG_ENV{AI_OCR};
+        local $ai::AI_ENDPOINT_URL = '';
+        local $ai::AI_PROVIDER = 'testprov';
+        local %ai::MODEL_CAPS = ("testprov/chat-1" => ['completion']);
+        local @ai::MODELS = ('chat-1');
+        @REQ = ();
+        mode_of('text');
+        my $r = tools::ocr_b8e4(["scan.png"]);
+        is($r, "text of scan.png (eng):\nHello OCR\nsecond line", "default engine: no OCR model listed: Tesseract");
+        is(scalar(@REQ), 0, "default engine: nothing is asked of the model service");
+    }
+
+    # the base address: AI_IMAGE_URL when AI_OCR_URL is unset or empty; AI_OCR_URL wins when it is set
+    {
+        local $::ORIG_ENV{AI_OCR_URL} = '';
+        local $::ORIG_ENV{AI_IMAGE_URL} = 'http://img.test:8000/rocm/';
+        @REQ = ();
+        tools::ocr_b8e4(["scan.png", "", "", "model"]);
+        is($REQ[0]{url}, 'http://img.test:8000/rocm/v1/ocr/jobs', "address: AI_IMAGE_URL when AI_OCR_URL is empty");
+    }
+    {
+        local $::ORIG_ENV{AI_IMAGE_URL} = 'http://img.test:8000/rocm/';
+        @REQ = ();
+        tools::ocr_b8e4(["scan.png", "", "", "model"]);
+        is($REQ[0]{url}, 'http://ocr.test:8000/rocm/v1/ocr/jobs', "address: AI_OCR_URL wins over AI_IMAGE_URL");
+    }
+
+    # the engine as asked: tesseract forces the program (no request); the engine words are forgiving; a bad one is refused
+    {
+        mode_of('text');
+        @REQ = ();
+        my $r = tools::ocr_b8e4(["scan.png", "eng", "3", "tesseract"]);
+        is($r, "text of scan.png (eng):\nHello OCR\nsecond line", "engine tesseract: the program reads the picture, though the model is there");
+        is(scalar(@REQ), 0, "engine tesseract: nothing is asked of the model service");
+        mode_of('text');
+        $r = tools::ocr_b8e4(["scan.png", "", "", "none"]);
+        like($r, qr/\Atext of scan.png \(nanonets-ocr2-3b\):/, "engine 'none' counts as empty: the model");
+        eval {tools::ocr_b8e4(["scan.png", "", "", "gpu"])};
+        like($@, qr/engine: model, tesseract, or empty: gpu/, "engine: a word that is not an engine is refused");
+    }
+
+    # an engine that is not available is said, with the other one named
+    {
+        local $::ORIG_ENV{AI_OCR} = 0;
+        my $asked = scalar @REQ;
+        eval {tools::ocr_b8e4(["scan.png", "", "", "model"])};
+        like($@, qr/the OCR model is not available here.*use engine tesseract/, "engine model with AI_OCR 0: said, tesseract named");
+        is(scalar(@REQ), $asked, "and nothing is asked of the model service");
+    }
+    {
+        local $::ORIG_ENV{AI_OCR_URL} = '';
+        local $::ORIG_ENV{AI_IMAGE_URL} = '';
+        eval {tools::ocr_b8e4(["scan.png", "", "", "model"])};
+        like($@, qr/the OCR model is not available here/, "engine model with no address: said");
+    }
+    {
+        local $::ORIG_ENV{PATH} = File::Temp::tempdir(CLEANUP => 1);
+        ok(tools::available('ocr'), "no tesseract, but the model: ocr is still offered");
+        my ($res, $err) = TestAI::finish_job(ai::execute_tool('ocr', 'OCR_b8e4', ['scan.png', '', '', 'model']));
+        ok(!$err, "no tesseract: the model reads") or diag($err);
+        eval {tools::ocr_b8e4(["scan.png", "", "", "tesseract"])};
+        like($@, qr/tesseract is not installed.*use engine model/, "no tesseract: engine tesseract is said, the model named");
+    }
+
+    # the prompt: passed to the model, at most 1000 characters; language and mode are ignored by the model
+    {
+        @REQ = ();
+        my $r = tools::ocr_b8e4(["scan.png", "deu", "6", "model", "read the total"]);
+        like($r, qr/\Atext of scan.png \(nanonets-ocr2-3b\):/, "language and mode asked: the model reads anyway");
+        my $body = $J->decode((grep { $_->{method} eq 'post' } @REQ)[0]{data});
+        is($body->{prompt}, 'read the total', "prompt: passed to the model");
+        ok(!exists $body->{language} && !exists $body->{mode}, "language and mode: not sent, not refused");
+        eval {tools::ocr_b8e4(["scan.png", "", "", "model", "x" x 1001])};
+        like($@, qr/at most 1000 characters/, "prompt: over 1000 characters is refused");
+    }
+
+    # the job is a job of the chat only with the model: its progress note reads "reading" while it runs
+    {
+        ok(tools::_ocr_is_job(['scan.png', '', '', 'model']), "the model's read is a job");
+        ok(!tools::_ocr_is_job(['scan.png', '', '', 'tesseract']), "tesseract's read is not");
+        my ($res, $err) = TestAI::finish_job(ai::execute_tool('ocr', 'OCR_b8e4', ['scan.png', '', '', 'model']));
+        ok(!$err, "a job of the chat reads the picture") or diag($err);
+        like($res // '', qr/text of scan.png/, "and its text comes");
+        mode_of('text');
+        my ($res2) = ai::execute_tool('ocr', 'OCR_b8e4', ['scan.png', '', '', 'tesseract']);
+        like($res2 // '', qr/text of scan.png \(eng\)/, "tesseract's text comes at once, not as a job");
+    }
+    {
+        @REQ = ();
+        @STATES = ({status => 'queued'}, {status => 'in_progress'}, {status => 'completed'});
+        my @notes;
+        local $tools::ASYNC = 1;
+        my $job = tools::ocr_b8e4(["scan.png", "", "", "model"]);
+        my ($over, @r);
+        $job->{start}->(sub { @r = @_; $over = 1 }, sub { push @notes, [@_] });
+        loop::run(sub { $over });
+        my @texts = map { $_->[1] } grep { $_->[0] eq 'progress' } @notes;
+        is_deeply(\@texts, ['queued', 'reading'], "the note: queued, then reading while the job is in progress");
+        like(eval { $job->{finish}->(@r) } // $@, qr/text of scan.png/, "the job's finish gives the text");
+        @STATES = ();
+    }
+
+    # the answer: a 429 says the service is busy; a failed job says why, and the hint to read with tesseract
+    {
+        my $saved = $REPLY;
+        $REPLY = sub { {code => 429, error => 'HTTP 429', headers => {}, body => $J->encode({error => {message => '2 jobs are open'}})} };
+        eval {tools::ocr_b8e4(["scan.png", "", "", "model"])};
+        like($@, qr/busy with other pictures: try again.*2 jobs are open/, "a picture refused as busy says so");
+        $REPLY = $saved;
+    }
+    {
+        @STATES = ({status => 'failed', error => 'the decoder stopped'});
+        eval {tools::ocr_b8e4(["scan.png", "", "", "model"])};
+        like($@, qr/failed: the decoder stopped \(call ocr again with engine tesseract/, "a failed job says its reason and the tesseract hint");
+        @STATES = ();
+    }
+    {
+        my $saved = $CONTENT;
+        $CONTENT = $content->("  \n\t");
+        eval {tools::ocr_b8e4(["scan.png", "", "", "model"])};
+        like($@, qr/no text found in scan\.png/, "a picture with no text is said");
+        $CONTENT = $content->("caf\x{e9} \x{20ac} \x{65e5}\x{672c}\n");
+        my $r = tools::ocr_b8e4(["scan.png", "", "", "model"]);
+        my $want = "text of scan.png (nanonets-ocr2-3b):\ncaf\x{e9} \x{20ac} \x{65e5}\x{672c}";
+        utf8::encode($want);
+        is($r, $want, "non-ASCII text (é, €, 日本) comes as its bytes");
+        $CONTENT = $saved;
+    }
+
+    # GIF, BMP, TIFF and WebP are converted to PNG (the first frame) for the model: with ImageMagick only
+    SKIP: {
+        my $magick = tools::_magick();
+        skip "ImageMagick is not installed here: the picture is not converted", 2 unless $magick;
+        system($magick, '-size', '4x4', 'xc:red', "$ws/shape.gif") == 0 or die "shape.gif: no picture made";
+        @REQ = ();
+        my $r = tools::ocr_b8e4(["shape.gif", "", "", "model"]);
+        like($r, qr/\Atext of shape\.gif/, "a GIF is read by the model");
+        my ($post) = grep { $_->{method} eq 'post' } @REQ;
+        my $image = MIME::Base64::decode_base64($J->decode($post->{data})->{image});
+        is(substr($image, 0, 8), "\x89PNG\r\n\x1a\n", "the GIF goes to the model as PNG");
+    }
+
+    # a file that is not a picture, and a cancelled job: the DELETE goes to the service
+    {
+        eval {tools::ocr_b8e4(["notes.png", "", "", "model"])};
+        like($@, qr/not a picture the OCR model reads here/, "not a picture: the model says so");
+    }
+    {
+        @REQ = ();
+        @STATES = ({status => 'in_progress'});   # stays in progress: the job is cancelled while it runs
+        local $tools::ASYNC = 1;
+        my $job = tools::ocr_b8e4(["scan.png", "", "", "model"]);
+        $job->{start}->(sub {}, sub {});
+        $job->{cancel}->();
+        my ($del) = grep { $_->{method} eq 'delete' } @REQ;
+        ok($del, "cancel: the job is cancelled in the service (DELETE)") or diag("no DELETE sent");
+        is($del->{url} // '', 'http://ocr.test:8000/rocm/v1/ocr/jobs/ocr_1_1', "cancel: the DELETE is for the job's URL");
+        @STATES = ();
+    }
 }
 
 # without the program the tool is not offered

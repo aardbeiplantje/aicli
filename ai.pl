@@ -1278,6 +1278,31 @@ Seconds between the state polls of a clip (default 5); its WAV is written when t
 
 A proxy for the audio service, as B<AI_IMAGE_PROXY>.
 
+=item B<AI_OCR>
+
+Set to 1 to offer the B<ocr> tool with the OCR model, 0 to never offer that model
+(the tool keeps tesseract). Unset (the default), the model is offered when the server's model list
+has a model with the capability C<ocr>.
+
+=item B<AI_OCR_URL>
+
+The base address of the OCR service for the model of the B<ocr> tool, as the agent
+reaches it (for example C<http://host:8000>). Empty or unset: B<AI_IMAGE_URL>, the same service. The
+model reads a picture as a job of the service (C<POST /v1/ocr/jobs>).
+
+=item B<AI_OCR_TIMEOUT>
+
+Seconds to wait for a picture's text (default 3600). After this many seconds the
+service is asked to stop the job too.
+
+=item B<AI_OCR_POLL>
+
+Seconds between the state polls of an OCR job (default 5).
+
+=item B<AI_OCR_PROXY>
+
+A proxy for the OCR service, as B<AI_IMAGE_PROXY>.
+
 =item B<AI_3D>
 
 Set to 1 to offer the B<generate_3d> tool (with B<AI_3D_URL>), 0 to never offer it. Unset (the
