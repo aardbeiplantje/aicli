@@ -525,6 +525,44 @@ reset_calls();
     like($out, qr/^\[\/elsewhere\]$/m, "AI_AGENT_WORK set: it is kept");
 }
 
+# the home is a volume: the directories of ssh and the caches are there and the tools may write in them; not the credentials
+{
+    my $h = "$tmp/homevol";
+    mkdir $h or die "mkdir: $!";
+    my %e = (%{base_env()}, HOME => $h, AI_DIR => "$tmp/aidir-ok", AI_SANDBOX_WRITE => '/dev/ttyACM0');
+    my @sh = (script => $entry_sh, args => ['bash', '-c', 'echo "[$AI_SANDBOX_WRITE]"'], cwd => $proj);
+    my ($rc, $out) = run_script(@sh, env => {%e, STUB_MOUNT => $h});
+    is($rc, 0, "a home volume: exit 0");
+    like($out, qr{^\[/dev/ttyACM0 \Q$h\E/\.ssh \Q$h\E/\.cache \Q$h\E/\.npm \Q$h\E/\.local/share \Q$h\E/\.local/state\]$}m, "the tools may write there, and where the setting said");
+    is((stat("$h/.ssh"))[2] & 07777, 0700, "~/.ssh is made, for us only");
+    # a command under the real sandbox, as the agent runs it
+    SKIP: {
+        require ai;
+        skip "no landlock here", 3 unless sandbox::abi();
+        mkdir "$h/.aicli" or die "mkdir: $!";
+        my ($allow) = $out =~ /^\[(.*)\]$/m;
+        my $try = sub {
+            my ($file) = @_;
+            my $pid = fork() // die "fork: $!";
+            if (!$pid) {
+                sandbox::confine(write => [$proj, grep {-e} split ' ', $allow]) or POSIX::_exit(9);
+                open(my $fh, '>', $file) or POSIX::_exit(1);
+                POSIX::_exit(0);
+            }
+            waitpid($pid, 0);
+            return $? >> 8;
+        };
+        is($try->("$h/.ssh/known_hosts"), 0, "known_hosts can be written");
+        is($try->("$h/.aicli/agent.json"), 1, "the credentials can not");
+        is($try->("$h/.bashrc"), 1, "nor a file of the home itself");
+    }
+    my $h2 = "$tmp/homeplain";
+    mkdir $h2 or die "mkdir: $!";
+    ($rc, $out) = run_script(@sh, env => {%e, HOME => $h2});
+    like($out, qr{^\[/dev/ttyACM0\]$}m, "a home that is no volume: nothing is added");
+    ok(!-e "$h2/.ssh", "and nothing is made");
+}
+
 # AI_DIR not writable by us: sudo takes over that directory only, with a message
 SKIP: {
     skip "the unwritable AI_DIR needs a user who is not root", 4 if $< == 0;

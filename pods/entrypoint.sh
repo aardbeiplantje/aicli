@@ -48,6 +48,24 @@ for d in "$aidir" "$aidir/work"; do
     fi
 done
 
+# The home is a volume (agent.sh, HOME_VOLUME): the tools may write in the directories programs keep there (ssh's
+# known_hosts, caches), so they are the same after a restart. The sandbox of ai.pl allows the project only. Not the
+# whole home: ~/.aicli has the agents' credentials, ~/.local/bin is first on PATH, ~/.config has git's settings.
+# More of them: AI_SANDBOX_WRITE (DOCKER_ARGS="-e AI_SANDBOX_WRITE=..."), which is kept.
+if mountpoint -q "$HOME"; then
+    for d in .ssh .cache .npm .local/share .local/state; do
+        if ! mkdir -p "$HOME/$d"; then
+            echo "entrypoint: cannot make $HOME/$d: the tools cannot write there" >&2
+            continue
+        fi
+        AI_SANDBOX_WRITE="${AI_SANDBOX_WRITE:+$AI_SANDBOX_WRITE }$HOME/$d"
+    done
+    if [ -d "$HOME/.ssh" ]; then
+        chmod 0700 "$HOME/.ssh" || echo "entrypoint: cannot chmod 0700 $HOME/.ssh" >&2
+    fi
+    export AI_SANDBOX_WRITE
+fi
+
 # the arguments: none is ai.pl (the chat); options (-x, --flag ..., --agent) are ai.pl's;
 # anything else is run as a command (bash, bash -c ..., arduino-cli ...)
 if [ $# -eq 0 ]; then

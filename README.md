@@ -456,7 +456,8 @@ it the tools run unconfined; `AI_SANDBOX=on` refuses to run them instead,
 Good to know: a confined process cannot gain privileges, so `sudo` and other
 setuid programs do not work in tools. Programs that write outside of the
 workspace (caches and config in `$HOME`: pip, npm, cpan) need their directory
-in `AI_SANDBOX_WRITE`. Network access is not restricted. On kernels before
+in `AI_SANDBOX_WRITE`. In an agent's container (`agent.sh`, its home is a docker volume) `~/.ssh`, `~/.cache`, `~/.npm`,
+`~/.local/share` and `~/.local/state` are in it already. Network access is not restricted. On kernels before
 5.19 a file cannot be renamed into another directory.
 
 ### What you see, and taking it back
