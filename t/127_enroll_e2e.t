@@ -307,6 +307,19 @@ is_deeply(ask({op => 'agents', user => 'mach'})->{machines}, [], "and the machin
 $out = `AI_DIR=$tmp/mdirs/five $^X $ai_pl --machine-file $mfile --name late --tags regular 2>&1`;
 is($? >> 8, 1, "a revoked machine's file: no new agent");
 like($out, qr/this machine's enrollment was revoked: remove its machine file and enroll again/, "and says so");
+# with a new token the revoked file is replaced; a token that is refused leaves the file as it was
+my $old_file = do { open(my $h, '<', $mfile) or die "$mfile: $!"; local $/; <$h> };
+$out = `AI_DIR=$tmp/mdirs/six $^X $ai_pl --enroll not-a-token --machine-file $mfile --broker http://127.0.0.1:$agent_port --machine mhost --name again --tags regular 2>&1`;
+is($? >> 8, 1, "a revoked machine's file and a token that is not good: refused");
+is(do { open(my $h, '<', $mfile) or die "$mfile: $!"; local $/; <$h> }, $old_file, "and the file is as it was");
+my $ntok = ask({op => 'enroll_token', user => 'mach'})->{token};
+$out = `AI_DIR=$tmp/mdirs/six $^X $ai_pl --enroll $ntok --machine-file $mfile --broker http://127.0.0.1:$agent_port --machine mhost --name again --tags regular 2>&1`;
+is($? >> 8, 0, "a revoked machine's file and a new token: enrolled again") or diag($out);
+like($out, qr/enrollment was revoked: it is enrolled again/, "and says so");
+unlike($out, qr/\Q$ntok\E/, "the token is not printed");
+is_deeply([map {$_->{name}} @{ask({op => 'agents', user => 'mach'})->{machines}}], ['mhost'], "the machine is there again");
+$out = `AI_DIR=$tmp/mdirs/seven $^X $ai_pl --machine-file $mfile --name more --tags regular 2>&1`;
+is($? >> 8, 0, "and its new file enrolls the next directory's agent");
 
 kill 'TERM', $dirs_pid1, $dirs_pid2;
 waitpid($_, 0) for $dirs_pid1, $dirs_pid2;

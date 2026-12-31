@@ -260,7 +260,7 @@ sub machine_setup {
             (my $had = $saved->{url}) =~ s{/+\z}{};
             die "the machine file $file is enrolled at $had, not at $want\n" unless $want eq $had;
         }
-        print "reusing the machine file $file (machine $saved->{machine})".($mf->{enroll} ? ": the enrollment token was not used\n" : "\n");
+        print "reusing the machine file $file (machine $saved->{machine})".($mf->{enroll} ? ": the enrollment token is used only when this machine was revoked\n" : "\n");
     } else {
         die "machine file $file does not exist: enroll the machine first: --enroll TOKEN --broker URL --machine-file $file\n"
             unless $mf->{enroll};
@@ -268,19 +268,24 @@ sub machine_setup {
     }
     die "--tags LIST is needed: what the agent of this directory is for (a job's tags must all be among them)\n"
         if !$agent_saved and !$tags;
-    if (!$saved) {
+    my $new = sub { # a new enrollment of the machine: the token is used and the file is written (over a revoked one)
         # the directory of the file is made and checked before the token is used
         my ($dir) = $file =~ m{\A(.*)/[^/]*\z};
         remote_agent::make_dir($dir) if defined $dir and length $dir;
         remote_agent::check_credentials_dir($file);
+        my $at = $url // $saved->{url};
         my $machine = $mf->{machine} // remote_agent::default_machine_name();
-        my $m = remote_agent::enroll_machine(url => $url, token => $mf->{enroll}, machine => $machine, pin => $pin);
-        remote_agent::save_machine_file($file, url => $url, machine => $m->{machine}, token => $m->{token});
-        $saved = remote_agent::load_machine_file($file);
-        print "enrolled machine $m->{machine} at $url; its file is $file (mode 0600, its token is not printed)\n";
-    }
+        my $m = remote_agent::enroll_machine(url => $at, token => $mf->{enroll}, machine => $machine, pin => $pin);
+        remote_agent::save_machine_file($file, url => $at, machine => $m->{machine}, token => $m->{token});
+        print "enrolled machine $m->{machine} at $at; its file is $file (mode 0600, its token is not printed)\n";
+        return remote_agent::load_machine_file($file);
+    };
+    my $reused = $saved ? 1 : 0;
+    $saved //= $new->();
     $::ENROLL = {url => $saved->{url}, name => (length($mf->{name} // '') ? $mf->{name} : undef), tags => $tags // [],
-        token => $saved->{token}, pin => $pin, machine => 1};
+        token => $saved->{token}, pin => $pin, machine => 1,
+        # a reused file whose machine was revoked, and a token to enroll it again with: the machine's new token
+        renew => ($reused && length($mf->{enroll} // '') ? sub { return $new->()->{token} } : undef)};
     return;
 }
 
@@ -327,7 +332,12 @@ if($::ENROLL){
             print STDERR $@;
             exit 1;
         }
-        my $r = eval { remote_agent::enroll(url => $e->{url}, token => $e->{token}, name => $e->{name}, tags => $e->{tags}, pin => $e->{pin}, machine => $e->{machine}) };
+        my $ask = sub { remote_agent::enroll(url => $e->{url}, token => $e->{token}, name => $e->{name}, tags => $e->{tags}, pin => $e->{pin}, machine => $e->{machine}) };
+        my $r = eval { $ask->() };
+        if (!$r and $e->{renew} and ($@ // '') =~ m/machine's enrollment was revoked/) {
+            print "this machine's enrollment was revoked: it is enrolled again with the token given\n";
+            $r = eval { $e->{token} = $e->{renew}->(); $ask->() };
+        }
         if (!$r) {
             my $why = ($@ // 'unknown error') =~ s/\s+\z//r;
             print STDERR "$why\n";
