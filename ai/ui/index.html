@@ -300,6 +300,53 @@
   #menu button.armed { color: var(--err); border-color: var(--err); }
   #menu button.cancel { color: var(--blue); border-color: var(--blue); }
   #menu button.cancel[hidden] { display: none; }
+  /* the health panel: the figures of the machine and of the inference server (health.pm). An overlay under the header, so the
+     chat behind it keeps its scroll; its numbers have fixed widths (tabular figures), so the figures changing do not move the page */
+  #healthgroup[hidden] { display: none; }
+  #health { position: fixed; left: 0; right: 0; bottom: 0; top: var(--head-h, 52px); z-index: 2; background: var(--bg); color: var(--fg);
+            overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 28px; box-sizing: border-box; }
+  #health[hidden] { display: none; }
+  #health h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  #health h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  #health .hbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+  #health .hbar button, #health .hrange button, #health .hcrash, #health .hback { font: inherit; font-size: 13px; padding: 3px 10px; color: var(--fg);
+            background: var(--bg); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+  #health .hrange { display: flex; gap: 6px; }
+  #health .hrange button[aria-pressed="true"] { color: var(--bg); background: var(--fg); border-color: var(--fg); }
+  #health #hnote { margin: 8px 0 0; font-size: 13px; color: var(--muted); min-height: 1.4em; overflow-wrap: anywhere; }
+  #health #hnote.hwarn { color: var(--err); }
+  #health .htiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 8px; margin: 10px 0 4px; }
+  #health .htile { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+  #health .htile .hl { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #health .hv { display: inline-block; min-width: 4.6ch; text-align: right; font-size: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #health .hu { font-size: 13px; color: var(--muted); margin-left: 2px; }
+  #health .hs { display: block; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.2em; }
+  #health .hgraph { margin: 10px 0 0; min-width: 0; }
+  #health .ghead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; color: var(--muted); }
+  #health .gread { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #health .gleg { display: flex; gap: 12px; font-size: 12px; color: var(--muted); }
+  #health .gleg i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  #health svg { display: block; max-width: none; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  #health svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #health svg .hgrid { stroke: var(--line); stroke-width: 1; }
+  #health svg .hcrash { stroke: var(--err); stroke-width: 1.2; stroke-dasharray: 3 3; }
+  #health svg .hheat { fill: var(--err); }
+  #health svg .hlimit { fill: var(--muted); opacity: .55; }
+  #health svg .hcur { stroke: var(--fg); stroke-width: 1; opacity: .7; }
+  #health svg .hmodel { fill: var(--line); }
+  #health svg .hmodeltxt { fill: var(--fg); }
+  #health .k1 { background: #d95f02; } #health .k2 { background: #1b9e77; } #health .k3 { background: #7570b3; }
+  #health .hcur-line { font-variant-numeric: tabular-nums; }
+  #health .hstrip { margin-top: 4px; }
+  #health .hsmall { margin: 4px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #health #hcrashes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  #health .hcrash-row { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
+  #health .hcrash-row .hwhen { font-variant-numeric: tabular-nums; min-width: 8ch; }
+  #health .hcrash-row .hfig { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #health .hcrash-row .hact { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  #health .hview { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+  #health .hview[hidden], #health [hidden] { display: none; }
+  @media (max-width: 600px) { #health { padding: 10px 12px 24px; } #health .hv { font-size: 19px; } }
 </style>
 </head>
 <body>
@@ -369,6 +416,9 @@
         <option value="neon">neon</option>
         <option value="msx">msx</option>
       </select></label>
+    </div>
+    <div class="group" id="healthgroup" hidden>
+      <button type="button" id="healthopen" title="the machine and the inference server: temperature, power, load, memory, crashes">health</button>
     </div>
     <div id="settings" class="group">
       <div class="agenthead">settings: the units, the time zone and the place the model is told in a new session, the speech language of the mic, the thinking of the sessions on default <span id="setnote"></span></div>
@@ -455,6 +505,58 @@
   </div>
 </header>
 <div id="page">
+<section id="health" hidden aria-label="health of the machine and of the inference server">
+  <div class="hbar">
+    <h2>health</h2>
+    <div class="hrange" role="group" aria-label="range of the graphs">
+      <button type="button" data-range="10m" aria-pressed="true">10 min</button>
+      <button type="button" data-range="day" aria-pressed="false">day</button>
+      <button type="button" data-range="week" aria-pressed="false">week</button>
+    </div>
+    <button type="button" id="healthclose">close</button>
+  </div>
+  <p id="hnote" role="status"></p>
+  <div class="htiles">
+    <div class="htile"><span class="hl">CPU temperature</span><span class="hv" id="t-cpu">–</span><span class="hu">°C</span><span class="hs" id="s-cpu"></span></div>
+    <div class="htile"><span class="hl">GPU temperature</span><span class="hv" id="t-gpu">–</span><span class="hu">°C</span><span class="hs" id="s-gpu"></span></div>
+    <div class="htile"><span class="hl">power</span><span class="hv" id="t-power">–</span><span class="hu">W</span><span class="hs" id="s-power"></span></div>
+    <div class="htile"><span class="hl">GPU load</span><span class="hv" id="t-gpuload">–</span><span class="hu">%</span><span class="hs" id="s-gpuload"></span></div>
+    <div class="htile"><span class="hl">CPU load</span><span class="hv" id="t-cpuload">–</span><span class="hu">%</span><span class="hs" id="s-cpuload"></span></div>
+    <div class="htile"><span class="hl">memory used</span><span class="hv" id="t-mem">–</span><span class="hu">GB</span><span class="hs" id="s-mem"></span></div>
+  </div>
+  <div class="hgraph" id="hg-temp">
+    <div class="ghead"><span>temperature</span><span class="gread"></span></div>
+    <div class="gleg"></div>
+    <svg role="img" aria-label="temperature of the CPU and the GPU"></svg>
+  </div>
+  <div class="hgraph" id="hg-power">
+    <div class="ghead"><span>power</span><span class="gread"></span></div>
+    <div class="gleg"></div>
+    <svg role="img" aria-label="power of the socket and the GPU"></svg>
+  </div>
+  <div class="hgraph" id="hg-load">
+    <div class="ghead"><span>load</span><span class="gread"></span></div>
+    <div class="gleg"></div>
+    <svg role="img" aria-label="load of the GPU and the CPU"></svg>
+  </div>
+  <div class="hgraph" id="hg-mem">
+    <div class="ghead"><span>memory</span><span class="gread"></span></div>
+    <div class="gleg"></div>
+    <svg role="img" aria-label="memory used and total"></svg>
+  </div>
+  <div class="hgraph" id="hg-models" hidden>
+    <div class="ghead"><span>models that ran</span><span></span></div>
+    <svg class="hstrip" role="img" aria-label="the models that ran, by time"></svg>
+    <p class="hsmall" id="hmodels"></p>
+  </div>
+  <div class="hview" id="hview" hidden>
+    <span id="hviewtext"></span>
+    <button type="button" class="hback" id="hviewback">back to live</button>
+  </div>
+  <h3>crashes</h3>
+  <ul id="hcrashes"></ul>
+  <p class="hsmall" id="hnocrash">no crash in the record</p>
+</section>
 <aside id="jobs" hidden aria-label="jobs of this chat">
   <h2>jobs</h2>
   <h3>running</h3>
@@ -3555,6 +3657,536 @@
 
   // the refresh button loads the page again: the server keeps the sessions, so the chat comes back as it is
   document.getElementById("reload-btn").addEventListener("click", function () { location.reload(); });
+
+  // --- the health panel: the figures of the machine and of the inference server (health.pm, GET /health/...). The page asks
+  // the figures once a second and the history every 10 s, only while the panel is open and the tab is visible; the server
+  // answers from a cache shared by the pages. The graphs are SVG drawn here (DOM nodes, no innerHTML), one time axis.
+  var HNS = "http://www.w3.org/2000/svg";
+  var hPanel = document.getElementById("health"), hGroup = document.getElementById("healthgroup");
+  var hNote = document.getElementById("hnote"), hSpan = {"10m": 600, "day": 86400, "week": 604800}, hStepOf = {"10m": 1, "day": 60, "week": 600};
+  var hOn = false, hRange = "10m", hRows = [], hModels = [], hCrashes = [], hView = null, hSkew = 0, hNowRow = null;
+  var hNowAt = 0, hHistAt = 0, hNowBusy = false, hHistBusy = false, hTimer = 0, hWin = {t0: 0, t1: 1}, hCursor = null;
+  var hCrashKey = "";
+  var hHistEvery = {"10m": 10000, "day": 60000, "week": 300000}; // ms between two asks of the history, per range
+  var HGRAPHS = {
+    temp: {id: "hg-temp", lines: [["cpu_c", "CPU", "#d95f02"], ["gpu_c", "GPU", "#1b9e77"]], lo: 30, hi: 90, fmt: 1, extend: true, heat: true},
+    power: {id: "hg-power", lines: [["power_w", "socket", "#d95f02"], ["gpu_w", "GPU", "#1b9e77"]], lo: 0, hi: null, fmt: 0, limit: true},
+    load: {id: "hg-load", lines: [["gpu_busy", "GPU", "#1b9e77"], ["cpu_busy", "CPU", "#d95f02"]], lo: 0, hi: 100, fmt: 0},
+    mem: {id: "hg-mem", lines: [["used_gb", "used", "#1b9e77"], ["total_gb", "total", "#d95f02"]], lo: 0, hi: "total", fmt: 1, dashed: "total_gb"}
+  };
+  var HMODEL_COLORS = ["#7570b3", "#d95f02", "#1b9e77", "#e7298a"];
+  // the throttle counters (the bit mask of a row): heat is a warning, the power limit is normal under load and drawn quietly
+  var H_HEAT = 1 | 16 | 32 | 64, H_LIMIT = 2 | 4 | 8;
+  var H_BIT_NAMES = {1: "prochot (heat)", 2: "SPL (power limit)", 4: "fast PPT (power limit)", 8: "slow PPT (power limit)",
+    16: "core heat", 32: "GPU heat", 64: "SoC heat"};
+  function hBitsWords(bits, mask) {
+    var out = [], b;
+    for (b = 1; b <= 64; b *= 2) { if ((bits & b) && (mask & b)) out.push(H_BIT_NAMES[b]); }
+    return out.join(", ");
+  }
+
+  // a row of the figures as an object by its field names, with the memory in GB (used, total); a min or max row likewise
+  function hObj(fields, row) {
+    var o = {}, i, v;
+    if (!row) return null;
+    for (i = 0; i < fields.length; i++) {
+      v = row[i];
+      // a figure is a number, whatever the server wrote (a string "0" is true in a test)
+      if (v == null) v = null;
+      else if (fields[i] !== "activity" && typeof v === "string" && v !== "" && isFinite(v)) v = Number(v);
+      o[fields[i]] = v;
+    }
+    o.used_gb = o.mem_total != null && o.mem_avail != null ? (o.mem_total - o.mem_avail) / 1073741824 : null;
+    o.total_gb = o.mem_total != null ? o.mem_total / 1073741824 : null;
+    return o;
+  }
+  function hNum(v, d) { return v == null || !isFinite(v) ? "–" : v.toFixed(d); }
+  function hNowSec() { return Date.now() / 1000 + hSkew; }
+  function hClock(t, withSecs) {
+    var d = new Date(t * 1000), p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + (withSecs ? ":" + p(d.getSeconds()) : "");
+  }
+  function hDay(t) {
+    var d = new Date(t * 1000), names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    return names[d.getDay()] + " " + d.getDate();
+  }
+  function hSvg(tag, attrs, parent) {
+    var el = document.createElementNS(HNS, tag), k;
+    for (k in attrs) { if (attrs[k] != null) el.setAttribute(k, attrs[k]); }
+    if (parent) parent.appendChild(el);
+    return el;
+  }
+  function hSvgText(x, y, s, anchor, parent) {
+    var el = hSvg("text", {x: x, y: y, "text-anchor": anchor || "start"}, parent);
+    el.textContent = s;
+    return el;
+  }
+
+  // the rows in the window [t0, t1] as objects, sorted by time (the history is in time order already)
+  function hInWindow(rows, t0, t1) {
+    return rows.filter(function (o) { return o.t >= t0 && o.t <= t1; });
+  }
+
+  // the value of a line at a row, or the band's min and max (day and week)
+  function hValue(o, key) { return o && o[key] != null && isFinite(o[key]) ? o[key] : null; }
+
+  // the y domain of a graph over the window's rows (a band's min and max too): the fixed bounds, widened by the data; the
+  // auto top is a round number, the memory's is its total
+  function hDomain(g, rows, band) {
+    var top = -Infinity, bot = Infinity, i, j, v, lo = g.lo, hi = g.hi;
+    for (i = 0; i < rows.length; i++) {
+      for (j = 0; j < g.lines.length; j++) {
+        var key = g.lines[j][0], cands = [rows[i][key]];
+        if (band && rows[i]._max) cands.push(rows[i]._max[key]);
+        if (band && rows[i]._min) cands.push(rows[i]._min[key]);
+        for (var c = 0; c < cands.length; c++) {
+          v = cands[c];
+          if (v == null || !isFinite(v)) continue;
+          if (v > top) top = v;
+          if (v < bot) bot = v;
+        }
+      }
+    }
+    if (top === -Infinity) top = lo + 1;
+    if (g.extend && bot < lo) lo = Math.floor(bot / 10) * 10; // a temperature may go under its floor; a load or a power does not
+    if (hi === "total") {
+      hi = top;
+    } else if (hi == null || top > hi) {
+      var m = Math.pow(10, Math.floor(Math.log10(Math.max(top, 1))));
+      hi = Math.ceil(top / m) * m;
+      if (hi <= top) hi += m;
+    }
+    if (!(hi > lo)) hi = lo + 1;
+    return {lo: lo, hi: hi};
+  }
+
+  // the path of a line: a gap (no value, or no sample for longer than gap seconds) starts a new run
+  function hPath(rows, key, x, y, gap) {
+    var d = "", prev = null, i, o, v;
+    for (i = 0; i < rows.length; i++) {
+      o = rows[i];
+      v = hValue(o, key);
+      if (v == null) { prev = null; continue; }
+      if (prev && o.t - prev.t > gap) prev = null;
+      d += (prev ? "L" : "M") + x(o.t).toFixed(1) + " " + y(v).toFixed(1);
+      prev = o;
+    }
+    return d;
+  }
+
+  // the min-max band of a line: one closed shape per run, the max forward, the min back
+  function hBand(rows, key, x, y, gap) {
+    var d = "", run = [], i, o, a, b;
+    function flush() {
+      if (run.length < 2) { run = []; return; }
+      var k;
+      d += "M" + x(run[0].t).toFixed(1) + " " + y(run[0].mx).toFixed(1);
+      for (k = 1; k < run.length; k++) d += "L" + x(run[k].t).toFixed(1) + " " + y(run[k].mx).toFixed(1);
+      for (k = run.length - 1; k >= 0; k--) d += "L" + x(run[k].t).toFixed(1) + " " + y(run[k].mn).toFixed(1);
+      d += "Z";
+      run = [];
+    }
+    for (i = 0; i < rows.length; i++) {
+      o = rows[i];
+      a = hValue(o._max, key); b = hValue(o._min, key);
+      if (a == null || b == null) { flush(); continue; }
+      if (run.length && o.t - run[run.length - 1].t > gap) flush();
+      run.push({t: o.t, mx: a, mn: b});
+    }
+    flush();
+    return d;
+  }
+
+  // one graph: the axes (the time axis on the last), the bands, the lines, the crash marks and the throttle marks
+  function hDrawGraph(g, rows, t0, t1, gap, showAxis) {
+    var box = document.getElementById(g.id), svg = box.querySelector("svg");
+    var W = Math.max(220, box.clientWidth), H = showAxis ? 132 : 108;
+    var ML = 40, MR = 6, MT = 6, MB = showAxis ? 20 : 4, pw = W - ML - MR, ph = H - MT - MB;
+    var dom = hDomain(g, rows, hStepOf[hRange] > 1 && !hView);
+    var x = function (t) { return ML + (t - t0) / (t1 - t0) * pw; };
+    var y = function (v) { return MT + (1 - (v - dom.lo) / (dom.hi - dom.lo)) * ph; };
+    var i, k, v, lines = g.lines, el, tick, nl = Math.max(1, Math.min(4, Math.floor(pw / 100)));
+    svg.textContent = "";
+    svg.setAttribute("width", W);
+    svg.setAttribute("height", H);
+    // grid: three levels, the left axis only; the vertical lines of the time axis go through all graphs
+    for (k = 0; k <= 2; k++) {
+      v = dom.lo + (dom.hi - dom.lo) * k / 2;
+      hSvg("line", {x1: ML, x2: W - MR, y1: y(v), y2: y(v), "class": "hgrid"}, svg);
+      hSvgText(ML - 6, y(v) + 4, String(Math.round(v)), "end", svg);
+    }
+    for (k = 0; k <= nl; k++) {
+      tick = ML + pw * k / nl;
+      hSvg("line", {x1: tick, x2: tick, y1: MT, y2: MT + ph, "class": "hgrid", opacity: ".5"}, svg);
+    }
+    // the bands behind the means (day and week)
+    if (hStepOf[hRange] > 1 && !hView) {
+      for (i = 0; i < lines.length; i++) {
+        var bd = hBand(rows, lines[i][0], x, y, gap);
+        if (bd) hSvg("path", {d: bd, fill: lines[i][2], "fill-opacity": ".18", stroke: "none"}, svg);
+      }
+    }
+    for (i = 0; i < lines.length; i++) {
+      var d = hPath(rows, lines[i][0], x, y, gap);
+      if (d) hSvg("path", {d: d, fill: "none", stroke: lines[i][2], "stroke-width": "1.6", "stroke-linejoin": "round",
+        "stroke-dasharray": g.dashed === lines[i][0] ? "5 4" : null}, svg);
+    }
+    // the crashes in the window: a dashed red mark at the time of the crash's last sample
+    hCrashes.forEach(function (c) {
+      if (c.t >= t0 && c.t <= t1) hSvg("line", {x1: x(c.t), x2: x(c.t), y1: MT, y2: MT + ph, "class": "hcrash"}, svg);
+    });
+    // the throttling: a mark on the top edge where a throttle counter grew
+    // heat on the temperature graph (a warning red), the power limit on the power graph (grey, small)
+    if (g.heat || g.limit) {
+      var mask = g.heat ? H_HEAT : H_LIMIT;
+      rows.forEach(function (o) {
+        var bits = Number(o.throttle) || 0;
+        if (!(bits & mask)) return;
+        var cx = x(o.t), big = g.heat ? 3.5 : 2.5, mark = hSvg("path", {d: "M" + (cx - big).toFixed(1) + " " + (MT + 2 * big)
+          + "L" + cx.toFixed(1) + " " + MT + "L" + (cx + big).toFixed(1) + " " + (MT + 2 * big) + "Z",
+          "class": g.heat ? "hheat" : "hlimit"}, svg);
+        hSvg("title", {}, mark).textContent = (g.heat ? "heat throttling: " : "power limit (normal under load): ")
+          + hBitsWords(bits, mask) + " at " + hClock(o.t, true);
+      });
+    }
+    // the time axis under the last graph: five labels
+    if (showAxis) {
+      for (k = 0; k <= nl; k++) {
+        var tt = t0 + (t1 - t0) * k / nl, anchor = k === 0 ? "start" : k === nl ? "end" : "middle";
+        var lab = hSpan[hRange] > 86400 && !hView ? hDay(tt) : hClock(tt, !!hView || hRange === "10m");
+        hSvgText(ML + pw * k / nl, H - 5, lab, anchor, svg);
+      }
+    }
+    // the cursor (moved by the pointer, hidden until it is over the graph)
+    hSvg("line", {x1: 0, x2: 0, y1: MT, y2: MT + ph, "class": "hcur", visibility: "hidden"}, svg).setAttribute("data-cur", "1");
+  }
+
+  // the readout of a graph: the values at a row (the latest, or the one under the pointer)
+  function hReadout(g, o) {
+    var box = document.getElementById(g.id), out = box.querySelector(".gread"), parts = [], i;
+    for (i = 0; i < g.lines.length; i++) {
+      var v = o ? hValue(o, g.lines[i][0]) : null;
+      parts.push(g.lines[i][1] + " " + hNum(v, g.fmt));
+    }
+    var mask = g.heat ? H_HEAT : g.limit ? H_LIMIT : 0;
+    if (mask && o && (Number(o.throttle) & mask)) parts.push(g.heat ? "heat throttled" : "power limit");
+    out.textContent = parts.join(" · ");
+  }
+
+  // the models that ran (operator only: the page gets none otherwise): a strip under the graphs, the names listed below
+  function hDrawModels(t0, t1) {
+    var box = document.getElementById("hg-models"), svg = box.querySelector("svg"), names = {}, n = 0, i;
+    var list = hModels.filter(function (m) { return m && m.to >= t0 && m.from <= t1; });
+    box.hidden = !list.length;
+    if (!list.length) return;
+    var W = Math.max(220, box.clientWidth), ML = 40, MR = 6, pw = W - ML - MR;
+    svg.textContent = "";
+    svg.setAttribute("width", W);
+    svg.setAttribute("height", 20);
+    var x = function (t) { return ML + (Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0) * pw; };
+    var sums = [], sumOf = {};
+    list.forEach(function (m) {
+      var name = m.activity || "";
+      if (!(name in names)) names[name] = HMODEL_COLORS[n++ % HMODEL_COLORS.length];
+      var a = x(m.from), b = x(m.to);
+      hSvg("rect", {x: a.toFixed(1), y: 2, width: Math.max(1, b - a).toFixed(1), height: 16, rx: 2, fill: names[name], "fill-opacity": ".55"}, svg);
+      if (b - a > 60) hSvgText(a + 4, 14, name.length > 24 ? name.slice(0, 23) + "…" : name, "start", svg).setAttribute("class", "hmodeltxt");
+      if (!sumOf[name]) sums.push(sumOf[name] = {name: name, secs: 0});
+      sumOf[name].secs += Math.max(0, Math.min(t1, m.to) - Math.max(t0, m.from));
+    });
+    // each model once, with the time it ran, the longest first: a week has hundreds of runs
+    sums.sort(function (a, b) { return b.secs - a.secs; });
+    document.getElementById("hmodels").textContent = sums.map(function (s) {
+      return s.name + " " + (s.secs < 90 ? Math.max(1, Math.round(s.secs)) + " s" : s.secs < 5400 ? Math.round(s.secs / 60) + " min" : (s.secs / 3600).toFixed(1) + " h");
+    }).join(" · ");
+  }
+
+  // the whole panel's graphs for the window: the live one (the last 10 min, day or week) or the crash's 10 s
+  function hDrawAll() {
+    var t0, t1, rows, gap, step = hView ? 0.2 : hStepOf[hRange];
+    if (hView) { t0 = hView.t0; t1 = hView.t1; rows = hView.rows; }
+    else { t1 = hNowSec(); t0 = t1 - hSpan[hRange]; rows = hInWindow(hRows, t0, t1); }
+    gap = Math.max(1.5, 3 * step);
+    hWin = {t0: t0, t1: t1};
+    var order = ["temp", "power", "load", "mem"];
+    order.forEach(function (k, i) {
+      var g = HGRAPHS[k];
+      hDrawGraph(g, rows, t0, t1, gap, i === order.length - 1);
+      hReadout(g, hCursor == null ? hLatestIn(rows) : hAt(rows, hCursor));
+    });
+    hDrawModels(t0, t1);
+    if (hCursorRow) hCurDraw(hCursorRow, (hCursorRow.t - t0) / (t1 - t0));
+  }
+
+  // the latest row of a window, and the row at or before time t (binary search)
+  function hLatestIn(rows) { return rows.length ? rows[rows.length - 1] : null; }
+  function hAt(rows, t) {
+    if (!rows.length) return null;
+    var lo = 0, hi = rows.length - 1;
+    while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (rows[mid].t <= t) lo = mid; else hi = mid - 1; }
+    return rows[lo];
+  }
+
+  // the tiles: the figures now (the latest row of the server's now)
+  function hTiles(o) {
+    var set = function (id, v, d) { document.getElementById(id).textContent = hNum(v, d); };
+    set("t-cpu", o && o.cpu_c, 1); set("t-gpu", o && o.gpu_c, 1); set("t-power", o && o.power_w, 0);
+    set("t-gpuload", o && o.gpu_busy, 0); set("t-cpuload", o && o.cpu_busy, 0); set("t-mem", o && o.used_gb, 1);
+    document.getElementById("s-cpu").textContent = "";
+    document.getElementById("s-gpu").textContent = "";
+    document.getElementById("s-power").textContent = o && o.gpu_w != null ? "GPU " + hNum(o.gpu_w, 0) + " W" : "";
+    document.getElementById("s-gpuload").textContent = o && o.gpu_mhz != null ? hNum(o.gpu_mhz, 0) + " MHz" : "";
+    document.getElementById("s-cpuload").textContent = o && o.cpu_busy != null ? "all cores" : "";
+    document.getElementById("s-mem").textContent = o && o.total_gb != null ? "of " + hNum(o.total_gb, 0) + " GB" : "";
+  }
+
+  // the crashes: the newest first, each with its time, kind, its last figures and (operator) its activity; a click shows its last 10 s
+  function hCrashList() {
+    var ul = document.getElementById("hcrashes"), key = JSON.stringify(hCrashes.map(function (c) { return c.id; }));
+    document.getElementById("hnocrash").hidden = hCrashes.length > 0;
+    if (key === hCrashKey) return;
+    hCrashKey = key;
+    ul.textContent = "";
+    hCrashes.forEach(function (c) {
+      var li = document.createElement("li"), btn = document.createElement("button"), last = null, fl = c.last || {fields: [], rows: []};
+      var rows = fl.rows || [];
+      if (rows.length) last = hObj(fl.fields, rows[rows.length - 1]);
+      btn.type = "button";
+      btn.className = "hcrash";
+      btn.setAttribute("aria-label", "show the 10 seconds before the crash at " + hClock(c.t, true));
+      btn.addEventListener("click", function () { hShowCrash(c); });
+      var row = document.createElement("span");
+      row.className = "hcrash-row";
+      var when = document.createElement("span"); when.className = "hwhen"; when.textContent = hDay(c.t) + " " + hClock(c.t, true);
+      var kind = document.createElement("span"); kind.textContent = c.kind === "server" ? "server stopped" : "machine stopped";
+      var fig = document.createElement("span"); fig.className = "hfig";
+      fig.textContent = last ? "CPU " + hNum(last.cpu_c, 0) + " °C · GPU " + hNum(last.gpu_c, 0) + " °C · " + hNum(last.power_w, 0) + " W" : "";
+      row.appendChild(when); row.appendChild(document.createTextNode(" ")); row.appendChild(kind);
+      row.appendChild(document.createTextNode(" ")); row.appendChild(fig);
+      if (c.activity != null && c.activity !== "") {
+        var act = document.createElement("span"); act.className = "hact"; act.textContent = c.activity; row.appendChild(act);
+      }
+      btn.appendChild(row);
+      li.appendChild(btn);
+      ul.appendChild(li);
+    });
+  }
+
+  function hShowCrash(c) {
+    var fl = c.last || {fields: [], rows: []};
+    var objs = (fl.rows || []).map(function (r) { return hObj(fl.fields, r); }).filter(Boolean);
+    if (!objs.length) return;
+    hView = {t0: objs[0].t, t1: Math.max(objs[objs.length - 1].t, objs[0].t + 1), rows: objs, crash: c};
+    document.getElementById("hviewtext").textContent = "the 10 seconds before the " + (c.kind === "server" ? "server" : "machine") + " stopped at "
+      + hClock(c.t, true);
+    document.getElementById("hview").hidden = false;
+    hCursor = null;
+    hDrawAll();
+  }
+  function hBackToLive() {
+    hView = null;
+    document.getElementById("hview").hidden = true;
+    hDrawAll();
+  }
+
+  // the note under the header: the server's reason, and the age of the figures when they are old; the time under the pointer
+  // replaces it while the pointer is over a graph
+  var hBaseNote = "", hBaseWarn = false, hCursorRow = null;
+  function hSetNote(text, warn) { hBaseNote = text; hBaseWarn = warn; hShowNote(); }
+  function hShowNote() {
+    hNote.textContent = hCursorRow ? "at " + hClock(hCursorRow.t, true) : hBaseNote;
+    hNote.className = !hCursorRow && hBaseWarn ? "hwarn" : "";
+  }
+
+  function hGet(path, ok, fail) {
+    return fetch(path, {credentials: "same-origin", cache: "no-store"}).then(function (r) {
+      return r.ok ? r.json() : Promise.reject(r.status);
+    }).then(ok, fail);
+  }
+
+  function hAskNow() {
+    if (hNowBusy) return;
+    hNowBusy = true;
+    hNowAt = Date.now();
+    hGet("/health/now", function (d) { hNowBusy = false; hApplyNow(d); }, function () { hNowBusy = false; });
+  }
+
+  function hApplyNow(d) {
+    if (!d.available) {
+      hGroup.hidden = !!d.none; // (a server that is late, a picture's step, or being replaced: the entry stays)
+      hNowRow = null;
+      hSetNote(d.why || "the inference server answers no figures", true);
+      if (hOn) hTiles(null);
+      return;
+    }
+    hGroup.hidden = false;
+    var row = hObj(d.fields, d.now);
+    if (!row) return;
+    hNowRow = row;
+    hSkew = row.t - Date.now() / 1000;
+    if (hRange === "10m" && (!hRows.length || row.t > hRows[hRows.length - 1].t)) hRows.push(row);
+    while (hRows.length && hRows[0].t < row.t - hSpan[hRange]) hRows.shift();
+    var note = d.why || "";
+    if (d.age > 3) note = (note ? note + " · " : "") + "the figures are " + Math.round(d.age) + " s old";
+    hSetNote(note, !!d.why || d.age > 3);
+    hTiles(row);
+    if (hOn) hDrawAll();
+  }
+
+  function hAskHist() {
+    if (hHistBusy) return;
+    hHistBusy = true;
+    hHistAt = Date.now();
+    var range = hRange;
+    hGet("/health/history?range=" + range, function (d) {
+      hHistBusy = false;
+      if (range !== hRange || !d.available) return;
+      var fields = d.fields || [], rows = (d.rows || []).map(function (r, i) {
+        var o = hObj(fields, r);
+        if (d.min && d.min[i]) o._min = hObj(fields, d.min[i]);
+        if (d.max && d.max[i]) o._max = hObj(fields, d.max[i]);
+        return o;
+      });
+      var last = rows.length ? rows[rows.length - 1].t : -Infinity;
+      // the 10 minutes keep the samples of the last seconds, which the history does not have yet
+      hRows = rows.concat(range === "10m" ? hRows.filter(function (o) { return o.t > last; }) : []);
+      hModels = d.models || [];
+      if (hOn) hDrawAll();
+    }, function () { hHistBusy = false; });
+    hGet("/health/crashes", function (d) {
+      if (!d || !d.crashes) return;
+      hCrashes = d.crashes.slice(0, 50);
+      hCrashList();
+    }, function () {});
+  }
+
+  // the timer: while the panel is open and the tab is visible, the figures (1 s), the history (10 s), the window moves
+  function hTick() {
+    if (!hOn || document.hidden) return;
+    if (Date.now() - hNowAt >= 1000) hAskNow();
+    if (Date.now() - hHistAt >= hHistEvery[hRange]) hAskHist();
+    if (!hView) hDrawAll();
+  }
+
+  function hOpen() {
+    hOn = true;
+    hPanel.hidden = false;
+    document.documentElement.style.setProperty("--head-h", document.querySelector("header").offsetHeight + "px");
+    hNowAt = 0; hHistAt = 0;
+    hTick();
+    clearInterval(hTimer);
+    hTimer = setInterval(hTick, 1000);
+  }
+  function hClose() {
+    hOn = false;
+    hPanel.hidden = true;
+    clearInterval(hTimer);
+    hTimer = 0;
+  }
+
+  function hRangeSet(r) {
+    if (r === hRange) return;
+    hRange = r;
+    hRows = [];
+    hModels = [];
+    hView = null;
+    document.getElementById("hview").hidden = true;
+    hCursor = null;
+    document.querySelectorAll("#health .hrange button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-range") === r ? "true" : "false");
+    });
+    hNowAt = 0; hHistAt = 0;
+    hTick();
+  }
+
+  // the pointer (a mouse or a touch) shows the values at its time in every graph; a touch lets go after a moment
+  var hHide = 0;
+  function hPointer(ev) {
+    var svg = ev.target.closest ? ev.target.closest("svg") : null;
+    if (!svg || !svg.closest(".hgraph")) return;
+    var r = svg.getBoundingClientRect(), frac = (ev.clientX - r.left - 40) / Math.max(1, r.width - 46);
+    frac = Math.max(0, Math.min(1, frac));
+    var t = hWin.t0 + frac * (hWin.t1 - hWin.t0), o = hAt(hView ? hView.rows : hInWindow(hRows, hWin.t0, hWin.t1), t);
+    if (!o) return;
+    hCursor = o.t;
+    hCursorRow = o;
+    hCurDraw(o, frac);
+  }
+  // the cursor line in each graph, the readouts at its row, and the time in the note; the axes are not drawn again
+  function hCurDraw(o, frac) {
+    ["temp", "power", "load", "mem"].forEach(function (k) {
+      var svg = document.getElementById(HGRAPHS[k].id).querySelector("svg"), cur = svg.querySelector(".hcur");
+      if (!cur) return;
+      var W = parseFloat(svg.getAttribute("width")) || 220, x = 40 + frac * (W - 46);
+      cur.setAttribute("x1", x.toFixed(1)); cur.setAttribute("x2", x.toFixed(1));
+      cur.setAttribute("visibility", "visible");
+      hReadout(HGRAPHS[k], o);
+    });
+    hShowNote();
+  }
+  function hPointerEnd(ev) {
+    if (hCursor == null) return;
+    if (ev.pointerType === "touch") {
+      clearTimeout(hHide);
+      hHide = setTimeout(hPointerClear, 1500);
+    } else {
+      hPointerClear();
+    }
+  }
+  // the pointer is gone: the graphs show the latest figures again (a redraw, which also hides the cursor)
+  function hPointerClear() {
+    clearTimeout(hHide);
+    if (hCursor == null) return;
+    hCursor = null;
+    hCursorRow = null;
+    hShowNote();
+    hDrawAll();
+  }
+
+  // availability, once at the page's load: the menu entry is there when the server answers; without a server it is not
+  function hCheck() {
+    hGet("/health/now", function (d) { hApplyNow(d); }, function () { hGroup.hidden = true; });
+  }
+
+  // the legends: a colour chip and the name of each series, under each graph's title
+  Object.keys(HGRAPHS).forEach(function (k) {
+    var leg = document.getElementById(HGRAPHS[k].id).querySelector(".gleg");
+    HGRAPHS[k].lines.forEach(function (ln) {
+      var span = document.createElement("span"), chip = document.createElement("i");
+      chip.style.background = ln[2];
+      span.appendChild(chip);
+      span.appendChild(document.createTextNode(ln[1]));
+      leg.appendChild(span);
+    });
+  });
+
+  (function () {
+    var hbtn = document.getElementById("healthopen"), menu = document.getElementById("menu"), menuBtn = document.getElementById("menu-btn");
+    hbtn.addEventListener("click", function () {
+      menu.classList.remove("open");
+      menuBtn.setAttribute("aria-expanded", "false");
+      hOpen();
+    });
+    document.getElementById("healthclose").addEventListener("click", hClose);
+    document.getElementById("hviewback").addEventListener("click", hBackToLive);
+    document.querySelectorAll("#health .hrange button").forEach(function (b) {
+      b.addEventListener("click", function () { hRangeSet(b.getAttribute("data-range")); });
+    });
+    var graphs = document.getElementById("health");
+    graphs.addEventListener("pointerdown", hPointer);
+    graphs.addEventListener("pointermove", function (ev) { if (ev.pointerType !== "touch" || ev.buttons) hPointer(ev); });
+    graphs.addEventListener("pointerup", hPointerEnd);
+    graphs.addEventListener("pointercancel", hPointerEnd);
+    graphs.addEventListener("pointerleave", function (ev) { if (ev.pointerType !== "touch") hPointerClear(); });
+    document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && hOn) hClose(); });
+    document.addEventListener("visibilitychange", function () { if (!document.hidden && hOn) { hNowAt = 0; hHistAt = 0; hTick(); } });
+    window.addEventListener("resize", function () {
+      if (!hOn) return;
+      document.documentElement.style.setProperty("--head-h", document.querySelector("header").offsetHeight + "px");
+      hDrawAll();
+    });
+    hCheck();
+  })();
 
   // the menu: the ☰ button opens it; a click outside or Escape closes it
   var menuBtn = document.getElementById("menu-btn"), menu = document.getElementById("menu");

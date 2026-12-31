@@ -275,6 +275,28 @@ The "+" by the message box uploads a file of any kind into the session's project
 Not yet: slash commands in the page.
 
 
+### The health panel
+
+The menu's **health** entry opens a panel over the chat: the figures now (CPU and GPU temperature, power, GPU load and clock,
+CPU load, memory used of total), line graphs of temperature, power, load and memory for the last 10 minutes, a day or a week
+(the light band of a day or a week is the min and max of each bucket), a strip of the models that ran, and the list of crashes
+(the machine or the server stopped: a click shows the 10 seconds before it). The temperature graph marks heat throttling in red; the power graph marks the power limit, which is normal under load, quietly. A touch or the pointer shows the values at its time
+in every graph. The figures come from the inference server's health routes (`GET /v1/health/now`, `/v1/health/history`,
+`/v1/health/crashes`) at the chat endpoint (`AI_LOCAL_SERVER`); the interface caches them for all pages (now at most once a
+second, the 10 minutes' history every 10 seconds, the day every minute, the week every 5 minutes, the crashes every minute) and asks only while a panel is open and its tab is visible. A
+server that does not answer in 5 seconds gives the last figures with their age. With no local server, or one with no health
+route, the entry is not shown (`health.pm`).
+
+The models that ran and the activity text go to the operator only: the local operator (no login), or a login with the role
+`aicli-operator`. Everybody else gets the figures with the activity left out. The role is set in the container:
+
+```
+docker compose exec -it auth perl /usr/local/lib/aicli/auth.pl user role add NAME aicli-operator
+```
+
+nginx sends the login's roles to the agent as `X-Aicli-Roles` (from the auth service's `X-Roles`), and only the gate's
+secret makes the agent trust that header, so a client cannot give itself the role.
+
 ## How it works
 
 ```

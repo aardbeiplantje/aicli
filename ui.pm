@@ -356,6 +356,7 @@ require remote_bind;
 require remote_chat;
 require helpers;   # the helpers of a project (helpers.pm): their tasks, their places, their reports
 require helper_files;   # the files between a helper and its chat (helper_files.pm)
+require health;        # the health panel's figures from the inference server (health.pm)
 # the broker's agent listener, the masters' hosts (%HOST, by account) and their last reasons: declared at the top
 $AGENT_CHECK = 15;   # seconds between the checks of the remote sessions' agents and of the hosts
 
@@ -1728,6 +1729,22 @@ sub _account {
 }
 
 
+# the roles of a login, as nginx sends them (X-Aicli-Roles, from auth.pl's X-Roles): trusted only with the gate's secret, as the account is.
+# A client cannot send them itself: nginx sends the header from the login, or not at all.
+sub _roles {
+    my ($h) = @_;
+    return () unless defined $gate and length($gate) and ($h->{'x-aicli-gate'} // '') eq $gate;
+    return grep {length} split /,/, ($h->{'x-aicli-roles'} // '');
+}
+
+# may a request see what the operator sees (the models that run, the activity)? The local operator (no account), or a login with
+# the aicli-operator role
+sub _operator {
+    my ($h, $acct) = @_;
+    return 1 unless defined $acct;
+    return scalar(grep {$_ eq 'aicli-operator'} _roles($h)) ? 1 : 0;
+}
+
 # the account of a project (account/project): its first part, or undef for the root and others
 sub _project_account {
     my ($rel) = @_;
@@ -2726,6 +2743,15 @@ sub _dispatch {
             unless defined $origin_host and $origin_host eq ($h->{host} // '');
     }
 
+    # the health panel's figures (health.pm): answered when the server answers, from a cache shared by the pages
+    if($m eq 'GET' and $p =~ m{\A/health/(now|history|crashes)\z}){
+        my $what = $1;
+        my %a = _query($q);
+        my $range = $a{range} // '10m';
+        return _json($cn, 400, {error => 'the range is 10m, day or week'})
+            if $what eq 'history' and !health::valid_range($range);
+        return health::request($cn, $what, $range, _operator($h, $acct));
+    }
     if($p eq '/events' and $m eq 'GET'){
         ai::web_note("page connected to the stream");
         $cn->{streaming} = 1;
