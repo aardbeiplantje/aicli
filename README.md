@@ -716,7 +716,7 @@ restarted, or with 76 to be updated. In the foreground `agent.sh` starts it agai
 first fetches the newest commit of the project into its own clone (`src/` in `agent.sh`'s config directory, the address from `AICLI_REPO` or
 the bake file's default), builds the agent's image from that commit, and runs that clone's `agent.sh` with the original
 arguments (without `--build`, `--update` and the enrollment token). A failed update is one line, and the agent starts
-again as it was. `agent.sh` uses a private copy of `pods/` and itself for each start, so a file the agent changes is
+again as it was. `agent.sh` uses a private copy of `pods/` and itself for each start (in `XDG_RUNTIME_DIR`, else `TMPDIR` or `/tmp`), so a file the agent changes is
 never run. The old image is removed after an update when no other tag has it. A detached agent (`-d`) restarts with
 docker's restart policy and does not update.
 

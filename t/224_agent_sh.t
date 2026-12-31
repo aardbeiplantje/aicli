@@ -663,13 +663,24 @@ SH
     my $nx = "$tmp/nx";
     File::Path::make_path("$nx/pods") or die "make_path $nx: $!";
     write_file("$nx/agent.sh", slurp_file($agent_sh), 0644);
-    write_file("$nx/pods/run.sh", qq{#!/bin/bash\necho "RAN" >> "\$AICLI_STUB/nxlog"\nexit 0\n}, 0644);
+    write_file("$nx/pods/run.sh", qq{#!/bin/bash\necho "RAN \$0" >> "\$AICLI_STUB/nxlog"\nexit 0\n}, 0644);
     write_file("$nx/pods/docker-bake.hcl", "variable \"AICLI_REPO\" {\n  default = \"https://github.com/aardbeiplantje/aicli\"\n}\n");
     unlink "$stub/nxlog";
     my ($rc, $out) = run_script(script => "$nx/agent.sh", args => [], cwd => $proj, env => {%{base_env()}, AICLI_CONFIG => $cfg});
     is($rc, 0, "run.sh that can not be executed directly: the agent starts all the same") or diag($out);
     my $n = () = slurp_file("$stub/nxlog") =~ /^RAN/mg;
     is($n, 2, "the enrollment step and the agent ran");
+    # the place of the copy: the user's runtime directory when it is there, and nothing is left in it
+    mkdir "$tmp/xdg" or die "mkdir: $!";
+    unlink "$stub/nxlog";
+    ($rc) = run_script(script => "$nx/agent.sh", args => [], cwd => $proj, env => {%{base_env()}, AICLI_CONFIG => $cfg, XDG_RUNTIME_DIR => "$tmp/xdg"});
+    is($rc, 0, "with XDG_RUNTIME_DIR: it starts");
+    like(slurp_file("$stub/nxlog"), qr{^RAN \Q$tmp\E/xdg/agent-sh\.}m, "  the copy is made there");
+    is_deeply([glob("$tmp/xdg/*")], [], "  and removed at the end");
+    unlink "$stub/nxlog";
+    ($rc) = run_script(script => "$nx/agent.sh", args => [], cwd => $proj, env => {%{base_env()}, AICLI_CONFIG => $cfg, XDG_RUNTIME_DIR => "$tmp/none"});
+    is($rc, 0, "XDG_RUNTIME_DIR that is not there: it starts");
+    unlike(slurp_file("$stub/nxlog"), qr{\Q$tmp\E/none}, "  from the temp directory");
 }
 
 # --- the update (exit 76): a stand-in git (stub/remote is the fixture of the clone) and docker

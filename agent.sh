@@ -341,7 +341,10 @@ main() {
     fi
 
     # the private copy of pods/ and this script: every step below runs from it (see the header)
-    priv=$(mktemp -d "${TMPDIR:-/tmp}/agent-sh.XXXXXX") || die "cannot make a private directory"
+    # in the user's own runtime directory (/run/user/UID) when there is one, else TMPDIR, else /tmp
+    local base=${XDG_RUNTIME_DIR:-}
+    { [ -n "$base" ] && [ -d "$base" ] && [ -w "$base" ]; } || base=${TMPDIR:-/tmp}
+    priv=$(mktemp -d "$base/agent-sh.XXXXXX") || die "cannot make a private directory in $base"
     chmod 700 -- "$priv" || die "cannot chmod 700 $priv"
     trap '[ -z "$priv" ] || rm -rf -- "$priv"' EXIT
     cp -a -- "$here/pods" "$here/agent.sh" "$priv/" || die "cannot copy pods/ and agent.sh to $priv"
