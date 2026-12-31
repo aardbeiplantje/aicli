@@ -20,7 +20,7 @@
 #
 #   --name NAME, --tags LIST                    the directory's agent (the name is kept from its first start;
 #                                               the tags default to "regular" for bash, else the image's name)
-#   --bash (default) --rocm --arduino --android     the image (pods/run.sh)
+#   --bash (default) --rocm --dev --arduino --espidf --android   the image (pods/run.sh)
 #   --serial --usb --rtlsdr --nrf-sniffer --bluetooth, their --no- forms, --build --update,
 #   --ssh-agent --no-ssh-agent                      passed to pods/run.sh
 #   anything else                                   passed to ai.pl, after --agent
@@ -83,7 +83,7 @@ usage: agent.sh --enroll TOKEN --broker URL     once: enroll this machine, start
        agent.sh --project NAME | --no-project   bind this directory to a project (or forget it)
        agent.sh -d | --stop | -h
        agent.sh --no-auto-update | --auto-update    the server's automatic update of this agent (kept)
-       options: --name NAME --tags LIST --bash --rocm --arduino --android, the run.sh device flags,
+       options: --name NAME --tags LIST --bash --rocm --dev --arduino --espidf --android, the run.sh device flags,
                 --build --update, --ssh-agent --no-ssh-agent; anything else goes to ai.pl (see README.md)
        the agent may ask for a restart (exit 75: started again here) or an update (exit 76: the newest
        version is fetched and built first); see the header of this script
@@ -207,6 +207,8 @@ main() {
             --broker)
                 [ $# -ge 2 ] || die "--broker needs the broker's URL"
                 broker=$2; shift 2 ;;
+            --bash|--rocm|--dev|--arduino|--espidf|--android|--web)
+                flavor=${1#--}; [ "$flavor" = web ] && flavor=dev; runopts+=("$1"); shift ;;
             --tags)
                 [ $# -ge 2 ] || die "--tags needs a list"
                 tags=$2; shift 2 ;;
@@ -222,8 +224,6 @@ main() {
             --auto-update)    auto_flag=on; shift ;;
             --stop)   stop=1; shift ;;
             -h|--help) usage; exit 0 ;;
-            --bash|--rocm|--arduino|--android)
-                flavor=${1#--}; runopts+=("$1"); shift ;;
             --serial|--no-serial|--usb|--no-usb|--rtlsdr|--no-rtlsdr|--nrf-sniffer|--no-nrf-sniffer| \
             --bluetooth|--no-bluetooth|--build|--update|--ssh-agent|--no-ssh-agent)
                 runopts+=("$1"); shift ;;
@@ -395,7 +395,7 @@ main() {
     local enrol_opts=() o
     for o in ${runopts[@]+"${runopts[@]}"}; do
         case "$o" in
-            --bash|--rocm|--arduino|--android|--build|--update) enrol_opts+=("$o") ;;
+            --bash|--rocm|--dev|--arduino|--espidf|--android|--web|--build|--update) enrol_opts+=("$o") ;;
         esac
     done
     local rc=0

@@ -49,6 +49,7 @@ case "$1" in
         if [ "$2" = rm ]; then [ -e "$S/rm_fail" ] && exit 1; exit 0; fi
         if [ "$2" = inspect ] && [ "$3" = -f ]; then
             case "$4" in
+                '{{.Architecture}}') echo amd64; exit 0 ;;
                 '{{.Id}}') [ -e "$S/image_id" ] || exit 1; cat "$S/image_id"; exit 0 ;;
                 '{{len .RepoTags}}') if [ -e "$S/tags_$5" ]; then cat "$S/tags_$5"; else echo 0; fi; exit 0 ;;
             esac
@@ -533,6 +534,71 @@ reset_calls();
         "DETACH: -d and restart unless-stopped, no --rm");
     ok(index_of($run, '-i') < 0 && index_of($run, '-it') < 0, "and no -i");
 }
+# the options the claude-agent wrappers share: --dev and --web pick the dev image, the
+# device flags of the others reach the container, --port publishes, --restart keeps,
+# --force replaces, --ev3 and --camera pass their devices, the proxy goes in
+reset_calls();
+{
+    my $env = base_env();
+    my $name = (split m{/}, $proj)[-1];
+    my ($rc) = run_script(script => $run_sh, args => ['--dev'], cwd => $proj, env => $env);
+    is($rc, 0, "--dev: exit 0");
+    my $run = last_run();
+    ok(index_of($run, 'aicli-pod:dev') >= 0, "the dev image");
+    ok(has_pair($run, '--name', "aicli-pod-dev-$name"), "the name carries the flavor");
+    ok((grep { $_ eq '--shm-size=1g' } @$run), "the dev image gets /dev/shm for Firefox");
+    ($rc) = run_script(script => $run_sh, args => ['--web'], cwd => $proj, env => $env);
+    is($rc, 0, "--web: exit 0");
+    ok(index_of(last_run(), 'aicli-pod:dev') >= 0, "--web is the dev image");
+}
+reset_calls();
+{
+    my $env = base_env();
+    %$env = (%$env, EV3 => 1, CAMERA => 1, PORTS => '5173');
+    my ($rc) = run_script(script => $run_sh, args => ['--ev3', '--camera', '--port', '8080'], cwd => $proj, env => $env);
+    is($rc, 0, "--ev3 --camera --port: exit 0");
+    my $run = last_run();
+    ok((grep {/^-p$/} @$run) == 2, "two ports are published");
+    ok(has_pair($run, '-p', '127.0.0.1:5173:5173'), "the PORTS environment");
+    ok(has_pair($run, '-p', '127.0.0.1:8080:8080'), "and --port 8080");
+    ok(has_pair($run, '-e', 'HIDRAW_IDS=0694:0005'), "--ev3 gives the brick's ids to the entrypoint");
+    ok((grep {/^--device-cgroup-rule$/} @$run) >= 1, "and a cgroup rule for its hidraw major");
+}
+reset_calls();
+{
+    my $env = base_env();
+    %$env = (%$env, HTTPS_PROXY => 'http://10.0.0.5:3128');
+    my ($rc) = run_script(script => $run_sh, args => [], cwd => $proj, env => $env);
+    is($rc, 0, "a proxy in the environment: exit 0");
+    my $run = last_run();
+    ok(has_pair($run, '-e', 'HTTPS_PROXY=http://10.0.0.5:3128'), "it goes into the container");
+}
+reset_calls();
+{
+    my $env = base_env();
+    my ($rc, $out) = run_script(script => $run_sh, args => ['--restart', 'sometimes'], cwd => $proj, env => $env);
+    is($rc, 2, "--restart with a bad policy: exit 2");
+    like($out, qr/bad --restart policy/, "and says so");
+    ($rc) = run_script(script => $run_sh, args => ['--restart', 'always'], cwd => $proj, env => $env);
+    is($rc, 0, "--restart always: exit 0");
+    my $run = last_run();
+    ok(index_of($run, '-d') >= 0 && has_pair($run, '--restart', 'always') && index_of($run, '--rm') < 0,
+        "detached, the policy kept, no --rm");
+}
+reset_calls();
+{
+    # a container of the same name is there: refused, and --force replaces it
+    write_file("$stub/containers/aicli-pod-bash-alpha", "true\n");
+    my $env = base_env();
+    my ($rc, $out) = run_script(script => $run_sh, args => [], cwd => $proj, env => $env);
+    is($rc, 1, "a container of the same name: exit 1");
+    like($out, qr/already exists.*add --force/s, "and says how to replace it");
+    reset_calls();
+    ($rc) = run_script(script => $run_sh, args => ['--force'], cwd => $proj, env => $env);
+    is($rc, 0, "--force: exit 0");
+    ok((grep {$_->[0] eq 'rm'} calls()) == 1, "the old container is removed");
+    unlink "$stub/containers/aicli-pod-bash-alpha";
+}
 reset_calls();
 {
     # nothing of the home directory is mounted, whatever is there: the git name goes along as environment
@@ -554,7 +620,7 @@ reset_calls();
     like($out, qr/socket is in your home directory: not shared/, "an ssh-agent socket in the home is not shared, and it says so");
     ok(has_pair($run, '-e', 'GIT_AUTHOR_NAME=A Test') && has_pair($run, '-e', 'GIT_COMMITTER_EMAIL=test@example.org'), "the git name and address as environment");
     run_script(script => $run_sh, args => [], cwd => $proj, env => {%e, SSH_AUTH_SOCK => "$tmp/a.sock"});
-    is_deeply([$mounts->(last_run())], ["$proj:/work/alpha", 'hv-test:/home/agent', "$tmp/a.sock:/run/ssh-agent.sock"], "a socket elsewhere is shared");
+    is_deeply([$mounts->(last_run())], ["$proj:/work/alpha", 'hv-test:/home/agent', "$tmp/a.sock:/run/ssh-agent.sock", "$home_real/.ssh/known_hosts:/etc/ssh/ssh_known_hosts:ro"], "a socket elsewhere is shared, and the known_hosts with it");
     unlink "$stub/user.name", "$stub/user.email";
     my ($rc) = run_script(script => $run_sh, args => [], cwd => $proj, env => \%e);
     is($rc, 0, "no git name: run.sh still runs");

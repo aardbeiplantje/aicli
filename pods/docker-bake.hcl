@@ -1,21 +1,30 @@
-# Build definition for the images of this directory (pods/): the base image (the basic tools,
+# Build definitions for the images of this directory (pods/): the base image (the general dev tools,
 # the toolchains, and ai.pl fetched from GitHub at AICLI_REF), and the device images built on it:
-# rocm, arduino and android. bash is the base image under its own name (see README.md).
+# dev, espidf, rocm, arduino and android. bash is the base image under its own name (see README.md).
 #
-#   docker buildx bake                 build the bash image only (the default group)
+#   docker buildx bake                 build the bash image only (the default group, the fast one)
 #   docker buildx bake local           build every image into the local image store
-#   docker buildx bake arduino         build one image (also rocm, android, bash)
+#   docker buildx bake dev             only claude-agent:dev (Rust, Node.js, Go, rtl-sdr, Playwright + Firefox)
+#   docker buildx bake espidf          only claude-agent:espidf (ESP-IDF, x86_64 only)
+#   docker buildx bake arduino         only claude-agent:arduino
+#   docker buildx bake android         only claude-agent:android
+#   docker buildx bake rocm            only claude-agent:rocm (x86_64 only)
 #   docker buildx bake --print         show the resolved configuration
-#   docker buildx bake --pull          also pull fresh base images
+#   DOCKER_PLATFORM=linux/arm64 docker buildx bake bash dev arduino   the arm64 set
 #
-# Each image gets two tags: ${IMAGE_REPO}:<kind> for local use, and ${REGISTRY}/pod-<kind>:latest
-# (only when AICLI_REGISTRY_HOST is set), which is the name to push and pull (the device images are built from the registry's base
-# image, see README.md). To push one:
-#   docker push $REGISTRY/pod-arduino:latest
+# Refresh: pull fresh base images and rebuild (only the layers after the base change):
+#   NRFUTIL_REFRESH=$(date +%s) docker buildx bake --pull
 #
 # Every variable can be overridden from the environment, e.g.
 #   AGENT_UID=$(id -u) AGENT_GID=$(id -g) docker buildx bake
 # (Bash's UID is a non-exported shell variable, hence the AGENT_ prefix.)
+
+variable "DOCKER_PLATFORM" {
+  # Image platform: linux/amd64 (default) or linux/arm64. run.sh sets it to the
+  # host's architecture. rocm, espidf and android are amd64 only, so they are not
+  # built for arm64.
+  default = "linux/amd64"
+}
 
 variable "IMAGE_REPO" {
   default = "aicli-pod"
@@ -41,8 +50,13 @@ variable "AICLI_REF" {
   default = "480a2939782d1da8ddc14788deeb202c9d45fff7"
 }
 
+variable "UBUNTU_IMAGE" {
+  # the image of the base (aicli layer): Ubuntu 24.04, as the claude-agent images of the same name
+  default = "ubuntu:24.04"
+}
+
 variable "DEBIAN_IMAGE" {
-  # the slim image of the base (aicli layer) and of the fetch stage
+  # the slim image of the fetch stage (curl only, never in an image)
   default = "debian:trixie-slim"
 }
 
@@ -121,21 +135,72 @@ variable "GRADLE_VERSION" {
   default = "8.14.6"
 }
 
-# docker buildx bake: the bash image only, into the local image store
-group "default" {
-  targets = ["bash"]
+variable "NODE_VERSION" {
+  # Node.js release from nodejs.org (22.x is LTS)
+  default = "22.11.0"
 }
 
-# the same as default, by name
+variable "PLAYWRIGHT_VERSION" {
+  # npm "playwright" package; its Firefox build is installed with it
+  default = "1.56.1"
+}
+
+variable "ESP_IDF_VERSION" {
+  # ESP-IDF release tag (git), cloned and installed in the espidf image
+  default = "v6.0.3"
+}
+
+variable "ESP_IDF_TARGETS" {
+  # chips whose toolchains install.sh fetches (comma-separated)
+  default = "esp32,esp32s3"
+}
+
+variable "ALL_PROXY" {
+  default = ""
+}
+
+variable "all_proxy" {
+  default = ""
+}
+
+variable "HTTP_PROXY" {
+  default = ""
+}
+
+variable "HTTPS_PROXY" {
+  default = ""
+}
+
+variable "http_proxy" {
+  default = ""
+}
+
+variable "https_proxy" {
+  default = ""
+}
+
+variable "NO_PROXY" {
+  default = ""
+}
+
+variable "no_proxy" {
+  default = ""
+}
+group "default" {
+
+  targets = ["bash"]
+}
+# the same as default, by name: every image of the platform (on arm64 the amd64-only
+# images are left out)
 group "local" {
-  targets = ["base", "bash", "rocm", "arduino", "android"]
+  targets = DOCKER_PLATFORM == "linux/arm64" ? ["bash", "dev", "arduino"] : ["base", "bash", "dev", "espidf", "rocm", "arduino", "android"]
 }
 
 # Shared settings; the leading underscore marks it as not meant to be built alone
 target "_common" {
   context    = "."
   dockerfile = "Dockerfile"
-  platforms  = ["linux/amd64"]
+  platforms  = [DOCKER_PLATFORM]
   args = {
     USERNAME  = AGENT_USER
     UID       = AGENT_UID
@@ -147,6 +212,7 @@ target "_common" {
   # Load into the local image store (like "docker build --load"),
   # so "docker run" and the push can see the result.
   output = ["type=docker"]
+
 }
 
 target "base" {
@@ -154,7 +220,7 @@ target "base" {
   target   = "base"
   tags     = concat(["${IMAGE_REPO}:base"], AICLI_REGISTRY_HOST == "" ? [] : ["${REGISTRY}/pod-base:latest"])
   args = {
-    ROOT_IMAGE = DEBIAN_IMAGE
+    ROOT_IMAGE = UBUNTU_IMAGE
   }
 }
 
@@ -164,7 +230,32 @@ target "bash" {
   target   = "base"
   tags     = concat(["${IMAGE_REPO}:bash"], AICLI_REGISTRY_HOST == "" ? [] : ["${REGISTRY}/pod-bash:latest"])
   args = {
-    ROOT_IMAGE = DEBIAN_IMAGE
+    ROOT_IMAGE = UBUNTU_IMAGE
+  }
+}
+
+# dev: the full dev image (Rust, Node.js, Go, rtl-sdr, Playwright + Firefox)
+target "dev" {
+  inherits = ["_common"]
+  target   = "dev"
+  tags     = concat(["${IMAGE_REPO}:dev"], AICLI_REGISTRY_HOST == "" ? [] : ["${REGISTRY}/pod-dev:latest"])
+  args = {
+    ROOT_IMAGE         = UBUNTU_IMAGE
+    NODE_VERSION       = NODE_VERSION
+    PLAYWRIGHT_VERSION = PLAYWRIGHT_VERSION
+  }
+}
+
+# espidf: the ESP-IDF image (idf.py, toolchains for ESP_IDF_TARGETS); amd64 only
+target "espidf" {
+  inherits = ["_common"]
+  target   = "espidf"
+  platforms = ["linux/amd64"]
+  tags     = concat(["${IMAGE_REPO}:espidf"], AICLI_REGISTRY_HOST == "" ? [] : ["${REGISTRY}/pod-espidf:latest"])
+  args = {
+    ROOT_IMAGE         = UBUNTU_IMAGE
+    ESP_IDF_VERSION    = ESP_IDF_VERSION
+    ESP_IDF_TARGETS    = ESP_IDF_TARGETS
   }
 }
 
@@ -186,7 +277,7 @@ target "arduino" {
   target   = "arduino"
   tags     = concat(["${IMAGE_REPO}:arduino"], AICLI_REGISTRY_HOST == "" ? [] : ["${REGISTRY}/pod-arduino:latest"])
   args = {
-    ROOT_IMAGE          = DEBIAN_IMAGE
+    ROOT_IMAGE          = UBUNTU_IMAGE
     ARDUINO_CLI_VERSION = ARDUINO_CLI_VERSION
     ARDUINO_BOARD_URLS  = ARDUINO_BOARD_URLS
     ARDUINO_CORES       = ARDUINO_CORES
@@ -200,7 +291,7 @@ target "android" {
   target   = "android"
   tags     = concat(["${IMAGE_REPO}:android"], AICLI_REGISTRY_HOST == "" ? [] : ["${REGISTRY}/pod-android:latest"])
   args = {
-    ROOT_IMAGE            = DEBIAN_IMAGE
+    ROOT_IMAGE            = UBUNTU_IMAGE
     ANDROID_CMDLINE_TOOLS = ANDROID_CMDLINE_TOOLS
     ANDROID_PLATFORM      = ANDROID_PLATFORM
     ANDROID_BUILD_TOOLS   = ANDROID_BUILD_TOOLS

@@ -448,8 +448,9 @@ know where the chat is.
   step is the log only.
 - **Roles.** Admins of projects and users, and sharing a project with another user, are
   not designed. Every logged-in user has an enrollment token for now.
-- **Scripts of the agent images.** `pods/entrypoint.sh`, `pods/run.sh` and
-  `pods/usb-meter-nodes.sh` serve the agent images, which are built outside this
+- **Scripts of the agent images.** `pods/entrypoint.sh`, `pods/run.sh`,
+  `pods/usb-meter-nodes.sh` and `pods/hidraw-nodes.sh` serve the agent images, which are
+  built outside this project; where they go is open.
   project; where they go is open.
 
 ## Open: accounts and ownership
@@ -482,23 +483,33 @@ Open:
 - **Loops.** The default limit is 20 tool turns (`AI_AGENT_MAX_TURNS`); the failing run used one.
   Not checked: what a long sub-agent does near the limit.
 
+
 ## Open: devel and hardware
 
 - **Device images.** They are in `pods/` (not a separate repository) and build with
-  `docker buildx bake`, each a stage on the slim base: arduino (arduino-cli, usb_logger,
-  nrfutil with ble-sniffer), android (JDK 21, the SDK, Gradle), rocm (a Python venv with
-  torch and the ROCm wheels). Built, not run: the rocm stage on a GPU, the devices
-  themselves, and an agent started from a device image with its tags. rtl-sdr and nrf are
-  not images yet.
-- **Run options.** `pods/run.sh` still has the pods-era device flags (`--usb`,
+  `docker buildx bake`, each a stage on the base (Ubuntu 24.04 with the general dev tools,
+  as the claude-agent images of the same name): bash (the base image under its own name),
+  dev (Go, rtl-sdr, Node.js, Playwright with Firefox, Rust, qemu-system-arm on amd64),
+  espidf (ESP-IDF with the esp32/esp32s3 toolchains, amd64 only), arduino (arduino-cli,
+  usb_logger, nrfutil with ble-sniffer), android (JDK 21, the SDK, Gradle), rocm (a Python
+  venv with torch and the ROCm wheels). Built, not run: the dev and espidf stages have not
+  been built here, the rocm stage not on a GPU, the devices themselves not tested, and no
+  agent started from a device image with its tags yet. The `docker-bake.hcl` default group
+  is the fast `bash` one; `local` builds every image of the platform (arm64 leaves out the
+  amd64-only ones).
+- **Run options.** `pods/run.sh` shares the claude-agent wrappers' options (`--dev`,
+  `--espidf`, `--web`, `--ev3`, `--camera`, `--port`, `--restart`, `--force`, the proxy
+  environment, `SSH_KNOWN_HOSTS`, `DOCKER_PLATFORM`) besides its device flags (`--usb`,
   `--rtlsdr`, `--nrf-sniffer`, `--bluetooth`, `--serial`). `aicli.sh` has no device flags.
-- **The thin image.** The `dev` stage keeps only what every session needs: python3, make,
-  cmake, pkg-config, the C/C++ toolchain, ImageMagick, ffmpeg, PDL, Audio::Wav, lame,
-  qrencode and the pipewire recorder for voice. lua, strace and the device programs stay
-  out; a device image is its own remote agent, with its tags (`arduino`, `rocm`,
-  `android`, `usb-meter`, `rtl-sdr`, `nrf`).
-- **Images.** The base's Rust, nodejs, go and rtl-sdr were removed; a device image that
-  needs one adds it itself. The android stage's JDK 21 is not checked against the Android
+- **The thin image.** The `dev` stage of the main Dockerfile keeps only what every session
+  needs: python3, make, cmake, pkg-config, the C/C++ toolchain, ImageMagick, ffmpeg, PDL,
+  Audio::Wav, lame, qrencode and the pipewire recorder for voice. lua, strace and the
+  device programs stay out; a device image is its own remote agent, with its tags
+  (`arduino`, `rocm`, `android`, `usb-meter`, `rtl-sdr`, `nrf`).
+- **Images.** The base's Rust, nodejs, go and rtl-sdr were removed; the `dev` device image
+  adds them again (they are for an agent that builds Rust and Node projects, not for the
+  main image). The android stage's JDK 21 is not checked against the Android Gradle
+  Plugin it would build with.
   Gradle Plugin it would build with.
 
 ## Open: jobs (slow tools)

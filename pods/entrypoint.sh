@@ -26,6 +26,17 @@ if [ "${USB_METERS:-0}" = 1 ]; then
     usb-meter-nodes -q || echo "entrypoint: usb-meter-nodes failed" >&2
 fi
 
+# HID devices (run.sh --ev3 sets HIDRAW_IDS and allows the hidraw major): make
+# their /dev/hidrawN nodes and the /dev/ev3 symlink, then keep them current in
+# the background, since the hidraw number changes on replug. The loop outlives
+# the exec below; --init reaps it when the container stops.
+if [ -n "${HIDRAW_IDS:-}" ]; then
+    hidraw-nodes || echo "entrypoint: hidraw-nodes failed" >&2
+    if [ "${HIDRAW_WATCH:-1}" = 1 ]; then
+        (while sleep 2; do hidraw-nodes -q >/dev/null 2>&1 || true; done) &
+    fi
+fi
+
 # The agent's work directory (ai.pl --agent): /work when it is a mount point (a volume or a
 # host directory mounted there). Not set in the Dockerfile: without a mount /work would be
 # lost with a --rm container, while $AI_DIR/work is in the home volume.

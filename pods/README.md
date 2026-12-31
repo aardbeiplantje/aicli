@@ -6,25 +6,26 @@ remote agent of the broker: it runs `ai.pl --agent` and takes the jobs for its t
 PLAN.md, "a thin ai.pl image, device images per kind of hardware"). The main `ai.pl` image
 (`local/ai/aicli`, built from the repository root) has no hardware in it.
 
-This directory is the base they are built from. It also holds the device side of the
-layout (`run.sh`, `entrypoint.sh`, `usb-meter-nodes.sh`): `run.sh` shares the devices with the
-container, and `entrypoint.sh` uses the same list.
-
 | file | what it is |
 |------|------------|
-| `Dockerfile` | the images: `fetch` (ai.pl from GitHub), `code` (its files, the last layer of each image), `aicli` (slim Debian, or the ROCm image, with what ai.pl needs), `base` and the device stages |
-| `docker-bake.hcl` | the build definition of `base` (`docker buildx bake`) |
-| `run.sh`, `entrypoint.sh`, `usb-meter-nodes.sh` | the devices of a container (see their headers) |
+| `Dockerfile` | the images: `fetch` (ai.pl from GitHub), `code` (its files, the last layer of each image), `aicli` (Ubuntu 24.04, or the ROCm image, with what ai.pl needs and the general dev tools), `base`, `dev`, `espidf` and the device stages |
+| `docker-bake.hcl` | the build definition of every image (`docker buildx bake`; the default group is the fast `bash` one) |
+| `run.sh`, `entrypoint.sh`, `usb-meter-nodes.sh`, `hidraw-nodes.sh` | the devices of a container (see their headers) |
 | `../agent.sh` | an agent for the current directory: the enrollment step and the agent step of `run.sh` (home volume per flavor, `AI_DIR` per directory), `ai.pl --agent` (see its header) |
 | `README.md` | this file |
 
 ## The base image
 
-`debian:trixie-slim` (`DEBIAN_IMAGE`) with the runtime of ai.pl and nothing else: perl and its modules
-(JSON::XS, WWW::Curl, Term::ReadLine::Gnu), bash, grep, find, ca-certificates, and sudo (the entrypoint
-makes the serial device nodes with it). No compiler, no Rust, no nodejs, no go, no rtl-sdr: those are for
-the images that need them, and the device images add their own programs (arduino, android, rocm).
-The ROCm image gets the same layer on top (`ROOT_IMAGE`), since it has perl and bash too.
+`ubuntu:24.04` (`UBUNTU_IMAGE`) with the runtime of ai.pl and the general development tools,
+as the claude-agent images of the same name: perl and its modules (JSON::XS, WWW::Curl,
+Term::ReadLine::Gnu, DBI, DBD::SQLite, YAML, Moose, Readonly), bash, grep, find, sudo (the
+entrypoint makes the device nodes with it), ca-certificates, and the general dev tools:
+build-essential, clang, cmake, ninja, autotools, ccache, bear, gdb, valgrind, strace,
+lua5.4/luajit/luarocks, python3 with pip/venv/pipx, ripgrep/fd, shellcheck/shfmt,
+qrencode, cpanminus, perltidy, perl-doc, tmux, man, fonts, git-lfs and the network tools.
+An agent of the bash image can build C/C++ and run Python and Perl; the `dev` image adds
+Rust, Node.js, Go, rtl-sdr and Playwright with Firefox (the web tools), and the device
+images add their own programs (arduino, android, rocm, espidf).
 
 ## ai.pl comes from GitHub
 
@@ -43,9 +44,15 @@ be pinned.
 ## Build
 
 ```
-docker buildx bake                       # bash (the default group), into the local image store
+docker buildx bake                       # bash (the default group, the fast one), into the local image store
+docker buildx bake local                 # every image of the platform
+docker buildx bake dev                   # one image (also bash, espidf, rocm, arduino, android)
 docker buildx bake --print               # the resolved settings
+DOCKER_PLATFORM=linux/arm64 docker buildx bake bash dev arduino   # the arm64 set
 AGENT_UID=$(id -u) AGENT_GID=$(id -g) docker buildx bake   # files written into a workspace stay yours
+# Proxy for the downloads at build time (apt, pip, curl), from your environment
+# (a proxy on 127.0.0.1 is not reachable from the build containers, use the host's address)
+ALL_PROXY=http://HOST:3128 docker buildx bake --pull
 ```
 
 `base` is tagged `aicli-pod:base` for local use, and `$REGISTRY/pod-base:latest` (where
@@ -57,21 +64,24 @@ docker push $AICLI_REGISTRY_HOST/aicli/pod-base:latest
 ```
 
 ## Device images
+## Device images
 
-Each device image is a stage of the `Dockerfile`, built `FROM aicli` (the runtime, not the base
-image: ai.pl is its last layer, so a new `AICLI_REF` rebuilds only that layer), and an image
+Each device image is a stage of the `Dockerfile`, built `FROM base` (the runtime with the general
+dev tools; ai.pl is the last layer, so a new `AICLI_REF` rebuilds only that layer), and an image
 of `docker-bake.hcl`:
 
 | image | stage | what it adds |
 |-------|-------|--------------|
 | `bash` | base | nothing more: the base image under its own name |
+| `dev` | dev | the full dev image: Go, rtl-sdr, v4l-utils, ffmpeg, mpv, Node.js LTS (sha-checked tarball), Playwright with Firefox (for checking web UIs), Rust (rustup), qemu-system-arm (amd64 only), fonts |
+| `espidf` | espidf | ESP-IDF (`ESP_IDF_VERSION`, git tag) with the toolchains for `ESP_IDF_TARGETS` (esp32, esp32s3), `idf.py`; amd64 only |
 | `rocm` | rocm | on the ROCm image (`ROCM_IMAGE`, with the same ai.pl layer), a Python venv with torch (TheRock's ROCm wheels for `TORCH_INDEX`), numpy, pyarrow, soundfile, pillow, transformers |
 | `arduino` | arduino | arduino-cli with the ESP32 core, usb_logger (usb-multimeter, via pipx), nrfutil with ble-sniffer |
 | `android` | android | JDK 21, the Android SDK (platform, build tools, platform-tools), Gradle |
 
-`bake` builds one with `docker buildx bake arduino`, or all with `docker buildx bake local`.
-`run.sh --arduino`, `--android`, `--rocm` and `--bash` run them, with the devices of
-the flavor passed in.
+`bake` builds one with `docker buildx bake arduino`, or all with `docker buildx bake local`
+(the default group is the fast `bash` one). `run.sh --dev`, `--espidf`, `--arduino`,
+`--android`, `--rocm` and `--bash` run them, with the devices of the flavor passed in.
 
 The entrypoint (`entrypoint.sh`) makes the device nodes that `run.sh` asks for, then runs
 `ai.pl`: the chat with no arguments, its options (`--agent`, `-p`, `--ui`, ...) with options,
