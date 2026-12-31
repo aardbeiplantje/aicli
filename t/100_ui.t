@@ -629,7 +629,7 @@ my $usage = '';
             if(!$header_done and $buf =~ s/\A.*?\r\n\r\n//s){
                 $header_done = 1;
             }
-            while($buf =~ s/\A(event: (\w+)\ndata: (.*?)\n\n)//s){
+            while($buf =~ s/\A(?:retry: \d+\n\n|id: [^\n]+\n)*(event: (\w+)\ndata: (.*?)\n\n)//s){
                 my ($type, $data) = ($2, $3);
                 push @seen, $type;
                 $text .= $::JSON->decode($data)->{text} if $type eq 'text';

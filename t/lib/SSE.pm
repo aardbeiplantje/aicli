@@ -9,7 +9,8 @@ sub take {
     my ($buf) = @_;
     my @events;
     while (1) {
-        if ($$buf =~ s/\A:[^\n]*\n\n//s) { next }
+        if ($$buf =~ s/\A(?::[^\n]*|retry: \d+)\n\n//s) { next }
+        $$buf =~ s/\Aid: [^\n]+\n(?=event: )//;   # the ID of an event (the page sends it back when it comes again)
         if ($$buf =~ s/\A(event: (\w+)\ndata: (.*?)\n\n)//s) { push @events, [$2, $3]; next }
         last;
     }

@@ -3,6 +3,7 @@ package FakeLLM;
 # What it answers depends on the last message of the conversation:
 #   "fail..."          HTTP 429 with a JSON error
 #   "slow..."          starts to think, then hangs
+#   "ponder N"        thinks N words, then says N words, slowly
 #   "limited <file>"   HTTP 429 with Retry-After: 1 the first time, then fine
 #   "agents..."        calls two sub-agents with a "sleep-task"
 #   "sleep-task X"     (a sub-agent) calls bash: sleep 2, echo X-done
@@ -104,6 +105,13 @@ sub serve {
     } elsif($last =~ m/^slow/){
         print {$c} sse({reasoning_content => "let me think for a long time"});
         sleep 60;
+        return;
+    } elsif($last =~ m/^ponder (\d+)/){
+        # thinks N words, then says N words, one every 10 ms: a long turn (the page checks)
+        my $n = $1;
+        for my $i (1 .. $n) { print {$c} sse({reasoning_content => "think$i "}); Time::HiRes::sleep(0.01) }
+        for my $i (1 .. $n) { print {$c} sse({content => "word$i "}); Time::HiRes::sleep(0.01) }
+        print {$c} "data: [DONE]\n\n";
         return;
     } elsif($last =~ m/^agents/){
         # the main agent delegates to two sub-agents

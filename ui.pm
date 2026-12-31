@@ -30,6 +30,7 @@ our $voice;     # the speech recognizer: undef (not checked yet), 'ok' (one of i
 our @asr_models; # the speech models the recognizer lists (the page's choices for the mic), see _load_asr_models
 our %conn;      # fileno => connection
 our @clients;   # connections that read the event stream
+our %TURN_NOW;   # session => what its running answer has thought and said since the chat was last written (see _turn_note)
 our @queue;     # messages waiting for chat_loop
 our ($active, %worker, %model_of, %pending_rename, %pending_switch, %restart_on, $models, $models_at, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
 
@@ -1182,6 +1183,7 @@ sub _worker_event {
         return;
     }
     helpers::progress($name, $data) if $type eq 'tool';
+    _turn_note($name, $type, $data);
     # the pieces of a file copy (helper_files.pm): the master's own transfers, by xid
     if ($type eq 'file_data' or $type eq 'file_ack') {
         helper_files::on_event($type, $name, $data);
@@ -1302,6 +1304,7 @@ sub _asker_shows {
 sub _worker_gone {
     my ($name, $why) = @_;
     my $w = delete $worker{$name} or return;
+    delete $TURN_NOW{$name};
     helpers::worker_gone($name, $why);  # a helper's task fails with the reason (nothing for any other session)
     publish_helpers() if helpers::record($name);
     _apply_pending($name) unless $w->{closing};
@@ -1441,6 +1444,7 @@ sub _activate {
     _send_to($name, {state => 1});
     publish(state => _master_state());
     publish(history => _history_data($name));
+    publish(@$_) for _turn_events($name);   # its turn runs: what it said so far
     publish_each(sessions => sub { _sessions_data($_[0]) });
     publish_helpers();
     return 1;
@@ -1756,6 +1760,84 @@ sub _shown_active { my ($acct) = @_; return _visible($acct, _active_rel()) ? $ac
 # the project of the active session, or undef when none is active
 sub _active_rel { return defined $active ? ai::session_project($active) : undef }
 
+# The events of the last minutes are kept with an ID each, so that a page whose connection was cut (a phone that slept or changed
+# its network) gets what it missed and goes on where it was, instead of the whole chat again. An ID is BOOT-NUMBER: one of
+# another start of this server, or one older than what is kept, gets the whole chat.
+our $EV_KEEP   = 900;         # seconds the events are kept with no page connected
+our $EV_MAX    = 2_000_000;   # bytes kept
+our $EV_REPLAY = 600_000;     # bytes a page gets as missed events, more is the whole chat (below $MAX_PENDING)
+our $EV_BOOT;                 # this start
+our ($EV_ID, $EV_BYTES, $EV_LEFT) = (0, 0, 0);  # the last number, the bytes kept, when a page left
+our @EV;                      # {id, type, rel, body, text (of the streamed text and thinking)}
+sub _ev_id {
+    $EV_BOOT //= sprintf('%x%05x', time(), $$ & 0xfffff);
+    return "id: $EV_BOOT-$EV_ID\n";
+}
+sub _ev_keep {
+    my ($type, $rel, $data, $body) = @_;
+    $EV_ID++;
+    push @EV, {id => $EV_ID, type => $type, rel => $rel, body => $body,
+        ($type eq 'text' or $type eq 'think') ? (text => $data->{text} // '') : ()};
+    $EV_BYTES += length $body;
+    while (@EV > 1 and $EV_BYTES > $EV_MAX) { $EV_BYTES -= length((shift @EV)->{body}) }
+    return _ev_id();
+}
+# what an account's page missed since the event $last, as one string of events (pieces of one text joined), or undef when that
+# is not known any more
+sub _ev_missed {
+    my ($acct, $last) = @_;
+    my ($boot, $n) = ($last // '') =~ m/\A([0-9a-f]{1,32})-(\d{1,15})\z/ or return undef;
+    return undef unless defined $EV_BOOT and $boot eq $EV_BOOT and $n <= $EV_ID;
+    return undef if $n < (@EV ? $EV[0]{id} - 1 : $EV_ID);
+    my ($out, $type, $text) = ('', '', '');
+    my $end = sub {
+        $out .= _frame($type => {text => $text}) if length $type;
+        ($type, $text) = ('', '');
+    };
+    for my $e (@EV) {
+        next if $e->{id} <= $n or !_visible($acct, $e->{rel});
+        if (defined $e->{text}) {
+            $end->() if $type ne $e->{type};
+            $type = $e->{type};
+            $text .= $e->{text};
+            next;
+        }
+        $end->();
+        $out .= $e->{body};
+        return undef if length($out) > $EV_REPLAY;
+    }
+    $end->();
+    return length($out) > $EV_REPLAY ? undef : $out;
+}
+
+# The answer that comes in now, by session: what it has thought and said since the chat's file was last written. A page that
+# opens the chat in the middle of a turn gets it after the history, which does not have it yet.
+
+sub _turn_note {
+    my ($name, $type, $data) = @_;
+    if ($type eq 'turn') {
+        if (($data->{state} // '') eq 'start') { $TURN_NOW{$name} = {think => '', text => ''} } else { delete $TURN_NOW{$name} }
+        return;
+    }
+    my $t = $TURN_NOW{$name} or return;
+    if ($type eq 'think' or $type eq 'text') {
+        delete $t->{wait};
+        $t->{$type} .= $data->{text} // '';
+    } elsif ($type eq 'wait') {
+        $t->{wait} = $data->{text};
+    } elsif ($type =~ m/\A(?:tool|result|usage|redo|restart)\z/) {
+        $TURN_NOW{$name} = {think => '', text => ''};
+    }
+    return;
+}
+sub _turn_events {
+    my ($name) = @_;
+    my $t = defined $name ? $TURN_NOW{$name} : undef;
+    return () unless $t;
+    return ([turn => {state => 'start'}], (defined $t->{wait} ? [wait => {text => $t->{wait}}] : ()),
+        map {[$_ => {text => $t->{$_}}]} grep {length $t->{$_}} qw(think text));
+}
+
 sub publish {
     my ($type, $data, %o) = @_;
     if ($type eq 'tool' or $type eq 'failed') {
@@ -1768,7 +1850,12 @@ sub publish {
     }
     # a session worker (worker.pm) sends its events to the master instead
     return $RELAY->($type, $data // {}) if $RELAY;
-    return unless @clients;
+    if (!@clients and time() - $EV_LEFT > $EV_KEEP) {
+        # nobody reads, and nobody left a short while ago: nothing is kept (an ID of before is then too old)
+        ($EV_BYTES, @EV) = (0);
+        $EV_ID++;
+        return;
+    }
     # what the event is about: a project (broker answers), a session, else the active session.
     # The models of the provider are for all.
     my $rel;
@@ -1784,7 +1871,8 @@ sub publish {
         }
         $json = $::JSON->encode(\%cut);
     }
-    my $msg = "event: $type\ndata: ".$json."\n\n";
+    my $body = "event: $type\ndata: ".$json."\n\n";
+    my $msg = _ev_keep($type, $rel, $data, $body).$body;
     for my $c (@{[@clients]}) {
         next unless _visible($c->{account}, $rel);
         _queue($c, $msg);
@@ -1829,7 +1917,8 @@ sub _helpers_data {
 }
 
 sub _ping {
-    _queue($_, ": ping\n\n") for @{[@clients]};
+    # an event, not a comment: the page sees it, and makes a new connection when none comes
+    _queue($_, _frame(ping => {})) for @{[@clients]};
     loop::timer(15, \&_ping);
     return;
 }
@@ -2102,7 +2191,10 @@ sub _close {
     my ($cn) = @_;
     return if $cn->{closed}++;
     _live_drop($cn);
-    ai::web_note("page left the stream") if $cn->{streaming};
+    if ($cn->{streaming}) {
+        ai::web_note("page left the stream");
+        $EV_LEFT = time();
+    }
     my $fh = $cn->{fh};
     loop::unwatch($fh);
     delete $conn{fileno($fh)};
@@ -2642,12 +2734,26 @@ sub _dispatch {
             ."Content-Type: text/event-stream; charset=utf-8\r\n"
             ."Cache-Control: no-cache\r\n"
             ."X-Accel-Buffering: no\r\n"
-            ."Connection: keep-alive\r\n\r\n";
+            ."Connection: keep-alive\r\n\r\nretry: 1000\n\n";
         # a login's page starts in its own work, before it is sent the state (see _home)
         _home($acct);
+        # a page that was here before (the browser sends the ID of the last event it got; the page's own new connection has it
+        # in its address): what it missed, and no history
+        my %a = _query($q);
+        my $missed = _ev_missed($acct, $h->{'last-event-id'} // $a{last});
         push @clients, $cn;
-        _queue($cn, _frame(state => _master_state($acct)));
-        _queue($cn, _frame(history => _history_data($active))) if _visible($acct, _active_rel());
+        if (defined $missed) {
+            _queue($cn, $missed) if length $missed;
+            _queue($cn, _frame(state => _master_state($acct)));
+        } else {
+            _queue($cn, _frame(state => _master_state($acct)));
+            if (_visible($acct, _active_rel())) {
+                _queue($cn, _frame(history => _history_data($active)));
+                _queue($cn, _frame(@$_)) for _turn_events($active);
+            }
+        }
+        # the ID comes after all of that: a connection cut before here gets it again
+        _queue($cn, _ev_id()._frame(ping => {}));
         _queue($cn, _frame(sessions => _sessions_data($acct)));
         _queue($cn, _frame(helpers => _helpers_data($acct)));
         # the models: the list of the last time, asked for again when it is older than AI_MODELS_MAX_AGE (a model copied to

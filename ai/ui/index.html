@@ -2354,14 +2354,51 @@
     }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
   });
 
-  var es = new EventSource("/events");
-  // (see drawSoon: the order on the page is the order of the events)
-  var esListen = es.addEventListener.bind(es);
-  es.addEventListener = function (type, fn) {
-    esListen(type, type === "text" || type === "think" ? fn : function (e) { flushDraw(); return fn(e); });
+  // The stream of events. A connection that is cut comes back by itself and says which event it had last, so the server sends
+  // what was missed and the page goes on where it was. The browser gives up after an error answer (a restart of the server), and
+  // does not see a connection that is dead (a phone that slept or changed its network): then the page makes a new one.
+  var es = { src: null, on: [], last: "", at: 0, fails: 0, say: null, again: null };
+  es.addEventListener = function (type, fn) { es.on.push([type, fn]); es.listen(type, fn); };
+  es.listen = function (type, fn) {
+    var src = es.src;
+    src.addEventListener(type, function (e) {
+      if (src !== es.src) { return; }
+      es.at = Date.now();
+      // (see drawSoon: the order on the page is the order of the events)
+      if (type !== "text" && type !== "think") { flushDraw(); }
+      fn(e);
+      if (e.lastEventId) { es.last = e.lastEventId; }
+    });
   };
-  es.onopen = function () { status.textContent = "connected"; };
-  es.onerror = function () { status.textContent = "disconnected, retrying…"; };
+  es.connect = function () {
+    clearTimeout(es.again); es.again = null;
+    if (es.src) { es.src.close(); }
+    es.at = Date.now();
+    var src = es.src = new EventSource("/events" + (es.last ? "?last=" + encodeURIComponent(es.last) : ""));
+    src.onopen = function () {
+      if (src !== es.src) { return; }
+      es.at = Date.now(); es.fails = 0;
+      clearTimeout(es.say); es.say = null;
+      if (/ing…$/.test(status.textContent)) { status.textContent = "connected"; } // the state that follows names the session
+    };
+    src.onerror = function () {
+      if (src !== es.src) { return; }
+      // a cut of a moment is not said
+      if (!es.say) { es.say = setTimeout(function () { status.textContent = "disconnected, retrying…"; }, 3000); }
+      if (src.readyState === 2 && !es.again) {
+        es.again = setTimeout(es.connect, Math.min(15000, 1000 * Math.pow(2, es.fails++)));
+      }
+    };
+    es.on.forEach(function (l) { es.listen(l[0], l[1]); });
+  };
+  es.connect();
+  es.addEventListener("ping", function () {}); // every 15 s
+  function streamCheck(limit) {
+    if (!document.hidden && !es.again && Date.now() - es.at > limit) { es.connect(); }
+  }
+  setInterval(function () { streamCheck(40000); }, 5000);
+  document.addEventListener("visibilitychange", function () { streamCheck(17000); });
+  window.addEventListener("online", function () { streamCheck(1000); });
   es.addEventListener("state", function (e) { setState(JSON.parse(e.data)); });
   es.addEventListener("jobs", function (e) { renderJobs(JSON.parse(e.data)); });
   // a note of the chat (say, which model looks at an uploaded picture): a line in the chat, not part of the answer
