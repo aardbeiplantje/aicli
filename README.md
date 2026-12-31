@@ -287,6 +287,10 @@ second, the 10 minutes' history every 10 seconds, the day every minute, the week
 server that does not answer in 5 seconds gives the last figures with their age. With no local server, or one with no health
 route, the entry is not shown (`health.pm`).
 
+The **live line** under the message box, at the left of the buttons, is the GPU load of the last 10 seconds as a braille graph
+with its GPU load, temperature and power beside it; a click opens the panel. The pages get its half-second samples over the event
+stream while their tab is visible and the switch in the menu's look settings is on (`GET /health/live` leases them for 45 seconds, asked every 30; the server is asked once a second while one holds).
+
 The models that ran and the activity text go to the operator only: the local operator (no login), or a login with the role
 `aicli-operator`. Everybody else gets the figures with the activity left out. The role is set in the container:
 

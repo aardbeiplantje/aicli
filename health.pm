@@ -13,6 +13,7 @@ use strict; use warnings;
 no warnings 'once';
 
 use Time::HiRes ();
+use POSIX ();
 use JSON::XS ();
 
 our $TIMEOUT    = 5;     # seconds a request waits for the server's answer (and the page's late time)
@@ -26,7 +27,15 @@ our %RANGE = (            # span in seconds and the step of the buckets (the pag
     'week' => {span => 604800, step => 600},
 );
 
+our $LIVE_LEASE = 45;    # seconds a page's lease lasts after its ask (the page asks every 30 s while its tab is visible)
+our $LIVE_STEP  = 0.5;   # seconds of one bucket of the live line
+our $LIVE_KEEP  = 20;    # buckets the live line keeps and gives at once (10 s)
+our $LIVE_EVERY = 1;     # seconds between two asks of the server for samples while a lease holds
+our $LIVE_FIRST = 10;    # seconds of samples the first ask takes (and after a gap longer than this)
+
 our %cache; # key => {data, pub, at, why, started, busy, waiters => [...]}; keys: now, crashes, history:RANGE
+our %lease; # the live line: key (the account, '' for the local operator) => the time its lease ends
+our %live = (busy => 0, timer => 0, last => undef, cur => undef, ring => [], waiters => [], why => undef, none => 0);
 
 sub valid_range { my ($r) = @_; return defined $r && exists $RANGE{$r} ? 1 : 0 }
 
@@ -175,6 +184,192 @@ sub _send {
     my $age = Time::HiRes::time() - $e->{at};
     my %out = (%$src, available => \1, age => 0 + sprintf('%.3f', $age));
     $out{why} = $e->{why} if defined $e->{why};
+    return ui::_json($cn, 200, \%out);
+}
+
+
+# --- the live line under the message box: the GPU load, temperature and power of the last 10 s ----------------------------
+
+# A page asks GET /health/live (its lease, and the last buckets) when its tab is visible and the line is on, then every 30 s.
+# While a lease holds, the server is asked once a second for its raw samples since the last one (one request at a time, the
+# first one the last 10 s). The samples make half-second buckets, aligned to the clock; a bucket goes out once it is complete, as
+# one event "hw" to the pages with a lease. The event has no id and is not kept (a page that resumes gets what was kept, as
+# before). No lease: no timer and no request.
+
+sub _lease_key { my ($acct) = @_; return defined $acct ? $acct : '' }
+
+# does a lease hold for a key now (the expired leases are dropped)
+sub _holds {
+    my ($key) = @_;
+    _holds_any();
+    return exists $lease{$key} ? 1 : 0;
+}
+sub _holds_any {
+    my $now = Time::HiRes::time();
+    delete $lease{$_} for grep {$lease{$_} <= $now} keys %lease;
+    return %lease ? 1 : 0;
+}
+
+# GET /health/live: the page's lease, then its answer with the last buckets (the server is asked now)
+sub live {
+    my ($cn, $acct) = @_;
+    return ui::_json($cn, 200, {available => \0, none => \1, why => 'no inference server to ask: the chat has no endpoint (AI_LOCAL_SERVER)'})
+        unless defined base();
+    $lease{_lease_key($acct)} = Time::HiRes::time() + $LIVE_LEASE;
+    _start();
+    return _live_send($cn) unless _poll();
+    my $w = {cn => $cn, done => 0};
+    push @{$live{waiters}}, $w;
+    loop::timer($TIMEOUT, sub {
+        return if $w->{done};
+        $w->{done} = 1;
+        @{$live{waiters}} = grep {$_ != $w} @{$live{waiters}};
+        _live_send($cn);
+    });
+    return;
+}
+
+# the timer of the samples: one at a time, and only while some lease holds
+sub _start {
+    return if $live{timer};
+    $live{timer} = 1;
+    loop::timer($LIVE_EVERY, \&_tick);
+    return;
+}
+sub _tick {
+    $live{timer} = 0;
+    return unless _holds_any();
+    _poll() unless $live{busy};
+    _start();
+    return;
+}
+
+# asks the server for the samples since the last one; 0 when there is no server to ask
+sub _poll {
+    my $base = base();
+    if (!defined $base) {
+        $live{why} = 'no inference server to ask: the chat has no endpoint (AI_LOCAL_SERVER)';
+        return 0;
+    }
+    return 1 if $live{busy};
+    my $now = Time::HiRes::time();
+    my $since = defined $live{last} && $live{last} > $now - $LIVE_FIRST ? $live{last} : $now - $LIVE_FIRST;
+    $live{busy} = 1;
+    loop::http(
+        method => 'get', url => sprintf('%s/v1/health/history?step=0&since=%.3f', $base, $since),
+        timeout => $TIMEOUT, connect_timeout => 2,
+        proxy => '', # the server is local: no proxy
+        on_done => sub {
+            my ($req) = @_;
+            _polled($req);
+        },
+    );
+    return 1;
+}
+
+sub _polled {
+    my ($req) = @_;
+    $live{busy} = 0;
+    my $code = $req->{code} // 0;
+    my $d = $code == 200 ? eval {$::JSON->decode($req->{body} // '')} : undef;
+    if (ref $d eq 'HASH' and ref $d->{rows} eq 'ARRAY') {
+        $live{none} = 0;
+        $live{why}  = undef;
+        _samples($d);
+    } elsif ($code == 404) {
+        $live{none} = 1;
+        $live{why}  = "the inference server has no health route: it is not rocm-inference";
+    } elsif ($code) {
+        $live{why} = "the inference server answered $code";
+    } else {
+        $live{why} = "the inference server did not answer: ".($req->{error} // 'no answer');
+    }
+    my @waiting = grep {!$_->{done}} @{$live{waiters}};
+    $live{waiters} = [];
+    for my $w (@waiting) {
+        $w->{done} = 1;
+        _live_send($w->{cn});
+    }
+    return;
+}
+
+# the rows of an answer: the samples after the last one, in order, each into its bucket
+sub _samples {
+    my ($d) = @_;
+    my %at = map {$_ => _index($d->{fields}, $_)} qw(t gpu_busy gpu_c power_w throttle);
+    return unless defined $at{t};
+    my $num = sub {
+        my ($r, $k) = @_;
+        my $i = $at{$k};
+        return undef unless defined $i;
+        my $v = $r->[$i];
+        return defined $v && $v =~ m/\A-?[0-9.]+\z/ ? 0 + $v : undef;
+    };
+    my @rows = sort {$a->[$at{t}] <=> $b->[$at{t}]}
+        grep {ref eq 'ARRAY' and defined $_->[$at{t}] and $_->[$at{t}] =~ m/\A[0-9.]+\z/} @{$d->{rows}};
+    for my $r (@rows) {
+        my $t = 0 + $r->[$at{t}];
+        next if defined $live{last} and $t <= $live{last};
+        $live{last} = $t;
+        _sample({t => $t, load => $num->($r, 'gpu_busy'), gpu_c => $num->($r, 'gpu_c'), power_w => $num->($r, 'power_w'),
+            throttle => $num->($r, 'throttle')});
+    }
+    return;
+}
+
+# one sample into its bucket: a bucket that a later sample leaves is complete, and goes out
+sub _sample {
+    my ($s) = @_;
+    my $start = POSIX::floor($s->{t} / $LIVE_STEP) * $LIVE_STEP;
+    if (!$live{cur} or $live{cur}{start} != $start) {
+        _close();
+        $live{cur} = {start => $start, n => {}, sum => {}, thr => 0};
+    }
+    my $c = $live{cur};
+    for my $k (qw(load gpu_c power_w)) {
+        next unless defined $s->{$k};
+        $c->{sum}{$k} += $s->{$k};
+        $c->{n}{$k}++;
+    }
+    $c->{thr} |= int($s->{throttle} // 0);
+    return;
+}
+
+# the current bucket is complete: its means (undef for no value: a gap) and the OR of its throttle bits
+sub _close {
+    my $c = $live{cur} or return;
+    $live{cur} = undef;
+    my %pt = (t => 0 + sprintf('%.1f', $c->{start}), throttle => $c->{thr});
+    for my $k (qw(load gpu_c power_w)) {
+        $pt{$k} = $c->{n}{$k} ? 0 + sprintf('%.1f', $c->{sum}{$k} / $c->{n}{$k}) : undef;
+    }
+    push @{$live{ring}}, \%pt;
+    shift @{$live{ring}} while @{$live{ring}} > $LIVE_KEEP;
+    _hw_send(\%pt);
+    return;
+}
+
+# the bucket to the pages with a lease, through the interface's queue; it is not kept for a resumed page
+sub _hw_send {
+    my ($pt) = @_;
+    my $msg = "event: hw\ndata: ".$::JSON->encode($pt)."\n\n";
+    for my $c (@{[@ui::clients]}) {
+        next unless _holds(_lease_key($c->{account}));
+        ui::_queue($c, $msg);
+    }
+    return;
+}
+
+# the answer of the live line: the last buckets, or available false (with the reason; none when there is no health route)
+sub _live_send {
+    my ($cn) = @_;
+    return if !$cn or $cn->{closed};
+    if (!@{$live{ring}}) {
+        return ui::_json($cn, 200, {available => \0, ($live{none} ? (none => \1) : ()), why => $live{why} // 'no answer from the inference server yet'});
+    }
+    my %out = (available => \1, points => [@{$live{ring}}], step => 0 + $LIVE_STEP, lease => 0 + $LIVE_LEASE,
+        now => 0 + sprintf('%.3f', Time::HiRes::time()));
+    $out{why} = $live{why} if defined $live{why};
     return ui::_json($cn, 200, \%out);
 }
 

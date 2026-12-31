@@ -272,6 +272,25 @@
   button:disabled { opacity: .4; cursor: default; }
   /* the icon buttons under the text: small, in a row at the right */
   .bar { display: flex; justify-content: flex-end; gap: 6px; }
+  .bar > button { flex: none; }
+  /* the live line, at the left of the buttons: the GPU load of the last 10 s as a braille graph (10 cells, each a column pair
+     of two points, half a second apart, the newest at the right), then the figures. One line of the buttons' height. A cell has
+     the same width whether the font has loaded or not. The braille font is the Braille block of DejaVu Sans (ai/ui/vendor/fonts,
+     see its NOTICE). Old figures (over 5 s) are dimmed; a heat throttle in the last 10 s turns the figures red. */
+  @font-face { font-family: "HWBraille"; font-style: normal; font-weight: 400; font-display: swap; unicode-range: U+2800-28FF;
+               src: url("/vendor/fonts/dejavu-braille.woff2") format("woff2"); }
+  .bar .hwline { flex: 0 1 auto; min-width: 0; margin-right: auto; height: 34px; display: flex; align-items: center; gap: 8px;
+                 padding: 0 4px; border: none; background: none; color: var(--muted); font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
+  .bar .hwline[hidden] { display: none; }
+  .bar .hwline:hover { color: var(--fg); }
+  .hwline .hwg { display: flex; flex: none; font-family: "HWBraille", ui-monospace, monospace; font-size: 14px; line-height: 1; color: #1b9e77; }
+  .hwline .hwc { display: inline-block; width: 0.6em; text-align: center; white-space: pre; }
+  .hwline .hwn { min-width: 0; overflow: hidden; font-family: var(--mono); font-size: 13px; line-height: 1; white-space: pre;
+                 font-variant-numeric: tabular-nums; }
+  .hwline.hwheat .hwn { color: var(--err); }
+  .hwline.hwold .hwg, .hwline.hwold .hwn { opacity: .45; }
+  @media (max-width: 600px) { .hwline { gap: 3px; padding: 0 0 0 2px; } .hwline .hwg { font-size: 13px; } .hwline .hwc { width: 0.45em; } .hwline .hwn { font-size: 12px; } }
+  @media (max-width: 340px) { .hwline .hwc { width: 0.4em; } }
   button.icon { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: none; background: none; color: var(--muted); }
   button.icon:hover:not(:disabled) { color: var(--fg); background: var(--user-bg); }
   button.icon svg { width: 18px; height: 18px; fill: currentColor; display: block; }
@@ -405,6 +424,7 @@
         <option value="default">default</option>
         <option value="pixel">pixel</option>
       </select></label>
+      <label><input type="checkbox" id="liveline" checked> live line</label>
       <label>theme <select id="theme" aria-label="theme">
         <option value="system">system</option>
         <option value="light">light</option>
@@ -576,6 +596,9 @@
     <div id="chips" class="chips"></div>
     <textarea id="text" rows="2" placeholder="Message" aria-label="message" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false"></textarea>
     <div class="bar">
+      <button id="hwline" class="hwline" type="button" hidden aria-label="GPU load, temperature and power, the last 10 s: open the health panel" title="GPU load, temperature and power of the last 10 s">
+        <span class="hwg" aria-hidden="true"></span><span class="hwn" aria-hidden="true"></span>
+      </button>
       <input id="file" type="file" multiple hidden>
       <button id="attach" class="icon" type="button" title="attach a file" aria-label="attach a file">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
@@ -4186,6 +4209,113 @@
       hDrawAll();
     });
     hCheck();
+  })();
+
+  // --- the live line under the message box (health.pm: GET /health/live, and the "hw" events of the event stream): the GPU load of
+  // the last 10 s as a braille graph of 10 cells (two points a cell, half a second apart, the newest at the right), then the GPU
+  // load, temperature and power. One line; the whole line is a button that opens the health panel. A page with the line on asks
+  // for its lease when the tab is visible, every 30 s (the server keeps it 45 s); a hidden tab asks for none.
+  (function () {
+    var HW_CELLS = 10, HW_STEP = 0.5, HW_OLD = 5, HW_ASK = 30000;
+    var HW_L = [0x40, 0x04, 0x02, 0x01], HW_R = [0x80, 0x20, 0x10, 0x08]; // the dots of a column, from the bottom up
+    var hwLine = document.getElementById("hwline"), hwGraph = hwLine.querySelector(".hwg"), hwText = hwLine.querySelector(".hwn");
+    var hwSw = document.getElementById("liveline"), hwCells = [], hwPts = {}, hwOn = true, hwNone = false, hwAt = 0, c, span, saved = null;
+    for (c = 0; c < HW_CELLS; c++) {
+      span = document.createElement("span");
+      span.className = "hwc";
+      span.textContent = "\u2800";
+      hwGraph.appendChild(span);
+      hwCells.push(span);
+    }
+    try { saved = localStorage.getItem("aicli-liveline"); } catch (e) { /* no storage: on */ }
+    hwOn = saved !== "off";
+    hwSw.checked = hwOn;
+    function hwKey(t) { return Math.round(t / HW_STEP); }
+    function nowServer() { return Date.now() / 1000 + hSkew; }
+    // the line is shown while the server has points for it, and hidden for a server with no health route or the switch off
+    function hwShow() { hwLine.hidden = !hwOn || hwNone || Object.keys(hwPts).length === 0; }
+    // the 20 buckets that end at the newest one (or the last complete one by the clock): the points, or null for a gap
+    function hwSlots() {
+      var clock = Math.floor(nowServer() / HW_STEP) * HW_STEP - HW_STEP, newest = clock, k, out = [], t;
+      for (k in hwPts) { if (hwPts[k].t > newest) newest = hwPts[k].t; }
+      for (k = 0; k < 2 * HW_CELLS; k++) {
+        t = newest - (2 * HW_CELLS - 1 - k) * HW_STEP;
+        out.push(hwPts[hwKey(t)] || null);
+      }
+      return out;
+    }
+    // a column of a cell: the load in four levels (ceil of a quarter), at least one dot for a value; none for a gap
+    function hwColumn(p, dots) {
+      var lvl, bits = 0, j;
+      if (!p || p.load == null) return 0;
+      lvl = Math.min(4, Math.max(1, Math.ceil(p.load / 25)));
+      for (j = 0; j < lvl; j++) { bits |= dots[j]; }
+      return bits;
+    }
+    function hwPad(v, n) {
+      var s = v == null ? "-" : String(Math.round(v));
+      while (s.length < n) { s = " " + s; }
+      return s;
+    }
+    function hwPaint() {
+      if (hwLine.hidden) { return; }
+      var slots = hwSlots(), latest = null, heat = 0, now = nowServer(), k, c2, p, load, tc, pw, w, txt;
+      for (k = 0; k < slots.length; k++) {
+        p = slots[k];
+        if (p) { latest = p; heat |= (p.throttle || 0) & H_HEAT; }
+      }
+      for (c2 = 0; c2 < HW_CELLS; c2++) {
+        hwCells[c2].textContent = String.fromCharCode(0x2800 | hwColumn(slots[2 * c2], HW_L) | hwColumn(slots[2 * c2 + 1], HW_R));
+      }
+      hwLine.classList.toggle("hwold", !latest || now - (latest.t + HW_STEP) > HW_OLD);
+      hwLine.classList.toggle("hwheat", heat !== 0);
+      hwLine.title = heat ? "heat throttling in the last 10 s: " + hBitsWords(heat, H_HEAT)
+        : "GPU load, temperature and power of the last 10 s";
+      load = latest ? latest.load : null;
+      tc = latest ? latest.gpu_c : null;
+      pw = latest ? latest.power_w : null;
+      w = window.innerWidth;
+      if (w > 600) { txt = "GPU " + hwPad(load, 3) + "% " + hwPad(tc, 3) + "\u00b0C " + hwPad(pw, 3) + " W"; }
+      else if (w > 340) { txt = hwPad(tc, 2) + "\u00b0 " + hwPad(pw, 3) + "W"; }
+      else { txt = hwPad(tc, 2) + "\u00b0"; }
+      hwText.textContent = txt;
+    }
+    function hwAsk() {
+      if (!hwOn || document.hidden) { return; }
+      hwAt = Date.now();
+      hGet("/health/live", function (d) {
+        hwNone = !d.available && !!d.none;
+        if (typeof d.now === "number") { hSkew = d.now - Date.now() / 1000; } // the answer's own time (fresher than /health/now's)
+        (d.points || []).forEach(function (p) { hwPts[hwKey(p.t)] = p; });
+        hwShow();
+        hwPaint();
+      }, function () { /* a failed ask: the next one comes in 30 s */ });
+    }
+    function hwTick() {
+      if (!hwOn || document.hidden) { return; }
+      if (Date.now() - hwAt >= HW_ASK) { hwAsk(); }
+      hwPaint();
+    }
+    // the samples the server pushes (half-second buckets, no id: a page that resumes gets no old ones)
+    es.addEventListener("hw", function (e) {
+      var p = JSON.parse(e.data), k, key = hwKey(p.t);
+      hwPts[key] = p;
+      for (k in hwPts) { if (Number(k) < key - 40) { delete hwPts[k]; } }
+      hwNone = false;
+      hwShow();
+      hwPaint();
+    });
+    hwLine.addEventListener("click", function () { hOpen(); });
+    hwSw.addEventListener("change", function () {
+      hwOn = hwSw.checked;
+      try { localStorage.setItem("aicli-liveline", hwOn ? "on" : "off"); } catch (e) { /* no storage: on */ }
+      hwAt = 0;
+      hwShow();
+      hwTick();
+    });
+    document.addEventListener("visibilitychange", function () { if (!document.hidden) { hwAt = 0; hwTick(); } });
+    setInterval(hwTick, 500);
+    hwTick();
   })();
 
   // the menu: the ☰ button opens it; a click outside or Escape closes it

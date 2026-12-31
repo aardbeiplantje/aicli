@@ -92,6 +92,8 @@ sub fresh {
     my (%stub) = @_;
     unlink $log;
     %health::cache = ();
+    %health::lease = ();
+    %health::live = (busy => 0, timer => 0, last => undef, cur => undef, ring => [], waiters => [], why => undef, none => 0);
     my $stub_port = FakeHealth::start(log => $log, %stub);
     $ai::MAIN_ENDPOINT = "http://127.0.0.1:$stub_port";
     $port = ui::start(port => 0, bind => '127.0.0.1', token => $TOKEN);
@@ -260,6 +262,123 @@ sub done_with_server { ui::stop(); FakeHealth::stop(); }
     close($fh);
     like($t, qr/auth_request_set \$aicli_roles \$upstream_http_x_roles;/, 'nginx takes the roles of the login from /auth/verify');
     like($t, qr/proxy_set_header X-Aicli-Roles \$aicli_roles;/, 'nginx sends the roles to the agent (a client cannot send its own)');
+}
+
+# --- the live line: the lease, the points, the buckets pushed once, the leases' end, no id, no activity -------------
+
+# the events the interface would queue: a fake page's connection per account (the queue is replaced by the test's)
+sub live_events {
+    my ($clients, $code) = @_;
+    my @sent;
+    no warnings 'redefine';
+    local *ui::_queue = sub { my ($c, $bytes) = @_; push @sent, [$c->{account}, $bytes, $c] };
+    local @ui::clients = @$clients;
+    $code->();
+    return @sent;
+}
+my $OTHER_ACCT = 'fedcba9876543210fedcba9876543210';
+sub hw_ts { my ($msgs) = @_; return map { my ($t) = /"t":([0-9.]+)/; $t } @$msgs }
+
+{
+    fresh(gpu_busy => 100);
+    my ($live) = ask_all(['/health/live', %$USER]);
+    is(status_of($live), 200, 'the live line: a login gets its answer');
+    my $d = json_of($live);
+    is($d->{available} ? 1 : 0, 1, 'the live line: available with the first samples');
+    ok(scalar(@{$d->{points}}) >= 18 && scalar(@{$d->{points}}) <= 20, 'the live line: the last 10 s in half-second buckets (19 or 20 complete ones)');
+    is_deeply([sort keys %{$d->{points}[0]}], [qw(gpu_c load power_w t throttle)], 'a point has t, load, gpu_c, power_w and throttle, and no more');
+    is(scalar(grep { defined $_->{load} && $_->{load} == 100 } @{$d->{points}}), scalar(@{$d->{points}}), 'a point is the mean of its samples: the load of 100 is 100');
+    my $ok_t = 1;
+    for my $i (1 .. $#{$d->{points}}) { $ok_t = 0 unless $d->{points}[$i]{t} - $d->{points}[$i - 1]{t} == 0.5 }
+    ok($ok_t, 'the points are half a second apart, in order');
+    is(count_log('GET /v1/health/history'), 1, 'the live line asks the server for the samples (one request)');
+    done_with_server();
+}
+
+# a gap: no value in the samples gives null loads (a gap in the graph, no dot)
+{
+    fresh(gpu_busy => 'none');
+    my ($live) = ask_all(['/health/live', %$LOCAL]);
+    my $d = json_of($live);
+    ok(scalar(@{$d->{points}}) > 0, 'no load in the samples: the points are there');
+    is(scalar(grep { defined $_->{load} } @{$d->{points}}), 0, 'no load: a null load for each point (a gap)');
+    done_with_server();
+}
+
+# three pages asking at once: one request to the server for their samples
+{
+    fresh();
+    ask_all(['/health/live', %$LOCAL], ['/health/live', %$LOCAL], ['/health/live', %$LOCAL]);
+    is(count_log('GET /v1/health/history'), 1, 'three pages asking for the live line at once: one request to the server');
+    done_with_server();
+}
+
+# the buckets go out once each, to the pages with a lease, and not to the others; the event has no id and no activity
+{
+    fresh(gpu_busy => 50);
+    my @mine = ({account => $ACCT}, {account => $ACCT});
+    my @other = ({account => $OTHER_ACCT});
+    my @sent = live_events([@mine, @other], sub {
+        ask_all(['/health/live', %$USER]);
+        wait_for(2.6);
+    });
+    my @hw = grep { $_->[1] =~ /\Aevent: hw\n/ } @sent;
+    ok(@hw > 0, 'the leased page gets "hw" events');
+    is(scalar(grep { $_->[0] eq $OTHER_ACCT } @hw), 0, 'a page of another account, with no lease, gets none');
+    my @ts = hw_ts([map { $_->[1] } grep { $_->[2] == $mine[0] } @hw]);
+    my %seen; my $dup = grep { $seen{$_}++ } @ts;
+    is($dup, 0, 'each bucket is pushed once to a page (no bucket twice)');
+    is(scalar(grep { $_->[2] == $mine[1] } @hw), scalar(@ts), 'the second leased page gets the same buckets, once each');
+    ok(scalar(@ts) >= 4, 'several buckets in 2.6 s (the samples of the last second, then each half second)');
+    ok(!(grep { $_->[1] =~ /^id:/m } @hw), 'the "hw" event has no id');
+    ok(!(grep { $_->[1] =~ /activity|models|"rows"/ } @hw), 'the "hw" event has no activity and no models');
+    my ($one) = grep { $_->[0] eq $ACCT } @hw;
+    my $data = $::JSON->decode(($one->[1] =~ /^data: (.*)$/m)[0]);
+    is_deeply([sort keys %$data], [qw(gpu_c load power_w t throttle)], 'the "hw" data has t, load, gpu_c, power_w and throttle');
+    is($data->{load}, 50, 'the "hw" load is the mean of the bucket');
+    done_with_server();
+}
+
+# the lease ends the asking: with no lease, no timer and no request
+{
+    fresh();
+    {
+        local $health::LIVE_LEASE = 1;
+        ask_all(['/health/live', %$USER]);
+    }
+    wait_for(1.6);
+    my $before = count_log('GET /v1/health/history');
+    wait_for(2.5);
+    is(count_log('GET /v1/health/history'), $before, 'a lease that has ended: no request to the server any more');
+    done_with_server();
+}
+
+# the resume: the "hw" events are not kept, so the last kept event's ID still gives what was missed, and nothing else
+{
+    fresh();
+    ask_all(['/health/live', %$USER]); # a lease for the account
+    my $last = ui::_ev_id();
+    $last =~ s/\Aid: (\S+)\n\z/$1/;
+    my $kept = $ui::EV_ID;
+    my @sent = live_events([{account => $ACCT}], sub {
+        health::_hw_send({t => 1, load => 1, gpu_c => 2, power_w => 3, throttle => 0});
+        health::_hw_send({t => 1.5, load => 1, gpu_c => 2, power_w => 3, throttle => 0});
+    });
+    is(scalar(@sent), 2, 'two buckets are sent to the page with a lease');
+    is($ui::EV_ID, $kept, 'the "hw" events are not kept (the event ID does not move)');
+    my $missed = ui::_ev_missed(undef, $last);
+    is($missed, '', 'a page resuming after the last kept event gets nothing it did not see');
+    done_with_server();
+}
+
+# the health route is not there (404): the line is hidden (none), and no lease leads to no samples
+{
+    fresh(mode => '404');
+    my ($live) = ask_all(['/health/live', %$LOCAL]);
+    my $d = json_of($live);
+    is($d->{available} ? 1 : 0, 0, 'the live line with no health route: available false');
+    ok($d->{none}, 'the live line with no health route: none');
+    done_with_server();
 }
 
 done_testing();

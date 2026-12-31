@@ -6,3 +6,11 @@ vt323-latin-400.woff2
   Version 5.3.1, from the npm package @fontsource/vt323 (its file
   vt323-latin-400-normal.woff2, the Basic Latin and Latin-1 characters), renamed.
   SHA-256: 8ddbebcc1048154132e1d78eb9b1f7850bca1b7d857035ccf1cb4318ebc615b6
+
+dejavu-braille.woff2
+  The Braille Patterns block (U+2800 to U+28FF only) of DejaVu Sans, for the live line under the message box (the
+  graph of the GPU load). Copyright (c) 2003 by Bitstream, Inc., DejaVu changes in the public domain. Licence: the
+  Bitstream Vera licence (DEJAVU-LICENSE.txt, the copyright file of the Debian package fonts-dejavu-core).
+  DejaVu Sans from /usr/share/fonts/truetype/dejavu (fonts-dejavu-core), cut with fontTools' pyftsubset
+  (--unicodes=U+2800-28FF --flavor=woff2 --no-hinting --layout-features=''); the font's name is not changed.
+  SHA-256: c4b710de52344daa044c230be7e11dceddbaad24c78ca8e2192c1b9610629fe1

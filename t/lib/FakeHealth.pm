@@ -4,7 +4,8 @@ package FakeHealth;
 # crashes) with invented but plausible figures. Each connection is a child of its own, so a request that hangs does not hold the
 # others. Every request is logged (a line "GET PATH") in the log file, so a test counts what reached the server.
 # Options: log => FILE; mode => 'ok' (the default), '404' (no health route at all: every path answers 404), 'hang_now_after' => N
-# (the now route answers N times, then hangs: the connection is kept open for 30 s).
+# (the now route answers N times, then hangs: the connection is kept open for 30 s), gpu_busy => N (the load of every sample is N;
+# 'none' for no value: for the live line's tests).
 
 use strict; use warnings;
 
@@ -87,9 +88,13 @@ sub serve {
             sleep 30; # the request is late: the server keeps the connection and says nothing
             return;
         }
-        $body = $JSON->encode(_now());
+        $body = $JSON->encode(_now($o));
     } elsif ($p eq '/v1/health/history') {
-        $body = $JSON->encode(_history($a{since} // 0, $a{until} // 0, $a{step} // 0));
+        my $until = $a{until} // Time::HiRes::time();
+        # step 0: the raw samples (5 a second) from the given time up to now (the live line's asks)
+        $body = $JSON->encode(defined $a{step} && $a{step} eq '0'
+            ? _raw($a{since} // 0, $until, $o)
+            : _history($a{since} // 0, $until, $a{step} // 0, $o));
     } elsif ($p eq '/v1/health/crashes') {
         $body = $JSON->encode(_crashes());
     } else {
@@ -103,7 +108,12 @@ sub serve {
 # the figures of one sample at time t: a daily swing (about 13751 s a radian: one cycle a day), a throttle episode of 40 s every
 # 90 min
 sub _row {
-    my ($t) = @_;
+    my ($t, $o) = @_;
+    $o //= {};
+    my $busy = !defined $o->{gpu_busy} ? sprintf('%.1f', 35 + 25 * sin($t / 13751)) + 0
+        : $o->{gpu_busy} eq 'none' ? undef
+        : $o->{gpu_busy} eq 'wave' ? sprintf('%.1f', 50 + 45 * sin($t / 2)) + 0 # a load that moves within seconds
+        : $o->{gpu_busy} + 0;
     # 8 is the power limit (normal under load); every third episode also has 1 + 16: prochot and the core's heat
     my $thr = 0 + ((int($t / 900) % 6 == 2 && int($t) % 900 < 40) ? (8 | (int($t / 5400) % 3 == 0 ? 17 : 0)) : 0);
     return [
@@ -114,7 +124,7 @@ sub _row {
         sprintf('%.1f', 80 + 16 * sin($t / 13751)) + 0,                      # power_w
         sprintf('%.1f', 52 + 14 * sin($t / 13751)) + 0,                      # gpu_w
         sprintf('%.1f', 18 + 3 * sin($t / 1600)) + 0,                        # cores_w
-        sprintf('%.1f', 35 + 25 * sin($t / 13751)) + 0,                      # gpu_busy
+        $busy,                                                               # gpu_busy
         2900 + int(400 * sin($t / 1500)),                                    # gpu_mhz
         1000,                                                                # mem_mhz
         sprintf('%.1f', 14 + 10 * sin($t / 1200)) + 0,                       # cpu_busy
@@ -129,23 +139,32 @@ sub _row {
 }
 
 sub _now {
+    my ($o) = @_;
     my $t = Time::HiRes::time();
     return {
-        object => 'health', fields => [@FIELDS], now => _row($t), rate_hz => 5,
+        object => 'health', fields => [@FIELDS], now => _row($t, $o), rate_hz => 5,
         saving => \1, saving_note => 'the figures go to the disk every 10 s', boot => 'bootfake01', since => $t - 3600,
     };
 }
 
 # rows per bucket: a mean, and min and max; a gap of 40 s where the machine was off (a gap in the line)
+# the raw samples from $since to $until, 5 a second, on the 0.2 s grid
+sub _raw {
+    my ($since, $until, $o) = @_;
+    my @rows;
+    for (my $t = POSIX::ceil($since * 5) / 5; $t <= $until; $t += 0.2) { push @rows, _row($t, $o) }
+    return {object => 'health.history', step => 0, fields => [@FIELDS], rows => \@rows};
+}
+
 sub _history {
-    my ($since, $until, $step) = @_;
+    my ($since, $until, $step, $o) = @_;
     $step ||= 1;
     my (@rows, @min, @max);
     my $n = int(($until - $since) / $step);
     for my $k (0 .. $n - 1) {
         my $t0 = $since + $k * $step;
         next if $t0 > $until - 1 or ($t0 > $until - 200 and $t0 < $until - 160); # a gap
-        push @rows, _row($t0);
+        push @rows, _row($t0, $o);
         push @min, [map { defined $_ && /\A-?[0-9.]+\z/ ? $_ - 1.5 : $_ } @{$rows[-1]}];
         push @max, [map { defined $_ && /\A-?[0-9.]+\z/ ? $_ + 1.5 : $_ } @{$rows[-1]}];
     }

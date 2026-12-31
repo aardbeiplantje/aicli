@@ -2744,8 +2744,10 @@ sub _dispatch {
     }
 
     # the health panel's figures (health.pm): answered when the server answers, from a cache shared by the pages
-    if($m eq 'GET' and $p =~ m{\A/health/(now|history|crashes)\z}){
+    if($m eq 'GET' and $p =~ m{\A/health/(now|history|crashes|live)\z}){
         my $what = $1;
+        # the live line under the message box: the page's lease (its samples are pushed as "hw" events) and the last buckets
+        return health::live($cn, $acct) if $what eq 'live';
         my %a = _query($q);
         my $range = $a{range} // '10m';
         return _json($cn, 400, {error => 'the range is 10m, day or week'})
