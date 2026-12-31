@@ -10,8 +10,9 @@
 # Then in any directory, each start:
 #   agent.sh                                    the agent of this directory
 #   agent.sh -d [...]                           detached: the container restarts by itself
-#   agent.sh --project NAME                     bind this directory to the project NAME (kept)
-#   agent.sh --no-project                       forget the binding
+#   agent.sh --project NAME                     this directory is the checkout of the project NAME (kept); without
+#                                               it, of the project with the directory's name (aicli.git: aicli)
+#   agent.sh --no-project                       forget the NAME: the directory's name again
 #   agent.sh --stop                             stop and remove this directory's container
 #   agent.sh --no-auto-update | --auto-update   the server updates this directory's agent by itself (on, the
 #                                               default) or not (kept for the directory)
@@ -34,7 +35,7 @@
 #
 # Files. The host keeps ${AICLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/aicli} (mode 0700), for this script only:
 #   dirs/<id>/name      the directory's agent name (made at its first start)
-#   dirs/<id>/project   the bound project, if any
+#   dirs/<id>/project   the project given with --project, if any
 #   dirs/<id>/version   the commit and the image of the last update of this directory's agent (see "Restarts")
 #   src/                this script's own clone of the project (made at the first update; see "Restarts")
 # The containers keep the agents' state in one home volume per image: aicli-agent-<flavor> (AGENT_VOLUME
@@ -315,6 +316,14 @@ main() {
     project=""
     if [ -f "$mydir/project" ]; then
         project=$(head -n 1 "$mydir/project") || die "cannot read $mydir/project"
+    fi
+    # none given: the project with the directory's name. Always one: an agent without a project would make
+    # ACCOUNT/PROJECT directories inside this one; the account's other projects are in the home volume (AI_DIR/work)
+    if [ -z "$project" ]; then
+        project=$(printf '%s' "$base" | LC_ALL=C tr -c 'a-zA-Z0-9._-' '-')
+        while [[ $project =~ ^[^a-zA-Z0-9] ]]; do project=${project:1}; done
+        project=${project:0:63}
+        [ -n "$project" ] || die "the directory's name ($base) is no project name: --project NAME"
     fi
 
     # the agent's name: made at the first start from the host name and the directory's name; another

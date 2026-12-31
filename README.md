@@ -710,8 +710,9 @@ of its own, `aicli-agent-machine` (`AGENT_MACHINE_VOLUME` changes it); a `machin
 start first runs a short container that makes the directory's agent (once), then the agent itself runs
 without the machine file and without the token. The name of a directory's agent is `<short hostname>-<directory>`
 (with the first 6 hex of the path's hash when another directory has that name); `--name` and `--tags` set it
-and the tags (`regular` for bash). `agent.sh --project NAME` binds the directory's checkout to a project
-(`--no-project` forgets it). `agent.sh -d` runs the agent detached (it restarts by itself) and
+and the tags (`regular` for bash). The directory is the checkout of the project with its name
+(`aicli.git`: `aicli`), or of `agent.sh --project NAME` (kept; `--no-project` forgets it); the account's other projects are
+in the home volume, never inside the directory. `agent.sh -d` runs the agent detached (it restarts by itself) and
 `agent.sh --stop` stops and removes its container. `agent.sh -h` has the rest.
 
 Restarts and updates (the chat's `restart_agent` tool): the agent exits with 75 to be

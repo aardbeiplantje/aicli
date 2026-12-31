@@ -267,7 +267,7 @@ my $agent_dir = "/home/agent/.aicli/agents/$id";
 {
     my ($rc, $out) = agent($proj, ['--enroll', $TOKEN, '--broker', $BROKER, '--tags', 'arduino,gfx1151', '--name', 'strix']);
     is($rc, 0, "the first start with --enroll: exit 0");
-    like($out, qr/^agent directory \Q$proj\E, volume $VOL, container aicli-agent-\Q$id\E, name strix$/m,
+    like($out, qr/^agent directory \Q$proj\E, volume $VOL, container aicli-agent-\Q$id\E, name strix, project alpha$/m,
         "one line: the directory, the volume, the container and the name");
     my ($s1, $s2) = steps();
     is(scalar(@$s1), 1, "step 1: one short container, the enrollment");
@@ -386,7 +386,7 @@ reset_calls();
     my ($rc, $out) = agent($gitdir, []);
     is($rc, 0, "a directory named like a clone: exit 0");
     my $name = short_host().'-aicli';
-    like($out, qr/name \Q$name\E$/m, "the name is <host>-<directory without .git>");
+    like($out, qr/name \Q$name\E, project /m, "the name is <host>-<directory without .git>");
     my ($s1) = steps();
     ok(has_pair($s1->[-1], '--tags', 'regular'), "the tags of bash are regular");
     ok(has_pair($s1->[-1], '--name', $name), "and the name goes to the enrollment step");
@@ -403,25 +403,37 @@ reset_calls();
     ok(has_pair($s2->[0], '-v', "aicli-agent-rocm:/home/agent"), "the home volume is per image: aicli-agent-rocm");
 }
 
-# the project binding: kept, passed to the agent, forgotten by --no-project
+# the project binding: the directory's name, or the one given: kept, passed to the agent, forgotten by --no-project
 reset_calls();
 {
-    my ($rc, $out) = agent($proj, ['--project', 'alpha']);
-    is($rc, 0, "--project alpha: exit 0");
-    like($out, qr/project alpha$/m, "the line names the project");
-    is(read_line_of("$cfg/dirs/$id/project"), 'alpha', "the binding is kept");
+    my ($rc) = agent($gitdir, []);
     my (undef, $s2) = steps();
-    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=alpha'), "the agent gets AI_AGENT_PROJECT");
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=aicli'), "no --project: the directory's name, without .git");
+    my $odd = "$tmp/work/_my dir+x";
+    mkdir $odd or die "mkdir $odd: $!";
+    reset_calls();
+    ($rc) = agent($odd, []);
+    (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=my-dir-x'), "a name with other characters: made a project name");
+}
+reset_calls();
+{
+    my ($rc, $out) = agent($proj, ['--project', 'gamma']);
+    is($rc, 0, "--project gamma: exit 0");
+    like($out, qr/project gamma$/m, "the line names the project");
+    is(read_line_of("$cfg/dirs/$id/project"), 'gamma', "the binding is kept");
+    my (undef, $s2) = steps();
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=gamma'), "the agent gets AI_AGENT_PROJECT");
     reset_calls();
     ($rc) = agent($proj, []);
     (undef, $s2) = steps();
-    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=alpha'), "a later start keeps the project");
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=gamma'), "a later start keeps the project");
     reset_calls();
     ($rc) = agent($proj, ['--no-project']);
     is($rc, 0, "--no-project: exit 0");
     ok(!-e "$cfg/dirs/$id/project", "the binding is forgotten");
     (undef, $s2) = steps();
-    ok(!scalar(grep {$_ =~ m/\AAI_AGENT_PROJECT=/} @{$s2->[0]}), "and the agent has no project");
+    ok(has_pair($s2->[0], '-e', 'AI_AGENT_PROJECT=alpha'), "and the agent has the directory's name again");
 }
 
 # AGENT_VOLUME overrides the home volume
