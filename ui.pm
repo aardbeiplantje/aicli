@@ -32,7 +32,7 @@ our %conn;      # fileno => connection
 our @clients;   # connections that read the event stream
 our %TURN_NOW;   # session => what its running answer has thought and said since the chat was last written (see _turn_note)
 our @queue;     # messages waiting for chat_loop
-our ($active, %worker, %model_of, %pending_rename, %pending_switch, %restart_on, $models, $models_at, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
+our ($active, %worker, %model_of, %pending_rename, %pending_switch, %restart_on, $models, $ocr_models, $models_at, $OUTBOX, $IDLE, $last_error, $BROKER_SOCKET, $BROKER_ASK); # the master, see below
 
 # a project's name in its account's directory: a letter or digit, then letters, digits, '.', '_' or '-'
 our $PROJECT_RE = qr/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/;
@@ -186,6 +186,7 @@ sub _models_data {
     return {
         current => ai::current_label(),
         list    => [grep {!defined ai::chat_model_error($_)} map {ai::model_label($_)} @ai::ALL_MODELS],
+        ocr     => [ai::ocr_models()], # the settings offer a choice when there is more than one
     };
 }
 
@@ -710,6 +711,7 @@ sub _locale_data {
     return {%{ai::locale_settings($owner)}, speech_language_default => ai::asr_language(),
         thinking_default => ai::thinking_norm($::ORIG_ENV{AI_THINKING}) // '',
         vision_model_default => "the chat's model",
+        ocr_model_default => $::ORIG_ENV{AI_OCR_MODEL} // '',
         agent_model_default => ai::model_setting('agent_model', 'AI_AGENT_MODEL'),
         asr_model_default => ai::model_setting('asr_model', 'AI_ASR_MODEL')};
 }
@@ -750,7 +752,7 @@ sub _busy_list {
 }
 
 sub _models_out {
-    return {current => $model_of{$active // ''} // '', list => $models // []};
+    return {current => $model_of{$active // ''} // '', list => $models // [], ocr => $ocr_models // []};
 }
 
 # the sessions to choose from: the list, the active one, the busy ones
@@ -1308,6 +1310,7 @@ sub _worker_event {
         $model_of{$name} = $data->{text} // '';
     } elsif ($type eq 'models') {
         $models = $data->{list} // [];
+        $ocr_models = $data->{ocr} // [];
         $models_at = time();
         publish(models => _models_out()) if $is_active;
         return;

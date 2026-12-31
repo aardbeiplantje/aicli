@@ -657,6 +657,9 @@ last; the note is not shown (`ocr_split` takes the text out). A model read's tex
 (`[job J1 (ocr): done]`), a tesseract text in its call's result. The page's block: `jobs::_finish` and the answer path emit the
 event `ocr` (`tools::ocr_block`, ui.pm), drawn by `ocrBlock` (index.html); from history, `ui::_describe_entry`/`_job_ocr` and
 `_tool_item` (`item.ocr`). The block has no class `file`, so a revert (`takeAnswerOff`) takes it off with its answer.
+A picture message keeps the `ocr` tool when the OCR model reads (`tools::picture_ocr`), and its note says when to use it. A turn that only
+started OCR reads ends there (`jobs::reading`), and a text whose call had no `question` is the answer: the model is not asked again
+(`jobs::only_texts`, `ai::job_turn`). Told in words to wait or not to copy the text, gemma 4 did both anyway (9 of 9).
 A model read's picture is turned first when tesseract's orientation (`--psm 0`, stdout and stderr) says so (`_ocr_turn`, a copy in the temp directory).
 Job texts: the record keeps bytes (`ai::to_bytes`); anything the page gets goes through `ai::to_text` first (`jobs::detail`, `_summary`), since the page's JSON encodes once.
 

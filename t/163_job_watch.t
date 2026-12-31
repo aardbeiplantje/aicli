@@ -199,6 +199,27 @@ sub fresh_text {
 # 5. nothing to check: no calls, no turn ends for them
 {
     ok(!jobs::watching([]), 'no calls: nothing is watched');
+    my ($ocr, $on) = ({k => 'ocr'}, {role => 'tool', content => 'job J7 started (ocr): its result comes into the chat'});
+    ok(jobs::reading([$ocr], [$on]), 'an OCR read was started: the turn ends');
+    ok(jobs::reading([$ocr, $ocr], [$on, $on]), 'two of them, the same');
+    ok(!jobs::reading([$ocr, $ocr], [$on, {role => 'tool', content => '[ERROR] no such file'}]), 'one failed: the model goes on');
+    ok(!jobs::reading([$ocr, {k => 'look'}], [$on, $on]), 'another tool beside it: the model goes on');
+    ok(!jobs::reading([], []), 'no calls: nothing is read');
+    my $text = tools::ocr_result('scan.png', 'ocr-a', "line one\nline two", 'scan.txt', undef);
+    my $only = sub {
+        local %jobs::JOB = (J1 => {id => 'J1', tool => 'ocr', state => 'done', text => $text, input => {input => 'scan.png'}, %{$_[0]}});
+        local @jobs::DELIVER = ('J1');
+        return jobs::only_texts();
+    };
+    ok($only->({}), 'an OCR text and no question: it is the answer');
+    ok($only->({input => {question => $_}}), "the question '$_' counts as none") for 'none', '/', ' ';
+    ok(!$only->({input => {question => 'translate it'}}), 'a question: the model answers it');
+    ok(!$only->({state => 'failed', text => 'no such model'}), 'a failed read: the model is told');
+    ok(!$only->({tool => 'generate_image'}), 'another tool: the model is told');
+    {
+        local @jobs::DELIVER;
+        ok(!jobs::only_texts(), 'no result: nothing');
+    }
 }
 
 done_testing();

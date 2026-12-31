@@ -1776,8 +1776,13 @@ sub picture_note_msgs {
     for my $i (0 .. $#m) { $last = $i if ($m[$i]{role} // '') eq 'user' }
     return $msgs unless defined $last;
     my %u = %{$m[$last]};
+    my $paths = join(" and ", map {$_->{path} // ()} @{$u{images} // []});
     $u{content} = to_text($u{content}) . "\n\n(The picture with this message is shown to you as it is. Do not crop, resize or convert it "
-                 ."unless the user asks for that; the convert tool is for what the user asks.)";
+                 ."unless the user asks for that; the convert tool is for what the user asks."
+                 .(length $paths && tools::picture_ocr() ? " When the user wants the text in the picture (write it out, transcribe, copy, "
+                     ."read or translate a page, a letter, a receipt, a form, a table), do not read it yourself: call the ocr tool first, "
+                     ."once for each picture, with input $paths, and with question when the user wants more than the text itself. It reads text much better than you do. For any other question about the "
+                     ."picture, look at it yourself." : '').")";
     $m[$last] = \%u;
     return \@m;
 }
@@ -2948,6 +2953,13 @@ sub vision_models {
     return grep {index($_, $prefix) == 0 and grep {$_ eq 'vision'} @{$MODEL_CAPS{$_} // []}} sort keys %MODEL_CAPS;
 }
 
+# the OCR models the server lists for the chat's provider (the capability ocr), as ids, in the server's order
+sub ocr_models {
+    # (the page's process has the list of every provider only)
+    my @ids = @MODELS ? @MODELS : map {$_->[1]} grep {$_->[0] eq $AI_PROVIDER} @ALL_MODELS;
+    return grep {my $id = $_; grep {$_ eq 'ocr'} @{$MODEL_CAPS{"$AI_PROVIDER/$id"} // []}} @ids;
+}
+
 # the medical models the server lists for the chat's provider (the capability medical), as labels (provider/id), in order
 sub medical_models {
     models_fresh();
@@ -3313,6 +3325,14 @@ sub run_turn {
         # the calls only checked jobs still running: the turn ends, and the model is not asked again (see jobs::watching),
         # unless a result came in meanwhile (then the next request brings it in)
         if (jobs::watching(\@CALLS_RUN) and !jobs::undelivered()) { $answer_only = 1; next }
+        # the calls only started OCR reads: the turn ends without an answer (see jobs::reading)
+        if (jobs::reading(\@CALLS_RUN, $r)) {
+            if (!jobs::undelivered()) {
+                emit(notice => {text => "the OCR model is reading: the text comes here by itself"});
+                last;
+            }
+            if (jobs::only_texts() and !jobs::running()) { jobs::deliver(); last } # read already
+        }
         last unless $newturns or jobs::undelivered();
         if(stuck_check($ai::TURN_ERRORS, \%stuck)){
             my ($first) = split m/\n/, $stuck{text};
@@ -3399,7 +3419,7 @@ sub system_prompt {
 # speech_language: '' for the default (asr_language: en, or AI_ASR_LANGUAGE), else a code such as nl, or auto.
 # thinking: the reasoning of the account's sessions that have none of their own (thinking_setting): '' for the
 # default (AI_THINKING), else off, on, low, medium, high or a token budget. Unlike the rest it is read at each request
-our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '', vision_model => '', agent_model => '', asr_model => '',
+our %LOCALE_DEFAULT = (temperature => 'celsius', measures => 'metric', city => '', lat => '', lon => '', timezone => '', vision_model => '', ocr_model => '', agent_model => '', asr_model => '',
     speech_language => '', thinking => '');
 
 # the zone database of this machine (the zone files; a name is one of them)
@@ -3498,7 +3518,7 @@ sub locale_clean {
     # the models of the pictures and of the sub-agents: a name of the server's list ('' for the default); the list is checked
     # where it is used (vision_pick, model_pick), so a name it lacks falls back to the default there
     my %model;
-    for my $k (qw(vision_model agent_model asr_model)) {
+    for my $k (qw(vision_model ocr_model agent_model asr_model)) {
         my $v = $in->{$k} // '';
         return (undef, "$k: a model name, or empty for the default") if ref $v or $v =~ m/[\x00-\x1f]/ or length($v) > 200;
         $model{$k} = $v =~ s/\A\s+|\s+\z//gr;
@@ -5732,7 +5752,9 @@ sub fit_readline {
 # a queued turn for the results of jobs (the web interface wakes an idle chat with one): it runs only while a result
 # waits, since a turn of the user's that came first may have taken it
 sub job_turn {
+    my $answered = jobs::only_texts(); # OCR texts the user asked for as they are: they are the answer
     return 0 unless jobs::deliver();
+    return 1 if $answered;
     return run_turn();
 }
 
@@ -6179,9 +6201,10 @@ sub req {
     $req->{stream_options} = {include_usage => $Types::Serialiser::true}
         if ($::ORIG_ENV{AI_USAGE} // 1);
     # the tools, natively: the server turns the model's calls into tool_calls
-    # (a picture turn has no image, ocr or convert tool: the picture is already in the message; a second look, a text read or a
-    # changed copy only repeats it or makes the model work on a copy)
-    $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'ocr', 'convert'] : []),
+    # (a picture turn has no image or convert tool: the picture is already in the message; a second look or a changed copy only
+    # repeats it or makes the model work on a copy. It has ocr when the OCR model reads: that reads text better than the chat model,
+    # Tesseract does not)
+    $req->{tools} = tools::native_list(exclude => ($ai::IN_AGENT ? ['agent', 'image'] : $ai::TURN_PICTURES ? ['image', 'convert', (tools::picture_ocr() ? () : 'ocr')] : []),
         only => ($ai::IN_AGENT && $ai::AGENT_TOOLS ? [keys %$ai::AGENT_TOOLS] : undef))
         if ai::native_calls() and !$ai::PLAIN_ANSWER and !ai::current_translation(); # (a translation model calls none)
     # the one answer after a check of a running job (chat_completion): text only, the tools are still in the request
@@ -6715,7 +6738,9 @@ sub deliver {
     my @msgs = map {
         my $r = $JOB{$_};
         $r->{delivered} = 1;
-        +{role => 'user', content => ai::to_text("[job $r->{id} ($r->{tool}): $r->{state}]\n".($r->{text} // ''))}
+        my $q = $r->{state} eq 'done' ? _question($r) : '';
+        +{role => 'user', content => ai::to_text("[job $r->{id} ($r->{tool}): $r->{state}]\n".($r->{text} // ''))
+            .(length $q ? "\n(What the user wants with this text: ".ai::to_text($q)." Do that now.)" : '')}
     } @DELIVER;
     @DELIVER = ();
     ai::append_messages(@msgs);
@@ -6724,6 +6749,25 @@ sub deliver {
 }
 
 sub undelivered { return scalar @DELIVER }
+
+# The results to deliver are all OCR texts whose call had no question (ocr's question: what the user wants besides the text): the
+# page shows each text, and that is the answer. The model is not asked: told not to, gemma 4 wrote the whole text out once more.
+sub only_texts {
+    return 0 unless @DELIVER;
+    for my $r (map {$JOB{$_}} @DELIVER) {
+        return 0 unless $r and $r->{tool} eq 'ocr' and $r->{state} eq 'done' and tools::ocr_split($r->{text});
+        return 0 if length _question($r);
+    }
+    return 1;
+}
+
+# the question of an OCR call: what the user wants besides the text ('' for nothing, also for none, / and the like)
+sub _question {
+    my ($r) = @_;
+    return '' unless ($r->{tool} // '') eq 'ocr';
+    my $q = utils::trim($r->{input}{question} // '');
+    return $q =~ m/\A(?:none|no|empty|null|n\/a|[^\w]*)\z/i ? '' : $q;
+}
 
 # The calls of a turn that are all checks of jobs still running (the job tool, asked for one job, not a cancel) need nothing
 # from the model: the result comes into the chat by itself when the job is done (see _finish). The turn ends there, and the
@@ -6740,6 +6784,17 @@ sub watching {
         return 0 unless $JOB{$id} and $JOB{$id}{state} eq 'running';
     }
     return 1;
+}
+
+# The calls of a turn that all started an OCR read (their results, the messages $r, say so): the turn ends there, without another
+# request. The text comes into the chat by itself, and a model that still sees the picture writes out a text of its own meanwhile,
+# whatever it is told (gemma 4 did). A call that failed, or another tool beside it: false, the model goes on.
+sub reading {
+    my ($calls, $r) = @_;
+    return 0 unless @{$calls // []};
+    return 0 if grep {($_->{k} // '') ne 'ocr'} @$calls;
+    my $started = () = join("\n", map {ref($_->{content}) ? '' : $_->{content} // ''} @{$r // []}) =~ m/^job J\d+ started \(ocr\):/mg;
+    return $started == @$calls ? 1 : 0;
 }
 
 sub cancel {
@@ -7420,14 +7475,15 @@ EOb
     },
     ocr => {
         job => sub {_ocr_is_job(@_)}, # a slow tool when the model reads (a job of the service); tesseract runs at once
-        description => "read the text in a picture of the workspace (PNG, JPEG, GIF, WebP, BMP or TIFF; the first frame of a GIF, WebP, BMP or TIFF) with the OCR model of the server: it reads scans, photos, handwriting and tables, the text in order, and answers the tables in Markdown or HTML. The prompt says what to extract (for example: only the table; empty for all the text). The model is a job: the text comes into the chat when it is done. Tesseract (engine tesseract) is quick and for plain printed text: its language (a name such as eng, the default, nld, deu or fra, or several joined with +, such as eng+nld) and page mode (0 to 13: 3, the default, finds the layout itself; 6 is one block of text, 7 one line, 11 scattered text) apply to it only. The engine: model, tesseract, or empty for the model when the server has one, else Tesseract",
-        syntax => "///OCR_b8e4+EO_1d7a+EO_9f3c+EO_e25b+EO_4b7e+EO_a1c9\n{{input}}\nEO_1d7a[LENGTH({{input}})]\n{{language}}\nEO_9f3c[LENGTH({{language}})]\n{{mode}}\nEO_e25b[LENGTH({{mode}})]\n{{engine}}\nEO_4b7e[LENGTH({{engine}})]\n{{prompt}}\nEO_a1c9[LENGTH({{prompt}})]\nOCR_b8e4",
+        description => "read the text in a picture of the workspace (PNG, JPEG, GIF, WebP, BMP or TIFF; the first frame of a GIF, WebP, BMP or TIFF) with the OCR model of the server: it reads scans, photos, handwriting and tables, the text in order, and answers the tables in Markdown or HTML. Use it whenever the user wants the text of a picture, also of one that came with the message. The prompt says what to extract (for example: only the table; empty for all the text). The model is a job: the text comes into the chat when it is done. Tesseract (engine tesseract) is quick and for plain printed text: its language (a name such as eng, the default, nld, deu or fra, or several joined with +, such as eng+nld) and page mode (0 to 13: 3, the default, finds the layout itself; 6 is one block of text, 7 one line, 11 scattered text) apply to it only. The engine: model, tesseract, or empty for the model when the server has one, else Tesseract",
+        syntax => "///OCR_b8e4+EO_1d7a+EO_9f3c+EO_e25b+EO_4b7e+EO_a1c9+EO_c3f8\n{{input}}\nEO_1d7a[LENGTH({{input}})]\n{{language}}\nEO_9f3c[LENGTH({{language}})]\n{{mode}}\nEO_e25b[LENGTH({{mode}})]\n{{engine}}\nEO_4b7e[LENGTH({{engine}})]\n{{prompt}}\nEO_a1c9[LENGTH({{prompt}})]\n{{question}}\nEO_c3f8[LENGTH({{question}})]\nOCR_b8e4",
         properties  => {
             "input"    => {type => "string", description => "The picture file in the workspace"},
             "language" => {type => "string", description => "Tesseract only: the language, eng (the default), nld, deu or fra, or several joined with +, such as eng+nld"},
             "mode"     => {type => "string", description => "Tesseract only: the page mode, from 0 to 13; empty for 3"},
             "engine"   => {type => "string", description => "model (the server's OCR model), tesseract, or empty: the model when the server has one, else tesseract"},
             "prompt"   => {type => "string", description => "The model only: what to extract from the picture, at most 1000 characters; empty for all the text"},
+            "question" => {type => "string", description => "The model only: what the user wants besides the text itself, in the user's words (translate it to English, the total of the receipt, a summary). You are asked that when the text is there. Empty when the user only wants the text written out: it is shown to the user as it is, and that is the answer"},
         },
         required => ["input"],
         # with the OCR model (AI_OCR_URL, or AI_IMAGE_URL, and the flag AI_OCR), or with the tesseract program installed (its language data for the language asked for, too)
@@ -9291,6 +9347,11 @@ sub _ocr_model_ok {
     return length(_ocr_base()) && ai::flag_allows('AI_OCR', 'ocr') ? 1 : 0;
 }
 
+# whether a turn with a picture has the ocr tool (provider::req) and the note that says when to use it (ai::picture_note_msgs)
+sub picture_ocr {
+    return (_ocr_model_ok() and available('ocr') and ai::native_calls() and !$ai::IN_AGENT) ? 1 : 0;
+}
+
 # the base address of the OCR service: AI_OCR_URL, or AI_IMAGE_URL when that is unset or empty
 sub _ocr_base {
     my $base = length($::ORIG_ENV{AI_OCR_URL} // '') ? $::ORIG_ENV{AI_OCR_URL} : ($::ORIG_ENV{AI_IMAGE_URL} // '');
@@ -9298,13 +9359,17 @@ sub _ocr_base {
     return $base;
 }
 
-# the model the OCR service reads with: the first one the server lists with the capability ocr, else nanonets-ocr2-3b
+# the model the OCR service reads with: the one of the account's settings (else AI_OCR_MODEL) when the server lists it, else the
+# first one the server lists with the capability ocr, else nanonets-ocr2-3b
 sub _ocr_model_id {
     ai::models_fresh();
-    for my $id (@ai::MODELS) {
-        return $id if grep {$_ eq 'ocr'} @{$ai::MODEL_CAPS{"$ai::AI_PROVIDER/$id"} // []};
+    my @have = ai::ocr_models();
+    my $named = ai::model_setting('ocr_model', 'AI_OCR_MODEL');
+    if (length $named) {
+        return $named if grep {$_ eq $named} @have;
+        log::info("ocr: the model $named of the settings is not on the server: ".($have[0] // 'the default')." reads");
     }
-    return 'nanonets-ocr2-3b';
+    return $have[0] // 'nanonets-ocr2-3b';
 }
 
 # whether an ocr call is a job: the model reads it (a job runs in the background, see execute_tool); tesseract runs as before

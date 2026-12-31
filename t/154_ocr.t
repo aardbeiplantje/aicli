@@ -15,6 +15,7 @@ no warnings 'once';
 
 $::DEBUG = 0;
 use ai;
+use ui;
 use TestAI;
 
 my $bin = File::Temp::tempdir(CLEANUP => 1);
@@ -459,4 +460,45 @@ SKIP: {
 }
 
 chdir("/") or die "chdir: $!";
+# which model reads: the account's choice when the server lists it, else AI_OCR_MODEL, else the first listed
+{
+    no warnings 'redefine';
+    local *ai::models_fresh = sub {};
+    local $ai::AI_PROVIDER = 'testprov';
+    local @ai::MODELS = qw(chat-1 ocr-a ocr-b);
+    local %ai::MODEL_CAPS = ('testprov/chat-1' => ['tools'], 'testprov/ocr-a' => ['ocr'], 'testprov/ocr-b' => ['ocr'], 'other/ocr-c' => ['ocr']);
+    my %set;
+    local *ai::account_settings = sub { \%set };
+    is_deeply([ai::ocr_models()], [qw(ocr-a ocr-b)], "the OCR models of the chat's server, in its order");
+    is(tools::_ocr_model_id(), 'ocr-a', 'no choice: the first one');
+    local $::ORIG_ENV{AI_OCR_MODEL} = 'ocr-b';
+    is(tools::_ocr_model_id(), 'ocr-b', 'AI_OCR_MODEL');
+    $set{ocr_model} = 'ocr-a';
+    is(tools::_ocr_model_id(), 'ocr-a', "the account's choice wins over it");
+    $set{ocr_model} = 'chat-1';
+    is(tools::_ocr_model_id(), 'ocr-a', 'a choice that is no OCR model of the server: the first one');
+    @ai::MODELS = ();
+    is(tools::_ocr_model_id(), 'nanonets-ocr2-3b', 'no list: the known name');
+    local @ai::ALL_MODELS = (['other', 'ocr-c'], ['testprov', 'chat-1'], ['testprov', 'ocr-b']);
+    is_deeply(ui::_models_data()->{ocr}, ['ocr-b'], "the page's list has the OCR models of the chat's server");
+
+}
+
+# a message with a picture: the ocr tool and the note that says when to use it, only when the OCR model reads
+{
+    local $ai::TURN_PICTURES = 1;
+    local $::ORIG_ENV{AI_OCR_URL} = 'http://ocr.test';
+    local $::ORIG_ENV{AI_TOOL_CALLS} = 'native';
+    local $::ORIG_ENV{AI_OCR} = 1;
+    my @msgs = ({role => 'user', content => 'write this out', images => [map {+{path => "uploads/$_.png", mime => 'image/png', data => 'eA=='}} qw(a b)]});
+    my $has = sub { my %n = map {($_->{function}{name} => 1)} @{provider::req(@msgs)->{tools}}; return join ',', grep {$n{$_}} qw(convert image ocr) };
+    my $note = sub { return ai::picture_note_msgs(\@msgs)->[0]{content} };
+    is($has->(), 'ocr', 'a picture turn with the OCR model: the ocr tool is there, image and convert are not');
+    like($note->(), qr{call the ocr tool first, once for each picture, with input uploads/a\.png and uploads/b\.png, and with question}, 'the note names the tool and the pictures');
+    is($msgs[0]{content}, 'write this out', 'the stored message is not changed');
+    local $::ORIG_ENV{AI_OCR} = 0;
+    is($has->(), '', 'tesseract only: a picture turn has no ocr tool');
+    unlike($note->(), qr/ocr/, 'and the note does not name it');
+}
+
 done_testing();

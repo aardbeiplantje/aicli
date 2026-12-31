@@ -1103,6 +1103,7 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_AUDIO_PROXY` | proxy for the audio service; `none` or empty: none | none |
 | `AI_OCR` | offer `ocr` with the OCR model: `1` always, `0` never; unset, when the server's model list has a model with the capability `ocr` | unset |
 | `AI_OCR_URL` | base address of the OCR service for `ocr`'s model, as the agent reaches it (e.g. `http://host:8000`); empty: `AI_IMAGE_URL` (the same service), empty too: no model | empty |
+| `AI_OCR_MODEL` | the OCR model of `ocr` when the server has more than one (on the page, the OCR model chosen in the settings wins over it; the setting is shown when there is a choice); one the server does not list: its first | the first listed |
 | `AI_OCR_TIMEOUT` | seconds to wait for a picture's text (the service is asked to stop the job after this; a service that is away is asked again until then) | 3600 |
 | `AI_OCR_POLL` | seconds between the state polls of an OCR job, which is followed until its text is there | 5 |
 | `AI_OCR_PROXY` | proxy for the OCR service; `none` or empty: none | none |
