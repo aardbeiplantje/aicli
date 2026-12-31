@@ -48,6 +48,12 @@ for d in "$aidir" "$aidir/work"; do
     fi
 done
 
+# The machine's volume (agent.sh, the enrollment step only): docker makes a new one as root
+if mountpoint -q /machine && [ ! -w /machine ]; then
+    sudo -n chown "$(id -u):$(id -g)" /machine \
+        || echo "entrypoint: sudo -n chown of /machine failed; ai.pl will say what it cannot write" >&2
+fi
+
 # The home is a volume (agent.sh, HOME_VOLUME): the tools may write in the directories programs keep there (ssh's
 # known_hosts, caches), so they are the same after a restart. The sandbox of ai.pl allows the project only. Not the
 # whole home: ~/.aicli has the agents' credentials, ~/.local/bin is first on PATH, ~/.config has git's settings.

@@ -8,6 +8,7 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/..";
 use File::Temp ();
 use File::Path ();
 use Cwd ();
@@ -70,6 +71,8 @@ case "$1" in
     rm)
         rm -f "$S/containers/$2" || exit 1; exit 0 ;;
     run)
+        # the move of an older machine file into the volume: its standard input is kept
+        case "$*" in *"/machine/machine.json; cat >"*) [ -e "$S/move_fail" ] && exit 1; cat > "$S/moved"; exit 0 ;; esac
         # the enrollment step (--machine-file) fails when stub/enroll_fail is there
         case " $* " in *" --machine-file "*) [ -e "$S/enroll_fail" ] && exit 1 ;; esac
         # an agent's start (--agent) exits with the next code of stub/run_codes (0 when there is none)
@@ -89,6 +92,8 @@ SH
 write_file("$bin/git", <<'SH', 0755);
 #!/bin/bash
 S="$AICLI_STUB"
+# git -C DIR config user.name: from stub/user.name (not recorded)
+if [ "$3" = config ]; then cat "$S/$4" 2>/dev/null; exit; fi
 { printf 'git\001'; for a in "$@"; do printf '%s\001' "$a"; done; printf '\n'; } >> "$S/calls" || exit 1
 dir=""
 while [ $# -gt 0 ]; do case "$1" in -C) dir=$2; shift 2 ;; -c) shift 2 ;; *) break ;; esac; done
@@ -268,7 +273,8 @@ my $agent_dir = "/home/agent/.aicli/agents/$id";
     is(scalar(@$s1), 1, "step 1: one short container, the enrollment");
     is(scalar(@$s2), 1, "step 2: one container, the agent");
     my $e = $s1->[0];
-    ok(has_pair($e, '-v', "$cfg:/machine"), "step 1 has the config directory at /machine (the machine file)");
+    ok(has_pair($e, '-v', "aicli-agent-machine:/machine"), "step 1 has the machine's volume at /machine");
+    ok(!scalar(grep {$_ eq "$proj:/machine" or m{\A\Q$cfg\E}} @$e), "and nothing of the host's config directory");
     ok(has_pair($e, '-w', '/machine'), "and works there");
     ok(has_pair($e, '-v', "$VOL:/home/agent"), "in the home volume of the image");
     ok(has_pair($e, '-e', "AI_DIR=$agent_dir"), "with the directory's state (AI_DIR)");
@@ -292,21 +298,42 @@ my $agent_dir = "/home/agent/.aicli/agents/$id";
     is(read_line_of("$cfg/dirs/$id/name"), 'strix', "the directory's agent name is kept");
 }
 
-# --- a later start: the machine file is there, no enrollment: the same two steps, the name kept ---
+# --- a later start: the machine file of an older version is on the host: it is moved into the volume first ---
+write_file("$stub/volumes/aicli-agent-machine", '');
 open(my $mfh, '>', "$cfg/machine.json") or die "machine.json: $!";
 print {$mfh} '{"url":"https://PUBLIC_DOMAIN/","machine":"box","token":"machine-token-0123456789abcdef"}';
 close($mfh);
 chmod 0600, "$cfg/machine.json";
+write_file("$stub/move_fail", '');
+{
+    my ($rc, $out) = agent($proj, []);
+    is($rc, 1, "the move fails: exit 1");
+    like($out, qr/cannot move .*machine\.json into the volume/, "and says so");
+    ok(-f "$cfg/machine.json", "the host's file is still there");
+}
+unlink "$stub/move_fail";
 reset_calls();
 {
     my ($rc, $out) = agent($proj, []);
     is($rc, 0, "a later start: exit 0");
+    like($out, qr/^moved .*machine\.json into the docker volume aicli-agent-machine$/m, "the older machine file is moved");
+    like(slurp_file("$stub/moved"), qr/machine-token-0123456789abcdef/, "its text went in over stdin");
+    ok(!-e "$cfg/machine.json", "and the host has it no more");
+    ok(!scalar(grep {grep {m/machine-token/} @$_} calls()), "it is in no argument");
+    my ($mv) = grep {$_->[0] eq 'run'} calls();
+    ok(has_pair($mv, '-v', 'aicli-agent-machine:/machine') && index_of($mv, "$proj:/machine") < 0, "the move mounts the volume only");
     my ($s1, $s2) = steps();
     ok(has_pair($s1->[0], '--machine-file', '/machine/machine.json') && index_of($s1->[0], '--enroll') < 0,
         "step 1 reads the machine file, with no enrollment");
     ok(has_pair($s1->[0], '--name', 'strix'), "with the directory's name");
     is($s2->[0][-1], '--agent', "step 2 is the agent alone");
     ok(!scalar(grep {m{/machine}} @{$s2->[0]}), "and has no machine file");
+}
+reset_calls();
+{
+    my ($rc) = agent($proj, []);
+    is($rc, 0, "the start after that: the volume is there, exit 0");
+    is(scalar(grep {$_->[0] eq 'run'} calls()), 2, "in two steps again, nothing to move");
 }
 
 # a start whose enrollment step fails: stopped with its exit code, no agent started
@@ -496,16 +523,31 @@ reset_calls();
 }
 reset_calls();
 {
-    # the home volume is mounted before the .gitconfig file (which is a file inside the home)
+    # nothing of the home directory is mounted, whatever is there: the git name goes along as environment
+    require IO::Socket::UNIX;
+    File::Path::make_path("$home/.ssh");
     write_file("$home/.gitconfig", "[user]\n\tname = test\n");
-    my $env = base_env();
-    %$env = (%$env, HOME_VOLUME => 'hv-test');
-    run_script(script => $run_sh, args => [], cwd => $proj, env => $env);
+    write_file("$home/.ssh/known_hosts", "host key\n");
+    write_file("$stub/user.name", "A Test\n");
+    write_file("$stub/user.email", "test\@example.org\n");
+    my %socks;
+    for my $s ("$home_real/a.sock", "$tmp/a.sock") {
+        $socks{$s} = IO::Socket::UNIX->new(Local => $s, Listen => 1) or die "socket $s: $!";
+    }
+    my $mounts = sub { my ($r) = @_; map {$r->[$_ + 1]} grep {$r->[$_] eq '-v'} 0 .. $#$r };
+    my %e = (%{base_env()}, HOME_VOLUME => 'hv-test', SSH_KNOWN_HOSTS => 1);
+    my (undef, $out) = run_script(script => $run_sh, args => [], cwd => $proj, env => {%e, SSH_AUTH_SOCK => "$home_real/a.sock"});
     my $run = last_run();
-    my $vi = index_of($run, 'hv-test:/home/agent');
-    my $gi = index_of($run, "$home_real/.gitconfig:/home/agent/.gitconfig:ro");
-    ok($vi >= 0 && $gi > $vi, "the home volume comes before the .gitconfig mount");
-    unlink "$home/.gitconfig";
+    is_deeply([$mounts->($run)], ["$proj:/work/alpha", 'hv-test:/home/agent'], "the mounts: the directory and the volume, nothing else");
+    like($out, qr/socket is in your home directory: not shared/, "an ssh-agent socket in the home is not shared, and it says so");
+    ok(has_pair($run, '-e', 'GIT_AUTHOR_NAME=A Test') && has_pair($run, '-e', 'GIT_COMMITTER_EMAIL=test@example.org'), "the git name and address as environment");
+    run_script(script => $run_sh, args => [], cwd => $proj, env => {%e, SSH_AUTH_SOCK => "$tmp/a.sock"});
+    is_deeply([$mounts->(last_run())], ["$proj:/work/alpha", 'hv-test:/home/agent', "$tmp/a.sock:/run/ssh-agent.sock"], "a socket elsewhere is shared");
+    unlink "$stub/user.name", "$stub/user.email";
+    my ($rc) = run_script(script => $run_sh, args => [], cwd => $proj, env => \%e);
+    is($rc, 0, "no git name: run.sh still runs");
+    ok(!scalar(grep {m/^GIT_AUTHOR/} @{last_run()}), "and gives none");
+    unlink "$home/.gitconfig", "$home/.ssh/known_hosts", "$home_real/a.sock", "$tmp/a.sock";
 }
 
 # --- pods/entrypoint.sh ---
@@ -561,6 +603,17 @@ reset_calls();
     ($rc, $out) = run_script(@sh, env => {%e, HOME => $h2});
     like($out, qr{^\[/dev/ttyACM0\]$}m, "a home that is no volume: nothing is added");
     ok(!-e "$h2/.ssh", "and nothing is made");
+}
+
+# the machine's volume, new and root's: only a mounted /machine is taken over
+reset_calls();
+{
+    my %e = (%{base_env()}, AI_DIR => "$tmp/aidir-ok");
+    run_script(script => $entry_sh, args => ['true'], cwd => $proj, env => {%e, STUB_MOUNT => '/machine'});
+    is_deeply([map {$_->[4]} grep {$_->[0] eq 'sudo'} calls()], ['/machine'], "a new machine volume is taken over");
+    reset_calls();
+    run_script(script => $entry_sh, args => ['true'], cwd => $proj, env => \%e);
+    ok(!scalar(grep {$_->[0] eq 'sudo'} calls()), "no such mount: nothing");
 }
 
 # AI_DIR not writable by us: sudo takes over that directory only, with a message
@@ -633,9 +686,9 @@ reset_calls(); set_codes("75\n75\n0\n");
 # a quick exit (less than the wait) waits first, and says so
 reset_calls(); set_codes("75\n0\n");
 {
-    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 1});
+    my ($rc, $out) = agent($proj, [], env => {AGENT_RESTART_QUICK => 3});
     is($rc, 0, "a quick restart: exit 0 in the end");
-    like($out, qr/ran less than 1 s: waiting 1 s before it starts again/, "a quick agent waits, and says so");
+    like($out, qr/ran less than 3 s: waiting 3 s before it starts again/, "a quick agent waits, and says so");
 }
 
 # another code is this script's exit code, with one start

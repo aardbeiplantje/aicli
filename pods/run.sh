@@ -54,7 +54,6 @@
 #   IMAGE          full image tag                    (default: $IMAGE_REPO:<bash|rocm|arduino|android>)
 #   NAME           container name                    (default: aicli-pod-<flavor>-<workspace>)
 #   SSH_AGENT      1 shares $SSH_AUTH_SOCK, 0 doesn't (default: 1)
-#   SSH_KNOWN_HOSTS 1 also mounts your ~/.ssh/known_hosts read-only (default: 0)
 #   SERIAL         1 allows serial boards, 0 doesn't (default: 1 for arduino, 0 otherwise)
 #   SERIAL_MAX     device nodes created per serial type (default: 8)
 #   USB            1 allows USB power meters, 0 doesn't (default: 0)
@@ -68,6 +67,7 @@
 #   DOCKER_ARGS    extra "docker run" arguments, word-split
 #   WORKSPACE_DIR  the workspace's path in the container (default: /work/<name>, <name> the
 #                  workspace's directory name without .git)
+#   WORKSPACE_VOLUME  a docker volume mounted there instead of the host directory (default: none)
 #   HOME_VOLUME    a docker volume mounted at the container user's home (default: none; the
 #                  agent's credentials and its work directory live there, see agent.sh)
 #   DETACH         1 runs in the background (-d, --restart unless-stopped) instead of --rm and
@@ -163,7 +163,7 @@ args=(
     --hostname "$NAME"
     --tmpfs /tmp:rw,suid,exec,size=1G
     --tmpfs /var/tmp:rw,suid,exec,size=1G
-    -v "$WORKSPACE:$container_ws"
+    -v "${WORKSPACE_VOLUME:-$WORKSPACE}:$container_ws"
     -w "$container_ws"
     -e TERM="${TERM:-xterm-256color}"
 )
@@ -261,24 +261,33 @@ for g in "${!gids[@]}"; do
     args+=(--group-add "$g")
 done
 
-# The home volume goes before the .gitconfig mount: that one is a file inside the home
+# Nothing of your home directory is mounted, ever, also not read-only: of the host the container gets the
+# workspace only (and the ssh-agent's socket, when shared). What it needs to keep is in docker volumes.
 [ -n "$HOME_VOLUME" ] && args+=(-v "$HOME_VOLUME:$container_home")
 
-# Optional extras
-[ -f "$HOME/.gitconfig" ] && args+=(-v "$HOME/.gitconfig:$container_home/.gitconfig:ro")
+# Your git name and address, as git has them for the workspace, go along as environment
+if command -v git >/dev/null 2>&1; then
+    git_name=${GIT_AUTHOR_NAME:-$(git -C "$WORKSPACE" config user.name 2>/dev/null || true)}
+    git_email=${GIT_AUTHOR_EMAIL:-$(git -C "$WORKSPACE" config user.email 2>/dev/null || true)}
+    [ -n "$git_name" ] && args+=(-e "GIT_AUTHOR_NAME=$git_name" -e "GIT_COMMITTER_NAME=${GIT_COMMITTER_NAME:-$git_name}")
+    [ -n "$git_email" ] && args+=(-e "GIT_AUTHOR_EMAIL=$git_email" -e "GIT_COMMITTER_EMAIL=${GIT_COMMITTER_EMAIL:-$git_email}")
+fi
 
 # ssh-agent: the socket is mounted, never the keys. The container user has
 # your UID, so it can use the socket.
 # accept-new trusts unknown hosts on first use (changed keys still fail), so a
-# restart never stops at a host key prompt. Your host known_hosts is NOT
-# mounted by default: one outdated entry there (e.g. GitHub's old RSA key)
-# would turn "unknown, accept" into "changed, refuse". SSH_KNOWN_HOSTS=1
-# mounts it read-only as the system-wide file anyway.
+# restart never stops at a host key prompt. A socket inside your home directory
+# is not shared: nothing of it is mounted.
+if [ "$ssh_agent" = 1 ] && [ -S "${SSH_AUTH_SOCK:-}" ]; then
+    case "$(readlink -f -- "$SSH_AUTH_SOCK")" in
+        "$(readlink -f -- "$HOME")"/*)
+            echo "run.sh: the ssh-agent's socket is in your home directory: not shared with the container" >&2
+            ssh_agent=0 ;;
+    esac
+fi
 if [ "$ssh_agent" = 1 ] && [ -S "${SSH_AUTH_SOCK:-}" ]; then
     args+=(-v "$SSH_AUTH_SOCK:/run/ssh-agent.sock" -e SSH_AUTH_SOCK=/run/ssh-agent.sock
         -e "GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o StrictHostKeyChecking=accept-new}")
-    [ "${SSH_KNOWN_HOSTS:-0}" = 1 ] && [ -f "$HOME/.ssh/known_hosts" ] \
-        && args+=(-v "$HOME/.ssh/known_hosts:/etc/ssh/ssh_known_hosts:ro")
 fi
 
 # shellcheck disable=SC2206

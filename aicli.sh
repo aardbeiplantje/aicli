@@ -69,19 +69,28 @@ extra_opts=
 # share ssh keys (dangerous)
 if [ ! -z "$SSH_AUTH_SOCK" ]; then
     b_sock=$(readlink -f "$SSH_AUTH_SOCK")
+    case "$b_sock" in
+        "$(readlink -f "$HOME")"/*)
+            echo "aicli.sh: the ssh-agent's socket is in your home directory: not shared with the container" >&2
+            SSH_AUTH_SOCK= ;;
+    esac
+fi
+if [ ! -z "$SSH_AUTH_SOCK" ]; then
     b_dir=${b_sock##*/}
     c_ssh_auth_sock=/dev/shm/$b_dir
     extra_opts="-v $SSH_AUTH_SOCK:/dev/shm/$b_dir -e SSH_AUTH_SOCK=$c_ssh_auth_sock $extra_opts"
 fi
 
-# Share git info: read only
-if [ -f ~/.gitconfig ]; then
-    fn=$(readlink -f ~/.gitconfig)
-    extra_opts="-v $fn:/workspace/.gitconfig:ro $extra_opts"
-fi
-if [ -f ~/.gitexcludes ]; then
-    fn=$(readlink -f ~/.gitexcludes)
-    extra_opts="$extra_opts -v $fn:/workspace/.gitexcludes:ro $extra_opts"
+# Nothing of the home directory is mounted. The git name and address go along as environment (-e below)
+if command -v git >/dev/null 2>&1; then
+    GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-$(git config user.name 2>/dev/null || true)}
+    GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-$(git config user.email 2>/dev/null || true)}
+    GIT_COMMITTER_NAME=${GIT_COMMITTER_NAME:-$GIT_AUTHOR_NAME}
+    GIT_COMMITTER_EMAIL=${GIT_COMMITTER_EMAIL:-$GIT_AUTHOR_EMAIL}
+    # an empty one would stop git: not set then
+    for v in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
+        if [ -n "${!v}" ]; then export "${v?}"; else unset "$v"; fi
+    done
 fi
 
 # the microphone: only the PipeWire socket is shared (pw-record in the container)

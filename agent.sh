@@ -26,8 +26,13 @@
 #
 # Options come in any order. The directory is WORKSPACE, else the current one.
 #
-# Files. The host keeps ${AICLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/aicli} (mode 0700):
-#   machine.json        the machine's credential (ai.pl --machine-file); mounted only in the enrollment step
+# Nothing of your home directory is mounted in a container: of the host an agent gets its directory only.
+#
+# The machine's credential (machine.json, ai.pl --machine-file) is in a docker volume of its own,
+# aicli-agent-machine (AGENT_MACHINE_VOLUME overrides it), mounted only in the enrollment step. A machine.json
+# that an older version kept in the host's config directory is moved into it at the next start.
+#
+# Files. The host keeps ${AICLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/aicli} (mode 0700), for this script only:
 #   dirs/<id>/name      the directory's agent name (made at its first start)
 #   dirs/<id>/project   the bound project, if any
 #   dirs/<id>/version   the commit and the image of the last update of this directory's agent (see "Restarts")
@@ -36,7 +41,7 @@
 # overrides it). Each directory's state is AI_DIR=/home/agent/.aicli/agents/<id> in it. <id> is the
 # directory's name and a short hash of its full path, so two directories of one name never share an agent.
 #
-# Each start has two steps. (1) A short container with the machine file mounted at /machine enrolls this
+# Each start has two steps. (1) A short container with the machine's volume at /machine enrolls this
 # directory's agent (once) and exits. (2) The agent runs without the machine file and without the enrollment
 # token: the chat that drives it must not get the machine's credential.
 #
@@ -253,9 +258,10 @@ main() {
     volume=${AGENT_VOLUME:-aicli-agent-$flavor}
     agent_dir="/home/agent/.aicli/agents/$id"
 
-    local cfg machine_file mydir
+    local cfg machine_file machine_volume mydir
     cfg=${AICLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/aicli}
-    machine_file="$cfg/machine.json"
+    machine_file="$cfg/machine.json"   # an older version's: moved into the volume below
+    machine_volume=${AGENT_MACHINE_VOLUME:-aicli-agent-machine}
     mydir="$cfg/dirs/$id"
 
     docker info >/dev/null 2>&1 || die "docker does not answer (is the daemon running, and may you use it?)"
@@ -279,10 +285,13 @@ main() {
     chmod 700 -- "$cfg" || die "cannot chmod 700 $cfg"
     mkdir -p -- "$mydir" || die "cannot make $mydir"
 
-    if [ "$enrolling" = 0 ] && [ ! -f "$machine_file" ]; then
+    # the volume is made by the first enrollment; ai.pl says so when it has no machine file after all
+    local machine_known=0
+    if [ -f "$machine_file" ] || docker volume inspect "$machine_volume" >/dev/null 2>&1; then machine_known=1; fi
+    if [ "$enrolling" = 0 ] && [ "$machine_known" = 0 ]; then
         die "this machine is not enrolled: agent.sh --enroll TOKEN --broker URL once (web page: new enrollment token)"
     fi
-    if [ "$enrolling" = 1 ] && [ -z "$broker" ] && [ ! -f "$machine_file" ]; then
+    if [ "$enrolling" = 1 ] && [ -z "$broker" ] && [ "$machine_known" = 0 ]; then
         die "--enroll needs --broker URL (or AICLI_BROKER): the broker of the enrollment"
     fi
 
@@ -363,7 +372,7 @@ main() {
         esac
     done
 
-    # (1) the enrollment step: the machine file is mounted at /machine (here only), with this directory's
+    # (1) the enrollment step: the machine's volume is mounted at /machine (here only), with this directory's
     # agent name and tags; it exits when the agent is enrolled (or was, at an earlier start)
     local enrol=(--machine-file /machine/machine.json --name "$agent_name" --tags "$tags")
     if [ "$enrolling" = 1 ]; then
@@ -381,7 +390,17 @@ main() {
         esac
     done
     local rc=0
-    env WORKSPACE="$cfg" WORKSPACE_DIR=/machine HOME_VOLUME="$volume" NAME="$cname" \
+    if [ -f "$machine_file" ]; then
+        # the credential goes in over stdin; the host's file is removed only when the volume has it
+        # shellcheck disable=SC2016  # expanded in the container
+        env WORKSPACE="$dir" WORKSPACE_VOLUME="$machine_volume" WORKSPACE_DIR=/machine NAME="$cname-machine" \
+            bash "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${enrol_opts[@]+"${enrol_opts[@]}"} \
+            bash -c 'umask 077; f=/machine/machine.json; cat > $f.new && [ -s $f.new ] && mv $f.new $f' < "$machine_file" || rc=$?
+        [ "$rc" = 0 ] || die "cannot move $machine_file into the volume $machine_volume (exit $rc): the agent did not start"
+        rm -f -- "$machine_file" || die "cannot remove $machine_file (the volume $machine_volume has it now)"
+        echo "moved $machine_file into the docker volume $machine_volume"
+    fi
+    env WORKSPACE="$dir" WORKSPACE_VOLUME="$machine_volume" WORKSPACE_DIR=/machine HOME_VOLUME="$volume" NAME="$cname" \
         DOCKER_ARGS="${DOCKER_ARGS:-} -e AI_DIR=$agent_dir" \
         bash "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${enrol_opts[@]+"${enrol_opts[@]}"} "${enrol[@]}" || rc=$?
     [ "$rc" = 0 ] || die "the enrollment step failed (exit $rc): the agent did not start"

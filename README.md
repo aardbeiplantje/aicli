@@ -703,8 +703,10 @@ agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/     # once: the machine,
 agent.sh                                                    # in any directory, each time
 ```
 
-The machine's credential is kept in `${XDG_CONFIG_HOME:-~/.config}/aicli/machine.json` (mode 0600, the
-config directory 0700; `AICLI_CONFIG` changes it). It is used only by the enrollment step of `agent.sh`: each
+Of the host, an agent's container gets its directory only: nothing of your home directory is mounted, also not
+read-only (your git name and address go along as environment). The machine's credential is kept in a docker volume
+of its own, `aicli-agent-machine` (`AGENT_MACHINE_VOLUME` changes it); a `machine.json` of an older version in
+`${XDG_CONFIG_HOME:-~/.config}/aicli` is moved into it at the next start. It is used only by the enrollment step of `agent.sh`: each
 start first runs a short container that makes the directory's agent (once), then the agent itself runs
 without the machine file and without the token. The name of a directory's agent is `<short hostname>-<directory>`
 (with the first 6 hex of the path's hash when another directory has that name); `--name` and `--tags` set it

@@ -90,4 +90,9 @@ mkdir "$root/acme" unless -d "$root/acme"; mkdir "$root/acme/beta" or die "mkdir
     ok(!(grep {/^AI_POD_ROOT=/} @$args), "and no pod root is given: there are no pods");
 }
 
+{
+    my ($status, $args) = run_wrapper($root);
+    ok(!(grep {m{\.git(config|excludes)}} @$args), "nothing of the home directory is mounted");
+}
+
 done_testing();

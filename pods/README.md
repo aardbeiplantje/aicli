@@ -86,8 +86,8 @@ and `ai.pl` then says what it cannot write.
 default `/work/<name>`), `HOME_VOLUME` (a docker volume mounted at the user's home, none by default) and
 `DETACH=1` (`-d --restart unless-stopped` instead of `--rm` and `-i`). `agent.sh` in the repository root
 runs an agent for a directory with them, in two steps per start. The first step is the enrollment
-(`agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/` once per machine): the machine file goes to the
-config directory (`${XDG_CONFIG_HOME:-$HOME/.config}/aicli/machine.json`, never a volume), and the container
+(`agent.sh --enroll TOKEN --broker https://PUBLIC_DOMAIN/` once per machine): the machine file goes to a
+docker volume of its own (`aicli-agent-machine`, mounted in this step only, as `WORKSPACE_VOLUME`), and the container
 of the flavor (`aicli-agent-<flavor>`, its home volume) writes nothing else. The second step runs the agent
 for the directory: the directory is `/work` (`AI_AGENT_WORK=/work`), `AI_DIR` is a directory of the home
 volume of its own, and `--project NAME` makes the directory the checkout of that project. See README.md,
