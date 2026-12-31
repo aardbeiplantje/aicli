@@ -7476,7 +7476,7 @@ EOb
     ocr => {
         job => sub {_ocr_is_job(@_)}, # a slow tool when the model reads (a job of the service); tesseract runs at once
         description => "read the text in a picture of the workspace (PNG, JPEG, GIF, WebP, BMP or TIFF; the first frame of a GIF, WebP, BMP or TIFF) with the OCR model of the server: it reads scans, photos, handwriting and tables, the text in order, and answers the tables in Markdown or HTML. Use it whenever the user wants the text of a picture, also of one that came with the message. The prompt says what to extract (for example: only the table; empty for all the text). The model is a job: the text comes into the chat when it is done. Tesseract (engine tesseract) is quick and for plain printed text: its language (a name such as eng, the default, nld, deu or fra, or several joined with +, such as eng+nld) and page mode (0 to 13: 3, the default, finds the layout itself; 6 is one block of text, 7 one line, 11 scattered text) apply to it only. The engine: model, tesseract, or empty for the model when the server has one, else Tesseract",
-        syntax => "///OCR_b8e4+EO_1d7a+EO_9f3c+EO_e25b+EO_4b7e+EO_a1c9+EO_c3f8\n{{input}}\nEO_1d7a[LENGTH({{input}})]\n{{language}}\nEO_9f3c[LENGTH({{language}})]\n{{mode}}\nEO_e25b[LENGTH({{mode}})]\n{{engine}}\nEO_4b7e[LENGTH({{engine}})]\n{{prompt}}\nEO_a1c9[LENGTH({{prompt}})]\n{{question}}\nEO_c3f8[LENGTH({{question}})]\nOCR_b8e4",
+        syntax => "///OCR_b8e4+EO_1d7a+EO_9f3c+EO_e25b+EO_4b7e+EO_a1c9+EO_c3f8+EO_5d2b\n{{input}}\nEO_1d7a[LENGTH({{input}})]\n{{language}}\nEO_9f3c[LENGTH({{language}})]\n{{mode}}\nEO_e25b[LENGTH({{mode}})]\n{{engine}}\nEO_4b7e[LENGTH({{engine}})]\n{{prompt}}\nEO_a1c9[LENGTH({{prompt}})]\n{{question}}\nEO_c3f8[LENGTH({{question}})]\n{{model}}\nEO_5d2b[LENGTH({{model}})]\nOCR_b8e4",
         properties  => {
             "input"    => {type => "string", description => "The picture file in the workspace"},
             "language" => {type => "string", description => "Tesseract only: the language, eng (the default), nld, deu or fra, or several joined with +, such as eng+nld"},
@@ -7484,6 +7484,7 @@ EOb
             "engine"   => {type => "string", description => "model (the server's OCR model), tesseract, or empty: the model when the server has one, else tesseract"},
             "prompt"   => {type => "string", description => "The model only: what to extract from the picture, at most 1000 characters; empty for all the text"},
             "question" => {type => "string", description => "The model only: what the user wants besides the text itself, in the user's words (translate it to English, the total of the receipt, a summary). You are asked that when the text is there. Empty when the user only wants the text written out: it is shown to the user as it is, and that is the answer"},
+            "model"    => {type => "string", description => "The OCR model that reads, when the user names one (a part of its name will do, such as surya or nanonets); empty for the user's own choice in the settings, else the server's first"},
         },
         required => ["input"],
         # with the OCR model (AI_OCR_URL, or AI_IMAGE_URL, and the flag AI_OCR), or with the tesseract program installed (its language data for the language asked for, too)
@@ -9297,7 +9298,8 @@ sub qr_encode_9d42 {
 # text to a file in the temp directory: that file is read and removed. What the program says on stderr is shown only when it fails.
 sub ocr_b8e4 {
     my ($t_args) = @_;
-    my ($in, $lang, $mode, $engine, $prompt) = map {utils::trim($t_args->[$_] // '')} 0 .. 4;
+    my ($in, $lang, $mode, $engine, $prompt, undef, $named) = map {utils::trim($t_args->[$_] // '')} 0 .. 6;
+    ($engine, $named) = _ocr_named($engine, $named);
     die "no picture to read is given\n" unless length $in;
     die "the prompt is at most 1000 characters: what to extract from the picture\n"
         if length(ai::to_text($prompt)) > 1000;
@@ -9316,8 +9318,33 @@ sub ocr_b8e4 {
         die $err unless $auto and _program('tesseract') and _tesseract_reads($src);
         return _ocr_tesseract($in, $src, $lang, $mode);
     }
-    return _ocr_model($in, $picture, $prompt);
+    return _ocr_model($in, $picture, $prompt, $named);
 }
+
+# the engine and the model of an ocr call as they are meant: a model named as the engine, or tesseract named as the model; none, / ,
+# default and auto are empty. A model that is named makes the engine model.
+sub _ocr_named {
+    my ($engine, $named) = map {my $v = utils::trim($_ // ''); $v =~ m/\A(?:none|\/|default|auto|null)\z/i ? '' : $v} @_[0, 1];
+    ($engine, $named) = ('', $engine) if !length($named) and length($engine) and $engine !~ m/\A(?:model|tesseract)\z/i;
+    return ('tesseract', '') if $named =~ m/\Atesseract\z/i;
+    $named = '' if $named =~ m/\A(?:model|ocr)\z/i;
+    return (length $named ? 'model' : $engine, $named);
+}
+
+# the OCR model of the server that a name means: its id, or a part of it that only one has (case and punctuation do not count)
+sub _ocr_model_named {
+    my ($name) = @_;
+    ai::models_fresh();
+    my @have = ai::ocr_models();
+    my $plain = sub {lc($_[0]) =~ s/[^a-z0-9]+//gr};
+    my $want = $plain->($name);
+    my ($same) = grep {$plain->($_) eq $want} @have;
+    return $same if defined $same;
+    my @part = length $want ? grep {index($plain->($_), $want) >= 0} @have : ();
+    return $part[0] if @part == 1;
+    die "the OCR model '$name' is not ".(@part ? 'one model' : 'on the server').": ".(join(', ', @part ? @part : @have) || 'it lists none')."\n";
+}
+
 
 # the engine of an ocr call: 'model' or 'tesseract', and whether it was left to the tool (empty, or none, / , default, auto).
 # The empty one is the model when the server has an OCR model, else tesseract. Asked for one that is not there, the error names the other.
@@ -9375,7 +9402,7 @@ sub _ocr_model_id {
 # whether an ocr call is a job: the model reads it (a job runs in the background, see execute_tool); tesseract runs as before
 sub _ocr_is_job {
     my ($t_args) = @_;
-    my ($use) = eval {_ocr_engine(utils::trim($t_args->[3] // ''))};
+    my ($use) = eval {_ocr_engine((_ocr_named($t_args->[3], $t_args->[6]))[0])};
     return ($use // '') eq 'model' ? 1 : 0;
 }
 
@@ -9486,9 +9513,9 @@ sub _tesseract_reads {
 # the OCR model's read of a picture: a job of the service (POST /v1/ocr/jobs), followed until its text is there (see _image_job).
 # The text is the job's content; a failed job is its reason, and the hint to read with tesseract when it is installed.
 sub _ocr_model {
-    my ($in, $picture, $prompt) = @_;
+    my ($in, $picture, $prompt, $named) = @_;
     my ($mime, $bytes, $deg) = @$picture;
-    my $model = _ocr_model_id();
+    my $model = length($named // '') ? _ocr_model_named($named) : _ocr_model_id();
     my %body = (model => $model, image => MIME::Base64::encode_base64($bytes, ''), max_tokens => 2048);
     $body{prompt} = ai::to_text($prompt) if length $prompt;   # what to extract (the model's own reading when it is empty)
     my $data = JSON::XS->new->utf8->canonical->encode(\%body);

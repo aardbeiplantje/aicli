@@ -221,7 +221,7 @@ mode_of('text');
         $r = tools::ocr_b8e4(["scan.png", "", "", "none"]);
         like($r, qr/\Atext of scan.png \(nanonets-ocr2-3b\):/, "engine 'none' counts as empty: the model");
         eval {tools::ocr_b8e4(["scan.png", "", "", "gpu"])};
-        like($@, qr/engine: model, tesseract, or empty: gpu/, "engine: a word that is not an engine is refused");
+        like($@, qr/the OCR model 'gpu' is not on the server/, "engine: a word that is no engine and no model is refused");
     }
 
     # an engine that is not available is said, with the other one named
@@ -477,6 +477,14 @@ chdir("/") or die "chdir: $!";
     is(tools::_ocr_model_id(), 'ocr-a', "the account's choice wins over it");
     $set{ocr_model} = 'chat-1';
     is(tools::_ocr_model_id(), 'ocr-a', 'a choice that is no OCR model of the server: the first one');
+    is(tools::_ocr_model_named($_), 'ocr-b', "the model '$_'") for 'ocr-b', 'OCR B', 'b';
+    ok(!eval {tools::_ocr_model_named('ocr'); 1}, 'a name of two models');
+    like($@, qr/is not one model: ocr-a, ocr-b/, '  the error names them');
+    ok(!eval {tools::_ocr_model_named('zzz'); 1}, 'an unknown name');
+    like($@, qr/not on the server: ocr-a, ocr-b/, '  the error names the choices');
+    is(join('|', tools::_ocr_named(@$_[0, 1])), $_->[2], "engine '$_->[0]', model '$_->[1]': $_->[2]")
+        for ['', '', '|'], ['', 'surya', 'model|surya'], ['surya', '', 'model|surya'], ['tesseract', '', 'tesseract|'], ['', 'tesseract', 'tesseract|'],
+            ['model', 'none', 'model|'], ['tesseract', 'surya', 'model|surya'], ['auto', '/', '|'];
     @ai::MODELS = ();
     is(tools::_ocr_model_id(), 'nanonets-ocr2-3b', 'no list: the known name');
     local @ai::ALL_MODELS = (['other', 'ocr-c'], ['testprov', 'chat-1'], ['testprov', 'ocr-b']);
