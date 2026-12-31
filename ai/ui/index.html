@@ -211,6 +211,10 @@
            font: inherit; font-size: 14px; cursor: pointer; text-align: left; }
   html[data-look] .think-head:hover { color: var(--fg); }
   .think-spin { display: inline-block; width: 1.4em; font-family: var(--mono); }
+  .formula { margin: 8px 0; overflow-x: auto; overflow-y: hidden; }
+  math { font-size: 1.1em; }
+  .tex-align mtd:nth-child(odd) { text-align: right; }
+  .tex-align mtd:nth-child(even), .tex-cases mtd { text-align: left; }
   .think-body { color: var(--muted); font-style: italic; font-size: 14px; white-space: normal;
                 margin: 6px 0 0 1.4em; padding-left: 10px; border-left: 2px solid var(--line); }
   .tool { color: var(--accent); font-size: 13px; margin-top: 8px; }
@@ -662,10 +666,10 @@
 
   // Markdown of an answer, as DOM nodes: never HTML from the text. Blocks:
   // headings, paragraphs, lists, tables, quotes, rules, fenced code. Inline: code, bold,
-  // italic, links (http and https only). Anything else is plain text.
+  // italic, links (http and https only), formulas (see texMath). Anything else is plain text.
   function el(tag) { return document.createElement(tag); }
   function txt(s) { return document.createTextNode(s); }
-  var INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\w])__([^_\n]+)__(?!\w)|\*([^*\s][^*\n]*)\*|(?<![\w])_([^_\s][^_\n]*)_(?!\w)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  var INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\w])__([^_\n]+)__(?!\w)|\*([^*\s][^*\n]*)\*|(?<![\w])_([^_\s][^_\n]*)_(?!\w)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\$\$([^$\n]+)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<![\w$\\])\$(?![\s$])((?:\\.|[^$\\\n])*(?:\\.|[^$\\\s]))\$(?![\w$])/g;
   function inline(s, parent) {
     // its own copy of the pattern: inline() calls itself for bold and italic
     var re = new RegExp(INLINE.source, "g"), last = 0, m;
@@ -675,6 +679,9 @@
       if (m[1] !== undefined) { node = el("code"); node.textContent = m[1]; }
       else if (m[2] !== undefined || m[3] !== undefined) { node = el("strong"); inline(m[2] !== undefined ? m[2] : m[3], node); }
       else if (m[4] !== undefined || m[5] !== undefined) { node = el("em"); inline(m[4] !== undefined ? m[4] : m[5], node); }
+      else if (m[8] !== undefined || m[9] !== undefined) { node = formula(m[8] !== undefined ? m[8] : m[9], true, m[0]); }
+      else if (m[10] !== undefined) { node = formula(m[10], false, m[0]); }
+      else if (m[11] !== undefined) { node = isFormula(m[11]) ? formula(m[11], false, m[0]) : txt(m[0]); }
       else { node = el("a"); node.href = m[7]; node.target = "_blank"; node.rel = "noopener noreferrer"; node.textContent = m[6]; }
       parent.appendChild(node);
       last = re.lastIndex;
@@ -702,6 +709,206 @@
   function alignOf(c) {
     var l = c.charAt(0) === ":", r = c.slice(-1) === ":";
     return l && r ? "center" : r ? "right" : l ? "left" : "";
+  }
+  // LaTeX formulas, for the models that write them all the same (the instructions ask for plain text): the common part of it as
+  // MathML, which the browsers draw themselves. Nodes only; a command that is not known stays readable, as it was written.
+  var MML = "http://www.w3.org/1998/Math/MathML";
+  function mm(tag, kids) {
+    var e = document.createElementNS(MML, tag);
+    if (typeof kids === "string") { e.textContent = kids; }
+    else { (kids || []).forEach(function (k) { e.appendChild(k); }); }
+    return e;
+  }
+  var TEX_SYM = {}, TEX_BIG = { sum: "\u2211", prod: "\u220f", lim: "lim", max: "max", min: "min", bigcup: "\u22c3", bigcap: "\u22c2" };
+  ("alpha \u03b1 beta \u03b2 gamma \u03b3 delta \u03b4 epsilon \u03f5 varepsilon \u03b5 zeta \u03b6 eta \u03b7 theta \u03b8 vartheta \u03d1 iota \u03b9 " +
+   "kappa \u03ba lambda \u03bb mu \u03bc nu \u03bd xi \u03be pi \u03c0 rho \u03c1 sigma \u03c3 tau \u03c4 upsilon \u03c5 phi \u03d5 varphi \u03c6 chi \u03c7 " +
+   "psi \u03c8 omega \u03c9 Gamma \u0393 Delta \u0394 Theta \u0398 Lambda \u039b Xi \u039e Pi \u03a0 Sigma \u03a3 Phi \u03a6 Psi \u03a8 Omega \u03a9 " +
+   "times \u00d7 cdot \u22c5 div \u00f7 pm \u00b1 mp \u2213 ast \u2217 star \u22c6 circ \u2218 bullet \u2022 degree \u00b0 approx \u2248 sim \u223c simeq \u2243 " +
+   "cong \u2245 equiv \u2261 ne \u2260 neq \u2260 le \u2264 leq \u2264 ge \u2265 geq \u2265 ll \u226a gg \u226b propto \u221d infty \u221e partial \u2202 nabla \u2207 " +
+   "int \u222b iint \u222c oint \u222e in \u2208 notin \u2209 ni \u220b subset \u2282 subseteq \u2286 supset \u2283 supseteq \u2287 cup \u222a cap \u2229 " +
+   "setminus \u2216 emptyset \u2205 varnothing \u2205 forall \u2200 exists \u2203 neg \u00ac land \u2227 wedge \u2227 lor \u2228 vee \u2228 oplus \u2295 otimes \u2297 " +
+   "to \u2192 rightarrow \u2192 leftarrow \u2190 leftrightarrow \u2194 Rightarrow \u21d2 implies \u21d2 Leftarrow \u21d0 Leftrightarrow \u21d4 iff \u21d4 mapsto \u21a6 " +
+   "longrightarrow \u27f6 uparrow \u2191 downarrow \u2193 ldots \u2026 dots \u2026 cdots \u22ef vdots \u22ee ddots \u22f1 prime \u2032 angle \u2220 perp \u22a5 " +
+   "parallel \u2225 mid | vert | Vert \u2016 lvert | rvert | lVert \u2016 rVert \u2016 langle \u27e8 rangle \u27e9 lfloor \u230a rfloor \u230b lceil \u2308 rceil \u2309 " +
+   "lbrace { rbrace } therefore \u2234 because \u2235 hbar \u210f ell \u2113 Re \u211c Im \u2111 checkmark \u2713 square \u25a1 triangle \u25b3 % % $ $ # # & & _ _ { { } } | \u2016")
+    .split(" ").forEach(function (w, i, a) { if (i % 2) { TEX_SYM[a[i - 1]] = w; } });
+  var TEX_SPACE = { ",": "0.17em", ":": "0.22em", ">": "0.22em", ";": "0.28em", " ": "0.25em", quad: "1em", qquad: "2em", "!": "0" };
+  var TEX_ACCENT = { hat: "^", widehat: "^", bar: "\u00af", overline: "\u00af", vec: "\u2192", dot: "\u02d9", ddot: "\u00a8", tilde: "~", widetilde: "~" };
+  var TEX_TEXT = /^(text|textrm|textbf|textit|texttt|textsf|mbox|hbox|operatorname)\*?$/, TEX_FONT = /^(mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|boldsymbol|bm|rm|bf)$/,
+      TEX_FUNC = /^(sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|lg|exp|det|gcd|deg|dim|ker|arg|sup|inf|mod|bmod)$/,
+      TEX_SKIP = /^(displaystyle|textstyle|scriptstyle|limits|nolimits|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|biggl|biggr|nonumber|hfill)$/;
+  var TEX_BB = { R: "\u211d", N: "\u2115", Z: "\u2124", Q: "\u211a", C: "\u2102", P: "\u2119" };
+  var TEX_FENCE = { pmatrix: "()", bmatrix: "[]", vmatrix: "||", cases: "{" };
+  function texMath(src, display) {
+    var toks = src.match(/\\[a-zA-Z]+\*?|\\[\s\S]|\d+(?:,\d{3})*(?:\.\d+)?|[\s\S]/g) || [], at = 0, depth = 0;
+    function mo(s, stretchy) {
+      var e = mm("mo", s);
+      if (stretchy !== undefined) { e.setAttribute("stretchy", stretchy ? "true" : "false"); }
+      return e;
+    }
+    function space(w) { var e = mm("mspace"); e.setAttribute("width", w); return e; }
+    function blank() { while (at < toks.length && /^\s$/.test(toks[at])) { at++; } }
+    function row(kids) { return kids.length === 1 ? kids[0] : mm("mrow", kids); }
+    // the text of {...}, as it is written
+    function raw() {
+      blank();
+      if (toks[at] !== "{") { return toks[at++] || ""; }
+      var n = 1, s = "";
+      for (at++; at < toks.length; at++) {
+        if (toks[at] === "{") { n++; } else if (toks[at] === "}" && !--n) { at++; break; }
+        s += /^\\[%$#&_{} ]$/.test(toks[at]) ? toks[at].charAt(1) : toks[at];
+      }
+      return s;
+    }
+    // one argument: a group, or the next piece (one digit of a number)
+    function arg() {
+      blank();
+      if (at >= toks.length) { return mm("mrow"); }
+      if (/^\d./.test(toks[at])) { var t = toks[at]; toks[at] = t.slice(1); return mm("mn", t.charAt(0)); }
+      return atom() || mm("mrow");
+    }
+    function delimiter() {
+      blank();
+      var t = toks[at++] || ".";
+      t = t.length > 1 && t.charAt(0) === "\\" ? TEX_SYM[t.slice(1)] || t.slice(1) : t;
+      return t === "." ? mm("mrow") : mo(t, true);
+    }
+    function table(env) {
+      var rows = [[]];
+      if (/^array/.test(env)) { raw(); }
+      while (at < toks.length) {
+        rows[rows.length - 1].push(mm("mtd", list(true)));
+        var t = toks[at++];
+        if (t === "\\\\") { rows.push([]); }
+        else if (t === "\\end") { raw(); break; }
+      }
+      if (rows.length > 1 && rows[rows.length - 1].length === 1 && !rows[rows.length - 1][0].childNodes.length) { rows.pop(); }
+      var aligned = /^(align|split|gather)/.test(env), t2 = mm("mtable", rows.map(function (r) { return mm("mtr", r); }));
+      if (aligned) { t2.setAttribute("class", "tex-align"); }
+      else if (env === "cases") { t2.setAttribute("class", "tex-cases"); }
+      var f = TEX_FENCE[env];
+      return f ? mm("mrow", [mo(f.charAt(0), true), t2].concat(f.length > 1 ? [mo(f.charAt(1), true)] : [])) : t2;
+    }
+    function command(c) {
+      var e, a, b;
+      if (/^[dt]?frac$/.test(c) || c === "binom") {
+        a = arg(); b = arg();
+        e = mm("mfrac", [a, b]);
+        if (c !== "binom") { return e; }
+        e.setAttribute("linethickness", "0");
+        return mm("mrow", [mo("(", true), e, mo(")", true)]);
+      }
+      if (c === "sqrt") {
+        blank();
+        if (toks[at] !== "[") { return mm("msqrt", [arg()]); }
+        var end = toks.indexOf("]", at);
+        if (end < 0) { return mm("msqrt", [arg()]); }
+        b = mm("mtext", toks.slice(at + 1, end).join(""));
+        at = end + 1;
+        return mm("mroot", [arg(), b]);
+      }
+      if (TEX_TEXT.test(c)) {
+        e = mm("mtext", raw().replace(/\s/g, "\u00a0"));
+        if (c === "textbf") { e.style.fontWeight = "bold"; }
+        if (c === "textit") { e.style.fontStyle = "italic"; }
+        return e;
+      }
+      if (TEX_FONT.test(c)) {
+        a = arg();
+        if (c === "mathbb") { return TEX_BB[a.textContent] ? mm("mi", TEX_BB[a.textContent]) : a; }
+        if (/^(mathbf|boldsymbol|bm|bf)$/.test(c)) { a = mm("mrow", [a]); a.style.fontWeight = "bold"; }
+        if (/^(mathrm|mathbf|mathsf|mathtt|rm|bf)$/.test(c)) {
+          (a.localName === "mi" ? [a] : Array.prototype.slice.call(a.getElementsByTagNameNS(MML, "mi")))
+            .forEach(function (m) { m.setAttribute("mathvariant", "normal"); });
+        }
+        return a;
+      }
+      if (TEX_ACCENT[c]) { e = mm("mover", [arg(), mo(TEX_ACCENT[c], c === "overline")]); e.setAttribute("accent", "true"); return e; }
+      if (c === "underline") { return mm("munder", [arg(), mo("_", true)]); }
+      if (/^(boxed|underbrace|overbrace|substack|phantom)$/.test(c)) { return arg(); }
+      if (c === "left" || c === "right" || c === "middle") { return delimiter(); }
+      if (c === "begin") { return table(raw().replace(/\*$/, "")); }
+      if (c === "tag") { return mm("mtext", "\u00a0\u00a0(" + raw() + ")"); }
+      if (TEX_BIG[c]) { e = mo(TEX_BIG[c]); e.texBig = true; return e; }
+      if (TEX_FUNC.test(c)) { return mm("mrow", [mm("mi", c.replace("bmod", "mod")), space("0.17em")]); }
+      if (Object.prototype.hasOwnProperty.call(TEX_SPACE, c)) { return space(TEX_SPACE[c]); }
+      if (TEX_SKIP.test(c) || c === "\\" || /^\s$/.test(c)) { return null; }
+      if (Object.prototype.hasOwnProperty.call(TEX_SYM, c)) { return /^[\u0370-\u03ff\u210f\u2113\u221e\u2205]$/.test(TEX_SYM[c]) ? mm("mi", TEX_SYM[c]) : mo(TEX_SYM[c], false); }
+      return mm("mtext", "\\" + c);
+    }
+    // one piece without its scripts; null for one that draws nothing
+    function atom() {
+      var t = toks[at++];
+      if (t === "{") {
+        if (++depth > 40) { throw new Error("too deep"); }
+        var g = mm("mrow", list(false));
+        depth--;
+        if (toks[at] === "}") { at++; }
+        return g;
+      }
+      if (t === "~") { return space("0.25em"); }
+      if (/^\d/.test(t)) { return mm("mn", t); }
+      if (/^[^\W\d_]$/.test(t) || (t.length === 1 && t > "\u00bf" && t.toLowerCase() !== t.toUpperCase())) { return mm("mi", t); }
+      if (t.length > 1 && t.charAt(0) === "\\") { return command(t.slice(1).replace(/\*$/, "")); }
+      return mo(t === "-" ? "\u2212" : t, false);
+    }
+    // the pieces up to the end of the group; in a table (cell) up to the next cell or row too
+    function list(cell) {
+      var out = [];
+      while (at < toks.length) {
+        var t = toks[at];
+        if (/^\s$/.test(t)) { at++; continue; }
+        if (t === "}") { if (depth) { break; } at++; continue; }
+        if (cell && (t === "&" || t === "\\\\" || t === "\\end")) { break; }
+        if (t === "&") { at++; continue; }
+        var base = t === "^" || t === "_" || t === "'" ? mm("mrow") : atom(), sub = null, sup = null, p;
+        if (!base) { continue; }
+        for (;;) {
+          p = at;
+          blank();
+          if (toks[at] === "^" && !sup) { at++; sup = arg(); }
+          else if (toks[at] === "_" && !sub) { at++; sub = arg(); }
+          else if (toks[at] === "'" && !sup) { var n = ""; while (toks[at] === "'") { n += "\u2032"; at++; } sup = mo(n); }
+          else { at = p; break; }
+        }
+        // the limits of a sum are over and under it in a formula of its own
+        var over = display && base.texBig;
+        out.push(sub && sup ? mm(over ? "munderover" : "msubsup", [base, sub, sup]) :
+          sub ? mm(over ? "munder" : "msub", [base, sub]) : sup ? mm(over ? "mover" : "msup", [base, sup]) : base);
+        if ((t === "^" || t === "_") && at === p && !sub && !sup) { at++; }
+      }
+      return out;
+    }
+    var m = mm("math", [row(list(false))]);
+    if (display) { m.setAttribute("display", "block"); }
+    return m;
+  }
+  function formula(src, display, whole) {
+    try { return texMath(src.trim(), display); } catch (e) { return txt(whole); }
+  }
+  // $...$ is a formula, and not two prices or two variables of a shell: a sign of LaTeX, or no word in it
+  function isFormula(s) {
+    var words = s.replace(/\\(?:text\w*|mathrm|operatorname|mbox)\s*\{[^}]*\}/g, "").replace(/\\[a-zA-Z]+/g, "");
+    return /\\[a-zA-Z%,;]/.test(s) || (!/[A-Za-z]{3}/.test(words) && (/[\^_=<>+*\/]/.test(s) || /^[A-Za-z]'?(\([^()]*\))?$|^-?\d+([.,]\d+)?$/.test(s)));
+  }
+  // the formula of its own at a line ($$ ... $$ or \[ ... \], over one or more lines, no blank one): {src, next}, or null
+  // (also while its end has not come yet)
+  function mathAt(lines, i) {
+    var m = /^\s*(\$\$|\\\[)/.exec(lines[i]);
+    if (!m) { return null; }
+    var close = m[1] === "$$" ? "$$" : "\\]", s = lines[i].slice(m[0].length), k = i;
+    for (;;) {
+      var e = s.indexOf(close);
+      if (e >= 0) { return /^\s*[.,;]?\s*$/.test(s.slice(e + 2)) && s.slice(0, e).trim() ? { src: s.slice(0, e), next: k + 1 } : null; }
+      if (++k >= lines.length || RE_BLANK.test(lines[k]) || RE_FENCE.test(lines[k])) { return null; }
+      s += "\n" + lines[k];
+    }
+  }
+  function mathBlock(f) {
+    var d = el("div");
+    d.className = "formula";
+    d.appendChild(formula(f.src, true, "$$" + f.src + "$$"));
+    return d;
   }
   function blocks(src, parent) {
     var lines = src.split("\n"), i = 0;
@@ -735,6 +942,7 @@
         continue;
       }
       if (RE_HR.test(line)) { parent.appendChild(el("hr")); i++; continue; }
+      if ((m = mathAt(lines, i))) { parent.appendChild(mathBlock(m)); i = m.next; continue; }
       if (tableAt(lines, i)) {
         var aligns = cells(lines[i + 1]).map(alignOf);
         var table = el("table"), thead = el("thead"), hrow = el("tr");
@@ -786,6 +994,7 @@
           i++;
           // an indented line that is not an item goes on in the same item
           while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !RE_ITEM.test(lines[i])) {
+            if ((m = mathAt(lines, i))) { li.appendChild(mathBlock(m)); i = m.next; continue; }
             li.appendChild(txt(" "));
             inline(lines[i].trim(), li);
             i++;
@@ -797,7 +1006,7 @@
       if (RE_BLANK.test(line)) { i++; continue; }
       // a paragraph: up to a blank line or the start of another block
       var para = [];
-      while (i < lines.length && !RE_BLANK.test(lines[i]) && !startsBlock(lines[i]) && !tableAt(lines, i)) { para.push(lines[i]); i++; }
+      while (i < lines.length && !RE_BLANK.test(lines[i]) && !startsBlock(lines[i]) && !tableAt(lines, i) && !mathAt(lines, i)) { para.push(lines[i]); i++; }
       var p = el("p");
       para.forEach(function (l, k) {
         if (k) { p.appendChild(el("br")); }

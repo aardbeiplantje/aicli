@@ -225,8 +225,9 @@ Lessons:
   `ai/ui/index.html`: answers and thinking are drawn as markdown (its own
   renderer, DOM nodes only, never innerHTML); the system prompt says so in web
   mode only (`prompt_context()`, when `$::UI` is set; a session keeps the prompt it
-  was made with), and that the page draws no LaTeX: formulas in plain text with
-  Unicode symbols, which the page shows as they are (no KaTeX, by choice: its size). The look (`simple`/`cards`), the theme (system, light,
+  was made with), and asks for formulas in plain text with Unicode symbols. A model that writes LaTeX all the same:
+  the page draws the common part of it as MathML (`texMath` in `index.html`; no KaTeX, by choice: its size), and
+  `isFormula` keeps prices and shell variables between two `$` as text. The look (`simple`/`cards`), the theme (system, light,
   dark; `data-theme` on `<html>`), the thinking block (a spinner and the
   character count while it comes, a click shows the text; `think` events), the
   waiting line above the message box (a spinner and the seconds while a request
