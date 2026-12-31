@@ -684,7 +684,7 @@ The `agent` call takes `tools`, a comma separated list of tool names: the sub-ag
 started. The sub-agent's request offers only its tools (`build_request` with `$ai::AGENT_TOOLS`, `native_list(only => ...)`), and a
 call to another tool is refused in `agent::next_tool`. The `agent` call also takes `model` (a model the server lists for the
 chat's provider, checked with `model_pick` against `%MODEL_CAPS`, no network): the sub-agent's requests use it (`agent->{model}`, set in
-`step`); none given: `AI_AGENT_MODEL`, else the chat's model. `t/182_agent_tools.t`.
+`step`); none given: the page's setting (sub-agent model), else the chat's model of that moment; no environment variable. `t/182_agent_tools.t`.
 
 ## System prompt
 

@@ -1033,7 +1033,6 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 | `AI_AGENT_MAX_TURNS` | max tool turns of one sub-agent, 0 = no limit | 20 |
 | `AI_MAX_AGENTS` | sub-agents working at the same time (no sub-agents with `AI_PROVIDER=flm`) | 4 |
 | `AI_AGENT_VIEW` | 0: no line per sub-agent start and tool call | 1 |
-| `AI_AGENT_MODEL` | model for sub-agents | the session model |
 | `AI_RETRIES` | retries of a failed request | 4 |
 | `AI_RETRY_DELAY` | first backoff delay in seconds, doubles every retry | 2 |
 | `AI_RETRY_MAX_WAIT` | longest wait a rate limit may ask for, in seconds | 120 |

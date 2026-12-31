@@ -173,15 +173,9 @@ else
     [ -n "$v" ] && set_key "$env_f" AI_3D_URL "$v"
 fi
 set_key "$agent_f" AI_MODEL "$(pick "$agent_f" AI_MODEL "Qwen3.5-4B-ROCMFP4")"
-# the model of the sub-agents (the agent tool, when its call names none): the environment or .agent.env; unset, the chat's model.
-# AI_AGENT_MODEL= (set and empty) clears it.
-if [ "${AI_AGENT_MODEL+x}" = x ] && [ -z "$AI_AGENT_MODEL" ]; then
-    del_key "$agent_f" AI_AGENT_MODEL
-else
-    v=$(pick "$agent_f" AI_AGENT_MODEL)
-    [ -n "$v" ] && set_key "$agent_f" AI_AGENT_MODEL "$v"
-fi
-# the vision model of the pictures is the page's setting only: a line an earlier deploy wrote is taken out
+# the vision model of the pictures and the model of the sub-agents are the page's settings only: lines an earlier deploy
+# wrote are taken out
+del_key "$agent_f" AI_AGENT_MODEL
 del_key "$agent_f" AI_VISION_MODEL
 
 if [ "${AICLI_ENV_ONLY:-0}" = 1 ]; then

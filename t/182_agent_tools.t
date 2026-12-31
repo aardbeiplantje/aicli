@@ -79,7 +79,19 @@ $ai::SESSION_MODEL = 'chat-model';
     local $::ORIG_ENV{AI_VISION_MODEL} = 'env-vision';
     local *ai::account_settings = sub { {vision_model => 'account-vision', agent_model => ''} };
     is(ai::model_setting('vision_model', 'AI_VISION_MODEL'), 'account-vision', 'the account setting beats the environment');
-    is(ai::model_setting('agent_model', 'AI_AGENT_MODEL'), '', 'no account setting and no environment: empty');
+    is(ai::model_setting('agent_model'), '', 'no account setting: empty');
+    # the model of a sub-agent's request: the call's, else the setting, else the chat's of that moment; never the environment's
+    local $::ORIG_ENV{AI_AGENT_MODEL} = 'env-model';
+    my $used;
+    local *ai::build_request = sub { $used = $ai::SESSION_MODEL; die "enough\n" };
+    my $step = sub { my ($m) = @_; $used = undef; my $a = agent->new('look', undef, $m); eval { $a->request }; return $used };
+    local $ai::SESSION_MODEL = 'chat-one';
+    is($step->(), 'chat-one', 'no setting: the model of the main chat, not AI_AGENT_MODEL');
+    $ai::SESSION_MODEL = 'chat-two';
+    is($step->(), 'chat-two', 'another model selected in the chat: that one');
+    is($step->('call-model'), 'call-model', "the call's own model goes first");
+    local *ai::account_settings = sub { {agent_model => 'account-agent'} };
+    is($step->(), 'account-agent', 'a model selected in the settings: that one');
     local *ai::account_settings = sub { {vision_model => ''} };
     is(ai::model_setting('vision_model', 'AI_VISION_MODEL'), 'env-vision', 'an empty account setting: the environment');
 }

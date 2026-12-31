@@ -402,7 +402,7 @@
   <div id="menu">
     <div class="group">
       <label>model <select id="model" aria-label="model" title="model"></select></label>
-      <label>thinking <select id="thinking" aria-label="thinking" title="how much the model thinks before it answers (this session)">
+      <label>thinking (this chat) <select id="thinking" aria-label="thinking" title="how much the model thinks before it answers (this session)">
         <option value="default">default</option>
         <option value="off">off</option>
         <option value="low">low</option>
@@ -480,9 +480,9 @@
         <datalist id="speechlangs"><option value="en"></option><option value="nl"></option><option value="de"></option><option value="fr"></option><option value="es"></option><option value="it"></option><option value="auto" label="auto: the recognizer detects the language"></option></datalist>
         <label>vision model <select id="setvision" aria-label="the vision model of the pictures" title="the model that looks at pictures: those of a message, and the look tool when its call names none (default: the chat's model when it sees pictures, else Qwen3.5-4B)"></select></label>
         <label id="setocrrow" hidden>OCR model <select id="setocr" aria-label="the model that reads the text of pictures" title="the model of the ocr tool (default: AI_OCR_MODEL, else the first one the server lists)"></select></label>
-        <label>sub-agent model <select id="setagent" aria-label="the model of the sub-agents" title="the model the sub-agents run on when the agent call names none (default: AI_AGENT_MODEL, else the chat's model)"></select></label>
+        <label>sub-agent model <select id="setagent" aria-label="the model of the sub-agents" title="the model the sub-agents run on when the agent call names none (default: the main chat's model, whichever is selected there)"></select></label>
         <label>speech recognition model <input id="setasr" aria-label="the speech recognition model" list="asrmodels" placeholder="default" title="the model of the mic and of /voice (empty: AI_ASR_MODEL, else the recognizer's own)"></label>
-        <label>thinking <select id="setthinking" aria-label="thinking of the sessions on default" title="how much the model thinks in the sessions whose thinking (the menu) is on default: at their next request, also in the sessions there are now">
+        <label>default thinking <select id="setthinking" aria-label="thinking of the sessions on default" title="how much the model thinks in the sessions whose thinking (the menu) is on default: at their next request, also in the sessions there are now">
           <option value="">default</option>
           <option value="off">off</option>
           <option value="low">low</option>
@@ -2391,7 +2391,7 @@
     fillModelSelect(document.getElementById("setvision"), loc.vision_model || "", loc.vision_model_default || "the chat's model", modelNames);
     fillModelSelect(document.getElementById("setocr"), loc.ocr_model || "", loc.ocr_model_default || ocrNames[0] || "", ocrNames);
     document.getElementById("setocrrow").hidden = ocrNames.length < 2; // nothing to choose
-    fillModelSelect(document.getElementById("setagent"), loc.agent_model || "", loc.agent_model_default || "the chat's model", modelNames);
+    fillModelSelect(document.getElementById("setagent"), loc.agent_model || "", loc.agent_model_default || "the main chat's model", modelNames);
     var asr = document.getElementById("setasr");
     asr.placeholder = "default (" + (loc.asr_model_default || "the recognizer's own") + ")";
   }

@@ -3005,8 +3005,8 @@ sub vision_default {
     return $four // $seen[0];
 }
 
-# a model default: the account's setting (the page's settings), else the environment's ($env, such as AI_AGENT_MODEL;
-# the vision model has none: it is the page's setting only), else ''
+# a model default: the account's setting (the page's settings), else the environment's ($env, such as AI_ASR_MODEL;
+# the vision model and the sub-agents' have none: they are the page's setting only), else ''
 sub model_setting {
     my ($key, $env) = @_;
     my $v = eval {account_settings()->{$key}} // '';
@@ -5847,7 +5847,7 @@ sub new {
     my $self = bless {
         id       => ++$SEQ,
         task     => $task,
-        model    => $model, # the model of this sub-agent's requests (its id); undef: AI_AGENT_MODEL, else the chat's
+        model    => $model, # the model of this sub-agent's requests (its id); undef: the page's setting, else the chat's
         allowed  => $allowed, # the tools it may use: a hash of names, undef for all of them but agent and image
         msgs     => [
             {role => 'system', content => ai::to_text(ai::subagent_prompt())},
@@ -5877,7 +5877,7 @@ sub launch {
         $self->{error} = "no sub-agent can have these tools: ".join(', ', @bad);
         return $self;
     }
-    # the model: one the server lists for the chat's provider; none given: AI_AGENT_MODEL, else the chat's model
+    # the model: one the server lists for the chat's provider; none given: the page's setting, else the chat's model
     my $id = length($model // '') ? ai::model_pick($model) : undef;
     if (length($model // '') and !defined $id) {
         my $self = agent->new($task);
@@ -5929,7 +5929,7 @@ sub request {
         if $budget and (ai::load_usage()->{total_tokens} // 0) >= $budget;
     $self->compact();
     my $json = do {
-        local $ai::SESSION_MODEL = $self->{model} // (ai::model_setting('agent_model', 'AI_AGENT_MODEL') || $ai::SESSION_MODEL); # the call's model, else the setting
+        local $ai::SESSION_MODEL = $self->{model} // (ai::model_setting('agent_model') || $ai::SESSION_MODEL); # the call's model, else the setting, else the chat's of this moment
         local $ai::IN_AGENT = 1; # no agent tool for an agent
         local $ai::AGENT_TOOLS = $self->{allowed}; # the tools this agent was given (undef: all of them)
         ai::build_request($self->{msgs});
@@ -7058,7 +7058,7 @@ EOb
         properties  => {
             "task" => {type => "string", description => "The complete, self-contained task"},
             "tools" => {type => "string", description => "The tools the sub-agent may use, by name, comma separated (e.g. read,grep,list): it gets only those. Empty: all tools but agent"},
-            "model" => {type => "string", description => "The model the sub-agent runs on, a model of this server (its id or label). Empty: the default, AI_AGENT_MODEL, else the chat's model"},
+            "model" => {type => "string", description => "The model the sub-agent runs on, a model of this server (its id or label). Empty: the default, the user's setting, else the chat's model"},
         },
         required => ["task"],
         # not on FastFlowLM: the NPU runs one request at a time and is kept for voice

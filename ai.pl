@@ -1438,10 +1438,6 @@ Sub-agents show what they do as it happens: a line when one starts and one for
 each tool call, prefixed with its number. Set to 0 to hide these lines (their
 thinking is never shown). Default: 1
 
-=item B<AI_AGENT_MODEL>
-
-Model for the sub-agents. Default: the model of the session.
-
 =item B<AI_RETRIES>
 
 How often a failed request is tried again. Default: 4, 0 for never.

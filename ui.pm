@@ -712,7 +712,7 @@ sub _locale_data {
         thinking_default => ai::thinking_norm($::ORIG_ENV{AI_THINKING}) // '',
         vision_model_default => "the chat's model",
         ocr_model_default => $::ORIG_ENV{AI_OCR_MODEL} // '',
-        agent_model_default => ai::model_setting('agent_model', 'AI_AGENT_MODEL'),
+        agent_model_default => "the main chat's model",
         asr_model_default => ai::model_setting('asr_model', 'AI_ASR_MODEL')};
 }
 
