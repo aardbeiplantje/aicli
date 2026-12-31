@@ -148,7 +148,7 @@ update_agent() {
         echo "agent.sh: the update failed: cannot write $mydir/version" >&2
         return 1
     fi
-    if [ ! -x "$src/agent.sh" ]; then
+    if [ ! -f "$src/agent.sh" ]; then
         echo "agent.sh: the update failed: $src/agent.sh is not there" >&2
         return 1
     fi
@@ -169,7 +169,7 @@ update_agent() {
     # the private copy goes before the exec (an exec runs no trap)
     rm -rf -- "$priv" || true
     trap - EXIT
-    exec "$src/agent.sh" ${exec_args[@]+"${exec_args[@]}"}
+    exec bash "$src/agent.sh" ${exec_args[@]+"${exec_args[@]}"}
 }
 
 main() {
@@ -380,7 +380,7 @@ main() {
     local rc=0
     env WORKSPACE="$cfg" WORKSPACE_DIR=/machine HOME_VOLUME="$volume" NAME="$cname" \
         DOCKER_ARGS="${DOCKER_ARGS:-} -e AI_DIR=$agent_dir" \
-        "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${enrol_opts[@]+"${enrol_opts[@]}"} "${enrol[@]}" || rc=$?
+        bash "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${enrol_opts[@]+"${enrol_opts[@]}"} "${enrol[@]}" || rc=$?
     [ "$rc" = 0 ] || die "the enrollment step failed (exit $rc): the agent did not start"
 
     # (2) the agent: this directory, its bound project; no machine file and no enrollment token. Its environment
@@ -395,7 +395,7 @@ main() {
 
     if [ "$detach" = 1 ]; then
         # detached: run.sh returns at once and docker's restart policy starts the agent again after an exit
-        "${run_step[@]}" "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}"
+        "${run_step[@]}" bash "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}"
         return $?
     fi
 
@@ -406,7 +406,7 @@ main() {
     while :; do
         SECONDS=0
         rc=0
-        "${run_step[@]}" "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}" || rc=$?
+        "${run_step[@]}" bash "$here/pods/run.sh" --no-bluetooth --no-ssh-agent ${runopts[@]+"${runopts[@]}"} "${ai[@]}" || rc=$?
         if { [ "$rc" != 75 ] && [ "$rc" != 76 ]; } || [ -n "$stopped" ]; then
             # a stop by a signal is never a restart: the codes 75 and 76 become 0 then
             if [ "$rc" = 75 ] || [ "$rc" = 76 ]; then rc=0; fi

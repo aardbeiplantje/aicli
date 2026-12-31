@@ -657,6 +657,21 @@ SH
     unlike($log, qr/REWRITTEN/, "the rewritten file is never run");
 }
 
+# a temp directory where nothing may be executed (mounted noexec): the scripts are given to bash. Here the file has no x bit,
+# which refuses a direct start the same way
+{
+    my $nx = "$tmp/nx";
+    File::Path::make_path("$nx/pods") or die "make_path $nx: $!";
+    write_file("$nx/agent.sh", slurp_file($agent_sh), 0644);
+    write_file("$nx/pods/run.sh", qq{#!/bin/bash\necho "RAN" >> "\$AICLI_STUB/nxlog"\nexit 0\n}, 0644);
+    write_file("$nx/pods/docker-bake.hcl", "variable \"AICLI_REPO\" {\n  default = \"https://github.com/aardbeiplantje/aicli\"\n}\n");
+    unlink "$stub/nxlog";
+    my ($rc, $out) = run_script(script => "$nx/agent.sh", args => [], cwd => $proj, env => {%{base_env()}, AICLI_CONFIG => $cfg});
+    is($rc, 0, "run.sh that can not be executed directly: the agent starts all the same") or diag($out);
+    my $n = () = slurp_file("$stub/nxlog") =~ /^RAN/mg;
+    is($n, 2, "the enrollment step and the agent ran");
+}
+
 # --- the update (exit 76): a stand-in git (stub/remote is the fixture of the clone) and docker
 sub slurp_file { my ($f) = @_; open(my $fh, '<', $f) or return ''; local $/; my $t = <$fh>; close($fh); return $t // '' }
 my $remote = "$stub/remote";
