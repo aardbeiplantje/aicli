@@ -164,7 +164,7 @@ mode_of('text');
         my ($post) = grep { $_->{method} eq 'post' } @REQ;
         is($post->{url}, 'http://ocr.test:8000/rocm/v1/ocr/jobs', "model: the job is started on the jobs path");
         is_deeply($J->decode($post->{data}),
-            {model => 'nanonets-ocr2-3b', image => MIME::Base64::encode_base64($PNG, ''), max_tokens => 2048, prompt => 'only the table'},
+            {model => 'nanonets-ocr2-3b', image => MIME::Base64::encode_base64($PNG, ''), prompt => 'only the table'},
             "model: the request: the model, the PNG, 2048 tokens and the prompt");
         is($REQ[-1]{url}, 'http://ocr.test:8000/rocm/v1/ocr/jobs/ocr_1_1/content', "model: then the content of the job is fetched");
     }

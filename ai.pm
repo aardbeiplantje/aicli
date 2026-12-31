@@ -9516,7 +9516,7 @@ sub _ocr_model {
     my ($in, $picture, $prompt, $named) = @_;
     my ($mime, $bytes, $deg) = @$picture;
     my $model = length($named // '') ? _ocr_model_named($named) : _ocr_model_id();
-    my %body = (model => $model, image => MIME::Base64::encode_base64($bytes, ''), max_tokens => 2048);
+    my %body = (model => $model, image => MIME::Base64::encode_base64($bytes, ''));   # no max_tokens: the server takes the model's own limit
     $body{prompt} = ai::to_text($prompt) if length $prompt;   # what to extract (the model's own reading when it is empty)
     my $data = JSON::XS->new->utf8->canonical->encode(\%body);
     my $proxy = $::ORIG_ENV{AI_OCR_PROXY} // '';   # the service is near: no proxy, unless AI_OCR_PROXY says so
