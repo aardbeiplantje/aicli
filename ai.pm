@@ -3187,7 +3187,7 @@ sub run_turn {
     _failed(0);
     my $ok = 1; # false when the turn ended with an error
 
-    my $max_turns = $::ORIG_ENV{AI_MAX_TURNS} // 50;
+    my $max_turns = $::ORIG_ENV{AI_MAX_TURNS} // 200;
     my $retries   = $::ORIG_ENV{AI_RETRIES} // 4;
     my $max_wait  = $::ORIG_ENV{AI_RETRY_MAX_WAIT} // 120;
     my $turn = 0;

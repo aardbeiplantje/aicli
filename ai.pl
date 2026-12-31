@@ -1389,7 +1389,7 @@ servers without a chat template). Only known for qwen models.
 
 =item B<AI_MAX_TURNS>
 
-Maximum number of requests for one user input (tool loop). Default: 50, 0 for
+Maximum number of requests for one user input (tool loop). Default: 200, 0 for
 no limit.
 
 =item B<AI_AGENT_MAX_TURNS>
