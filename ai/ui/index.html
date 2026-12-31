@@ -2,7 +2,7 @@
 <html lang="en" data-look="simple">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>aicli</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -634,7 +634,8 @@
 
   // a phone's keyboard covers the bottom of the screen while a text box has the focus: the form rises by the part it
   // covers (--kb). The visual viewport tells how much is covered. A pinch zoom changes it, and so does a toolbar that
-  // shows or hides while the page scrolls: neither is a keyboard, so without the focus nothing counts.
+  // shows or hides while the page scrolls: neither is a keyboard, so without the focus nothing counts. Android's browsers make
+  // the page smaller themselves (interactive-widget in the head), so nothing is covered there.
   function keyboardRise() {
     var vv = window.visualViewport;
     var el = document.activeElement;
@@ -648,8 +649,11 @@
     if (atEnd) { scrollEnd(); }
   }
   if (window.visualViewport) {
-    window.visualViewport.addEventListener("resize", keyboardRise);
-    window.visualViewport.addEventListener("scroll", keyboardRise);
+    // a keyboard slides in over many steps, and a scroll of the page moves the viewport too: once, when it is still
+    var riseTimer = null;
+    var riseSoon = function () { clearTimeout(riseTimer); riseTimer = setTimeout(keyboardRise, 80); };
+    window.visualViewport.addEventListener("resize", riseSoon);
+    window.visualViewport.addEventListener("scroll", riseSoon);
   }
   // the keyboard comes and goes with the focus; on a blur the focus has moved by the next tick
   document.addEventListener("focusin", keyboardRise);
@@ -2998,24 +3002,40 @@
   // the message box starts at its two rows and grows with its text (typed, pasted or spoken), up to about ten lines or a
   // third of the visible screen; past that it scrolls. A height the user dragged stays until the box is empty again
   var TEXT_MAX = 240;
-  var fitted = "";
+  // The text is measured in a copy nobody sees, and the box is touched only when its height is another one: a box that is
+  // made small and tall again at each key makes a phone's page jump.
+  var fitted = "", fitCopy = null, fitSeen = 0;
   function fitText() {
     if (text.style.height !== fitted && text.value) { return; }
-    var end = stick, y = window.scrollY, top = text.scrollTop;
-    text.style.height = "";
-    var rows = text.offsetHeight;
-    var need = text.scrollHeight + text.offsetHeight - text.clientHeight;
+    if (!fitCopy) {
+      fitCopy = el("textarea");
+      fitCopy.rows = text.rows;
+      fitCopy.tabIndex = -1;
+      fitCopy.disabled = true;
+      fitCopy.setAttribute("aria-hidden", "true");
+      fitCopy.style.cssText = "position:absolute;left:0;top:0;height:auto;visibility:hidden;pointer-events:none;z-index:-1";
+      form.appendChild(fitCopy);
+    }
+    fitCopy.style.width = text.offsetWidth + "px";
+    if (fitCopy.value !== text.value) { fitCopy.value = text.value; }
+    // the visible screen: a small change (the keyboard's row of words) does not change the limit
     var seen = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    var h = Math.min(need, Math.max(rows, Math.min(TEXT_MAX, Math.round(seen / 3))));
-    if (text.value && h > rows) { text.style.height = h + "px"; }
+    if (Math.abs(seen - fitSeen) > 100) { fitSeen = seen; }
+    var rows = fitCopy.offsetHeight;
+    var need = fitCopy.scrollHeight + fitCopy.offsetHeight - fitCopy.clientHeight;
+    var h = Math.min(need, Math.max(rows, Math.min(TEXT_MAX, Math.round(fitSeen / 3))));
+    var want = text.value && h > rows ? h + "px" : "";
+    if (want === text.style.height) { return; }
+    text.style.height = want;
     fitted = text.style.height;
-    text.scrollTop = top;
-    // a reader at the end of the chat stays there, one that scrolled up keeps the place
-    if (end) { scrollEnd(); } else { window.scrollTo(0, y); }
+    scrollEnd(); // a reader at the end of the chat stays there, one that scrolled up keeps the place
   }
   text.addEventListener("input", fitText);
-  window.addEventListener("resize", fitText);
-  if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitText); }
+  var fitTimer = null;
+  function fitSoon() { clearTimeout(fitTimer); fitTimer = setTimeout(fitText, 150); }
+  window.addEventListener("resize", function () { scrollEnd(); }); // the keyboard made the page smaller: its end stays in view
+  window.addEventListener("resize", fitSoon);
+  if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitSoon); }
 
   // Enter sends, Shift+Enter is a new line (not while an IME is composing)
   text.addEventListener("keydown", function (ev) {
