@@ -38,7 +38,7 @@ variable "AICLI_REPO" {
 
 # the commit of ai.pl (a full commit id of the repository above; see Dockerfile)
 variable "AICLI_REF" {
-  default = "735d21479b8600e3cb2762963b9fb0b0b15f34e9"
+  default = "724154819952e92e3f6de131846bdad8a4e99633"
 }
 
 variable "DEBIAN_IMAGE" {
