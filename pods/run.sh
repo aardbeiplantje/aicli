@@ -388,6 +388,10 @@ if [ "$serial" = 1 ]; then
         args+=(--device-cgroup-rule "c ${t#*:}:* rmw")
     done
     args+=(-e "SERIAL_NODES=${serial_types[*]}" -e "SERIAL_MAX=$SERIAL_MAX")
+    # said, so a start shows what was asked for: the rule is only as good as the
+    # daemon that applies it (a rootless one cannot), and the nodes are the
+    # entrypoint's, not the rule's
+    echo "run.sh: serial: cgroup rules for ${serial_types[*]} asked (the entrypoint makes the nodes)" >&2
 fi
 
 # RTL-SDR dongles and nRF52840 dongles: same USB nodes as the meters, with their
@@ -413,6 +417,7 @@ fi
 # USB power meters: the entrypoint makes their /dev/bus/usb nodes (USB_METERS).
 if [ "$usb" = 1 ]; then
     args+=(--device-cgroup-rule "c 189:* rmw" -e USB_METERS=1)
+    echo "run.sh: usb: cgroup rule for major 189 asked (the entrypoint makes the nodes)" >&2
 fi
 
 # LEGO EV3: allow the hidraw major; the entrypoint makes the brick's nodes
@@ -421,15 +426,14 @@ if [ "$ev3" = 1 ]; then
     hidraw_major=$(awk '$2 == "hidraw" { print $1 }' /proc/devices)
     if [ -n "$hidraw_major" ]; then
         args+=(--device-cgroup-rule "c $hidraw_major:* rmw" -e "HIDRAW_IDS=$ev3_ids")
+        echo "run.sh: ev3: cgroup rule for hidraw major $hidraw_major asked (the entrypoint makes the nodes)" >&2
     else
         echo "run.sh: warning: no hidraw driver on this host, so --ev3 passes no HID device." >&2
     fi
-    if [ -n "$ev3_media" ]; then
-        if [ -d "$ev3_media" ]; then
-            args+=(-v "$ev3_media:/media/host:rslave")
-        else
-            echo "run.sh: warning: $ev3_media doesn't exist, so the EV3's UF2 drive isn't mounted (set EV3_MEDIA)." >&2
-        fi
+    if [ -d "$ev3_media" ]; then
+        args+=(-v "$ev3_media:/media/host:rslave")
+    else
+        echo "run.sh: warning: $ev3_media doesn't exist, so the EV3's UF2 drive isn't mounted (set EV3_MEDIA)." >&2
     fi
 fi
 
