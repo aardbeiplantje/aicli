@@ -315,6 +315,21 @@ be given a link in person.
   Other providers have none of this: ask only a server that is known to take `return_progress`, and keep "waiting for model" for the rest.
   Tests: a scripted server with a loading model, a prefill with and without a cache, and one that knows nothing of it; the page in
   Firefox (the line changes in place, no jump of the page).
+- **A full prefill after each start of a chat's process** (seen 2027-01-01, after a deploy; to fix). In the server's log a chat of 228k tokens was
+  read anew twice, 4.5 minutes each: 23:00 (reused 3072, prefilled 224849) and 23:05, in the same turn (reused 4096, prefilled 225279); the
+  requests after that reused nearly everything. So the start of the prompt changed twice, in the tools' part. The tool texts of the two
+  versions are the same. Likely cause: the `helper` tool's description. `helpers::hello` sends the connected machines in a second message,
+  after it asked the broker; `tools::helper_machines` then rewrites the description. The first request can go out before that (without the
+  machines), the second has them, and every tool and message after that text is read again. Not proven: by count the text sits near token
+  5800 to 6100, the reuse points fit a change somewhat earlier.
+  First the check: the tools of two requests in a row, compared (the next item). Then the fix: the list of machines out of the tool texts
+  (the `helpers` tool gives it, or a line at the end of the conversation), or the first request waits for it, and the text then stays as
+  it is for the life of the session, over restarts too. An agent that connects or leaves must not change it. Test: the encoded tools are the
+  same before and after the machines message, and after a restart of the worker.
+- **Say why a prompt was read anew** (asked for 2027-01-01, to investigate; the server's side is in rocm-hip's PLAN.md). aicli knows what it
+  sent: a short hash of the system prompt, of each tool and of each message, kept from the last request of the session (in its directory, so it
+  holds over a restart). A request whose start differs logs the first difference by name ("tool helper changed", "tool ask_medical is new",
+  "message 3 of 412 changed", "compaction", "another model"), with no text of the chat. The page could show it with the prefill's line.
 - **Projects and `--root`:** built and tested with a fake docker and the socket
   tests, and the page's project and session controls were checked in a headless
   Firefox (Playwright). Not yet: a real `aicli.sh --root` run with the image, and
