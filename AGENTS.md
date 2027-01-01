@@ -112,6 +112,9 @@ Checked, and how:
 
 - Everything has tests (`prove -I. t`) against a scripted or fake LLM. Real models: llama.cpp, FastFlowLM on the NPU,
   NVIDIA's cloud API in real use, rocm-inference on the host. Cerebras, OpenRouter and Anthropic: scripted tests only.
+- nginx (2027-01-01): the template in a real nginx 1.30 with `auth.pl`, the page and headless Firefox: the security policy blocks nothing of the
+  page and stops an inline script, the no-role page, the limits, the log. Live after the deploy: the login page, its script, the policy and the
+  redirect to the login. Not checked live: a password, Google or GitHub login under the new cookie name, and the live mic.
 - The web page: socket pairs, `ai.pl --ui` as a child, curl, `openssl s_client`, and headless Firefox (Playwright,
   `tools/ui-check/`, see "Testing the page in a browser"): the revert, restart and redo buttons, the menus, the settings,
   uploads and the camera, the files of a call, the jobs panel, the live mic in four modes (with the fake microphone and
