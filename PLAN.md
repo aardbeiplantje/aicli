@@ -61,6 +61,40 @@ order to do them; only step 4 is built. A step is done with a test that fails wi
 - [ ] In February 2027: the old cookie name goes (`$OLD_COOKIE` in `auth.pl`, its part of `t/238`). Until then another name under the same
       domain can still set that one.
 
+**Step 5: Cloudflare in front** (asked for 2027-01-01; not built). One user for now, so this and step 3 come before step 1; step 1 stays
+a condition for a second login. The choice: Cloudflare Tunnel (no open port; the address in the DNS is no longer a way in) with
+Cloudflare Access (its login before any request reaches nginx), and aicli's own login stays behind it. Cost: the Free plan, and Access is
+free up to 50 users. It does not help against a page or file that tricks the agent, nor for the inference server's port (step 3).
+
+By the user, at Cloudflare:
+
+- [ ] The domain's DNS at Cloudflare, a tunnel (its token goes in `.env`, never in the repository), the public name pointed at the tunnel.
+- [ ] An Access application for the whole name, with one rule: the user's own address. The sign-in method with two-step login.
+- [ ] Access applications with a bypass rule for the paths that have a token of their own and no browser: `/agents/`, `/api/flm/`, `/searxng/`
+      (only those in use). Access service tokens instead would need the agents to send two more headers: later, if wanted.
+
+Here:
+
+- [ ] **A `cloudflared` service** in the compose file, off unless the token is set, on a network with nginx only. It also checks the Access
+      token itself (its `access` setting: required, team name, audience), except on the bypassed paths, so a mistake in the rules at Cloudflare
+      does not open the chat.
+- [ ] **`deploy.sh` without the `AAAA` record**: with a tunnel the record is Cloudflare's, and the script would give nginx that address. In tunnel
+      mode there is no look-up, no `dmz-aicli` address and no published port. Without the token everything stays as it is.
+- [ ] **The certificate**: certbot's HTTP challenge no longer reaches the host. Either a Cloudflare origin certificate, or a listener without TLS
+      that only the tunnel's network reaches; then `X-Forwarded-Proto` must still say https (the origin check and the sign-in callbacks use it).
+- [ ] **The client's address**: nginx takes it from `CF-Connecting-IP` (`real_ip_header`), trusted from the tunnel's container only
+      (`set_real_ip_from`). Without this `limit_req`, `limit_conn` and the login's own throttle count every client as one. Not trusted from
+      anywhere else: a client could then choose its address.
+- [ ] **The limits at Cloudflare**: a request without an answer's byte for about two minutes is cut off (524), an upload is at most 100 MB. To check:
+      the events (a ping every 15 s), the live mic's WebSocket, the agents' polls (20 s), a 64 MB upload, a long `/api/flm/` answer (600 s here).
+- [ ] **An Access session that ended while the page is open**: its requests get a redirect to another site, which the page cannot follow. The page
+      should say so and offer a reload.
+- [ ] Afterwards: the old `AAAA` record gone and the old address closed, checked from outside; the sign-in with Google and GitHub, the QR login
+      and a remote agent tried through the tunnel.
+
+Test: the template with the real nginx (the forwarded address counts from the tunnel's network, and is ignored from any other), and `deploy.sh`'s
+two modes with a stand-in `docker` and `dig`.
+
 ## Open: needs a real run
 
 - **Speech language on the page.** On 2026-12-07 the page's English was heard as Icelandic: the request
