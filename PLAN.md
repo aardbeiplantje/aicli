@@ -329,7 +329,7 @@ be given a link in person.
 - **Say why a prompt was read anew** (asked for 2027-01-01, to investigate; the server's side is in rocm-hip's PLAN.md). aicli knows what it
   sent: a short hash of the system prompt, of each tool and of each message, kept from the last request of the session (in its directory, so it
   holds over a restart). A request whose start differs logs the first difference by name ("tool helper changed", "tool ask_medical is new",
-  "message 3 of 412 changed", "compaction", "another model"), with no text of the chat. The page could show it with the prefill's line.
+  "message 3 of 412 changed", "compaction", "another model"), with no text of the chat. How the page shows it: "What changed, as notices" in "Open: usage, context and billing per account".
 - **Projects and `--root`:** built and tested with a fake docker and the socket
   tests, and the page's project and session controls were checked in a headless
   Firefox (Playwright). Not yet: a real `aicli.sh --root` run with the image, and
@@ -706,6 +706,17 @@ no prompt count. A picture is estimated at 1500 tokens (`chars_of`'s 6000 charac
 per request (16 hex digits, like the request stamp's `sum`). A hash that changes within a session is a cache break: the
 analytics counts them and shows why the cache missed (the prefix changed, or the cached tokens fell). This checks the
 AGENTS.md rule ("never rewrite the start of a conversation") on real requests, not only in `t/90`.
+
+**What changed, as notices** (asked for 2027-01-01, after a deploy was followed by two reads of a 228k chat from the start, 4.5 minutes each). The
+context panel shows how the context is built, and next to it a list of notices, the newest first: the time, the part that changed, what it cost
+(tokens read anew, seconds) and the cause. So the one prefix hash is not enough: a hash for the system prompt, for each tool and for each
+message, and aicli's version, kept in the session's directory (a restart of the worker is just when it is needed). The causes: aicli was updated
+(from which version to which), a tool came, went or has another text, the machines in the helper tool's text, the model or the thinking level,
+a compaction, a revert, the project's AGENTS.md, or nothing of these (the server had dropped its cache; rocm-hip's PLAN.md, "the reason of a
+long prefill"). A notice is a sentence: "aicli was updated: the text of 2 tools changed, so the whole chat was read again (4.5 minutes)". In the
+chat itself one line at most, for a long read only. On the panel's bar: how far the cache reached in the last request. Can be built before the
+ledger (phases 1 and 4, these parts only). Open: where its button goes on a phone, how many notices a session keeps. Tests: each cause gives
+its notice, and a request that changed nothing gives none.
 
 **Thinking is not context.** The chat keeps the answer without its thinking, so the thinking tokens count as the output of
 their request and never as prompt later.
