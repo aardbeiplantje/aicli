@@ -315,6 +315,18 @@ be given a link in person.
   Other providers have none of this: ask only a server that is known to take `return_progress`, and keep "waiting for model" for the rest.
   Tests: a scripted server with a loading model, a prefill with and without a cache, and one that knows nothing of it; the page in
   Firefox (the line changes in place, no jump of the page).
+- **The context's percentage on the live line** (asked for 2027-01-01, not built). The line under the message box (`#hwline`: the GPU's graph, load,
+  temperature, power) also says how full this chat's context is, all the time: `ctx 64%`. The terminal has it (`$TUI->info(context => ...)`,
+  "ctx 64% of 358k", after each request); the page does not.
+  - The number: the last request's prompt and answer over `context_limit()`, as the terminal counts it. It moves during a turn too: the prompt
+    when the prefill starts, then the answer's tokens as they come (an estimate until the usage arrives). At once after opening or switching a
+    chat, a compaction, a revert and a change of model (another limit). No limit known: no percentage.
+  - It belongs to the chat, the GPU's figures to the server: it comes with the chat's own events and the state, to that chat's pages only, not in
+    the `hw` events. So it is shown also without a health route or GPU figures; today the whole line is hidden then.
+  - Fixed width, as the rest of the line; on a phone there is room for `64%` at most, so choose what goes at 360 px. A colour when a
+    compaction is near (from `manage_context`'s own threshold). A click on it opens the context panel ("What changed, as notices" and "Context
+    views" in "Open: usage, context and billing per account"), `/context`'s text until there is one; the rest of the line opens the health panel.
+  - Tests: the number after a turn, a compaction, a revert and a switch; another account's page gets none; 360 and 1280 px in Firefox.
 - **A full prefill after each start of a chat's process** (seen 2027-01-01, after a deploy; to fix). In the server's log a chat of 228k tokens was
   read anew twice, 4.5 minutes each: 23:00 (reused 3072, prefilled 224849) and 23:05, in the same turn (reused 4096, prefilled 225279); the
   requests after that reused nearly everything. So the start of the prompt changed twice, in the tools' part. The tool texts of the two
