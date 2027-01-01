@@ -41,6 +41,8 @@ sub quiet(&) { my ($code) = @_; my $ret; my $out = TestAI::capture { $ret = $cod
     my ($ok) = quiet { ai::chat_completion('is numpy here?') };
     is(scalar(@TestAI::REQUESTS), 2, 'a reply with only thinking: the model is asked once more');
     like($TestAI::REQUESTS[1]{data}, qr/\Q$ASK\E/, 'the ask is in that request');
+    my $think = sub { my $k = $J->decode($TestAI::REQUESTS[$_[0]]{data})->{chat_template_kwargs}; $k ? ($k->{enable_thinking} ? 'on' : 'off') : 'unset' };
+    is($think->(0).' '.$think->(1), 'unset off', 'and it has the thinking off');
     my @msgs = ai::load_messages();
     is($msgs[-1]{content}, 'numpy is not installed', 'the answer of the second request is the chat\'s answer');
     ok($ok, 'the turn ends with the answer');

@@ -1141,7 +1141,8 @@ Environment variables, or `AI_...=value` lines in `~/.aicli/config`:
 
 With `AI_PROVIDER=local` (or `AI_LOCAL_SERVER` with no provider name) the sampling values you do not set are only fallbacks: the
 model's own value in its file wins, and a value you set is always sent. The local server also stops a reply that repeats itself
-without end (finish reason `length` with `finish_detail` of type `repetition`): that is not an error and is not asked again. The
+without end (finish reason `length` with `finish_detail` of type `repetition`): that is not an error and is not asked again, unless the
+model got stuck in its thinking first: then it is asked once more with thinking off, and a note says so. The
 conversation keeps one copy of the repeats, a half-written tool call is not run, and a note says so.
 
 `perl ai.pl --help` and `ai.pl -man` have the full reference.

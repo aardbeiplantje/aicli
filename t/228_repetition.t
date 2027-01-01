@@ -187,4 +187,50 @@ sub the_request {
     unlike($err // "", qr/line\nline/, "sub-agent: the repeats are not in the answer");
 }
 
+# 6. a loop that began in the thinking: the reply goes, and the same is asked once more with thinking off
+{
+    my $think = sub { my $k = req_of($_[0])->{chat_template_kwargs}; $k ? ($k->{enable_thinking} ? 'on' : 'off') : 'unset' };
+    my $stuck = sub { loop_reply("I write it.\n".("now\n" x 5), {type => 'repetition', period => 4, repeats => 5, kind => $_[0] // 'content',
+        after_reasoning => JSON::XS::true()}) };
+    fresh($stuck->(), text_reply('the answer'));
+    my ($ok, $out) = quiet { ai::chat_completion('think hard') };
+    is(scalar(@TestAI::REQUESTS), 2, 'stuck in the thinking: asked once more');
+    is($think->(0).' '.$think->(1), 'unset off', 'stuck: the second request has the thinking off, the first as it is set');
+    is_deeply(req_of(1)->{messages}, req_of(0)->{messages}, 'stuck: with the same messages');
+    my @msgs = ai::load_messages();
+    is($msgs[-1]{content}, 'the answer', 'stuck: the chat has the new answer');
+    ok(!scalar(grep {($_->{content} // '') =~ /I write it/} @msgs), 'stuck: and nothing of the looped one');
+    ok($ok, 'stuck: the turn ends well');
+    like($out, qr/got stuck in its thinking: asked again with thinking off/, 'stuck: the terminal says so');
+    is(ai::thinking_session(), '', "stuck: the session's own thinking is as it was");
+
+    # a call in the new answer runs, and the request after it thinks again
+    fresh($stuck->('reasoning'), call_loop_reply('echo hi', undef), text_reply('done'));
+    quiet { ai::chat_completion('run it') };
+    is(join(' ', map {$think->($_)} 0 .. $#TestAI::REQUESTS), 'unset off unset', 'stuck, then a call: only the one request has the thinking off');
+
+    # stuck again: no third request, the reply ends as any loop
+    fresh($stuck->(), $stuck->());
+    ($ok, $out) = quiet { ai::chat_completion('think hard') };
+    is(scalar(@TestAI::REQUESTS), 2, 'stuck twice: two requests, no more');
+    like($out, qr/stopped: the model was repeating itself/, 'stuck twice: the note of a loop');
+
+    # the page: the event that takes the text off, and no note of a stop
+    my @events;
+    fresh($stuck->(), text_reply('the answer'));
+    { local $ai::EVENT_SINK = sub { push @events, [@_] }; ai::chat_completion('think hard') }
+    is(scalar(grep {$_->[0] eq 'again'} @events), 1, 'stuck, the page: one event "again"');
+    is(scalar(grep {$_->[0] eq 'notice'} @events), 0, 'stuck, the page: no notice of a stop');
+
+    # a sub-agent
+    TestAI::setup();
+    my $n = 0;
+    TestAI::mock_agent_http(sub { $n++ ? text_reply('found it') : $stuck->() });
+    my ($res, $err) = ai::execute_tool("agent", "AGENT_f2a8", ["look for it"]);
+    is(scalar(@TestAI::AGENT_REQUESTS), 2, 'stuck, a sub-agent: asked once more');
+    like($res // '', qr/found it/, 'stuck, a sub-agent: its new answer');
+    my ($k0, $k1) = map {JSON::XS::decode_json($_->{data})->{chat_template_kwargs}} @TestAI::AGENT_REQUESTS;
+    ok(!$k0 && $k1 && !$k1->{enable_thinking}, 'stuck, a sub-agent: the second request has the thinking off');
+}
+
 done_testing();

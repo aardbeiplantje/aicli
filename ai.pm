@@ -2221,6 +2221,10 @@ sub thinking_setting {
     return $v // thinking_account() // thinking_norm($::ORIG_ENV{AI_THINKING});
 }
 
+# The thinking of a request made again after a reply whose thinking came to nothing (it looped, or no answer followed it): off on a
+# local server (chat_template_kwargs), else as it is set (another service may refuse the field)
+sub thinking_again { return (($AI_PROVIDER // '') eq 'local' or $PROVIDERS{$AI_PROVIDER // ''}{local}) ? 'off' : $THINKING_OVERRIDE }
+
 # a thinking value as the setting has it: 'on', 'off', a level, a token budget, or undef (none, or not one of them)
 sub thinking_norm {
     my ($v) = @_;
@@ -3195,6 +3199,8 @@ sub run_turn {
     my $compacted = 0; # after a "context too long" error, once per input
     my $answer_only = 0; # the calls of the last answer only checked running jobs: one more answer in text, then the turn ends
     my $nudged = 0;      # the last reply had no text and no call: the model is asked once more, plainly (see below)
+    my $calm = 0;        # the last reply looped after its thinking had: it is asked once more, with thinking off
+    my $calmed = 0;      # and that only once per input
     while(1){
         last if utils::aborted();
         jobs::deliver(); # the results of the jobs that ended since the last request
@@ -3215,7 +3221,11 @@ sub run_turn {
             @msgs = load_messages();
             # asked once more after a reply with no text: this one request has the plain request, the chat does not keep it
             push @msgs, {role => 'user', content => 'Reply now with your final answer as plain text, without a tool call.'} if $nudged;
-            ($resp, $err, $info) = do {local $ANSWER_ONLY = $answer_only; request_completion(\@msgs, attempt => $attempt)};
+            ($resp, $err, $info) = do {
+                local $ANSWER_ONLY = $answer_only;
+                local $THINKING_OVERRIDE = $nudged || $calm ? thinking_again() : $THINKING_OVERRIDE;
+                request_completion(\@msgs, attempt => $attempt);
+            };
             last unless defined $err;
             last if utils::aborted();
             last if length(strip_thinking($resp) =~ s/\A\s+//r); # part of an answer: keep it
@@ -3248,6 +3258,23 @@ sub run_turn {
         # and the turn ends after this reply (no request is made again, and no retry: it is no error)
         my $loop = repetition_of($info);
         my $loop_copies = 0;
+        # the thinking had looped first (the server closed it) and the answer after it loops too: the whole reply goes, and the same is
+        # asked once more with thinking off. Not with whole calls in it: those run, as below
+        if ($loop and !defined $err and $loop->{after_reasoning} and !$calmed and !utils::aborted()
+            and (!@$native or ($loop->{kind} // '') eq 'tool_call') and defined thinking_again()) {
+            record_usage(\@msgs, $resp, $info);
+            my $note = "the model got stuck in its thinking: asked again with thinking off";
+            log::error("${colors::red_color}$note (".loop_text($loop).", kind ".($loop->{kind} // '?').")${colors::reset_color}");
+            if ($EVENT_SINK) {
+                emit(again => {text => $note}); # the page takes the looped text off
+            } else {
+                $TUI->clear();
+                print "${colors::red_color}$note${colors::reset_color}\n";
+            }
+            $calm = $calmed = 1;
+            next;
+        }
+        $calm = 0;
         if ($loop) {
             ($answer, $loop_copies) = trim_repetition($answer, $loop->{period});
             my $dropped = (($loop->{kind} // '') eq 'tool_call') ? scalar(@$native) : 0;
@@ -3308,6 +3335,7 @@ sub run_turn {
         }
         if (!length($answer) and !@$native and !jobs::undelivered() and !$answer_only) {
             # no text outside the thinking, and no call: a model that thinks and then writes nothing, or only its thinking
+            # (asked with thinking off on a local server, see thinking_again)
             if (!$nudged++) { next }
             log::error("${colors::red_color}the model gave no answer outside its thinking (asked again once, the same): the restart asks it again${colors::reset_color}");
             _failed(1);
@@ -5932,6 +5960,7 @@ sub request {
         local $ai::SESSION_MODEL = $self->{model} // (ai::model_setting('agent_model') || $ai::SESSION_MODEL); # the call's model, else the setting, else the chat's of this moment
         local $ai::IN_AGENT = 1; # no agent tool for an agent
         local $ai::AGENT_TOOLS = $self->{allowed}; # the tools this agent was given (undef: all of them)
+        local $ai::THINKING_OVERRIDE = $self->{nudged} || delete $self->{calm} ? ai::thinking_again() : $ai::THINKING_OVERRIDE;
         ai::build_request($self->{msgs});
     };
     return $self->finish(undef, "no request format for this model (AI_RAW)") unless defined $json;
@@ -5981,8 +6010,14 @@ sub response {
         $self->{tokens} += $in + $out;
     }
     my $answer = ai::strip_thinking($resp) =~ s/\A\s+//r;
-    # a reply the server ended as a loop: one copy of the repeats is kept, its calls do not run and nothing is asked again
+    # a reply the server ended as a loop: one copy of the repeats is kept, its calls do not run and nothing is asked again, but for a
+    # loop that began in the thinking: once more, with thinking off (as run_turn)
     if (!defined $err and my $loop = ai::repetition_of($info)) {
+        if ($loop->{after_reasoning} and !$self->{calmed}++ and !utils::aborted() and defined ai::thinking_again()) {
+            log::error("sub-agent: the model got stuck in its thinking: asked again with thinking off");
+            $self->{calm} = 1;
+            return $self->request();
+        }
         my ($kept) = ai::trim_repetition($answer, $loop->{period});
         log::error("sub-agent: the model repeated itself ($loop->{period} characters, kind ".($loop->{kind} // '?')."): the repeats are left out");
         return $self->finish($kept, "the model was repeating itself");
