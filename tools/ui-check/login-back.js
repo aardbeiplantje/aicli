@@ -8,7 +8,8 @@ const path = require('path');
 const { firefox } = require('playwright');
 
 const ORIGIN = 'http://aicli.test';
-const LOGIN = fs.readFileSync(path.join(__dirname, '..', '..', 'ai', 'ui', 'login.html'));
+const UI = path.join(__dirname, '..', '..', 'ai', 'ui');
+const LOGIN = fs.readFileSync(path.join(UI, 'login.html'));
 const APP = '<!doctype html><title>aicli</title><p>the chat (a stand-in)</p>';
 const TICKET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -28,6 +29,9 @@ const TICKET = 'abcdefghijklmnopqrstuvwxyz0123456789';
     const u = new URL(route.request().url());
     const json = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) + '\n' });
     if (u.pathname === '/login.html') return route.fulfill({ status: 200, contentType: 'text/html', body: LOGIN });
+    if (/^\/(login\.js|login\.css|theme\.css)$/.test(u.pathname)) {
+      return route.fulfill({ status: 200, contentType: u.pathname.endsWith('.js') ? 'text/javascript' : 'text/css', body: fs.readFileSync(path.join(UI, u.pathname)) });
+    }
     if (u.pathname === '/') return route.fulfill({ status: 200, contentType: 'text/html', body: APP });
     if (u.pathname === '/auth/me') {
       return session === 200 ? json({ user: 'acme', totp: false, fresh: true })

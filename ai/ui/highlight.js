@@ -1,6 +1,6 @@
 // Syntax highlighting of the code blocks on the page. The rules are those of highlight.pm (the
 // terminal and the diffs): t/160_highlight.t runs this file in node and checks that both give the
-// same tokens. It is inlined into the page (ui.pm), and it only builds data: the page makes the
+// same tokens. The page loads it before app.js, and it only builds data: the page makes the
 // DOM nodes. tokens(lang, text) gives [class, text] pairs whose texts join back to text; the classes
 // are com, str, num, kw and var, '' is plain text.
 var highlight = (function () {

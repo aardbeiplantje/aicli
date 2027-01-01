@@ -9,6 +9,8 @@ use Cwd ();
 use Digest::SHA ();
 use Socket ();
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
 no warnings 'once';
 
@@ -58,7 +60,7 @@ my $font_file = "$fonts/vt323-latin-400.woff2";
 
 # --- the page: the font and the choice, the default takes nothing from the page ---------------
 {
-    my $html = slurp("$dir/ai/ui/index.html");
+    my $html = Page::text("$dir/ai/ui/index.html"); # with its script and style
     like($html, qr{\@font-face \{ font-family: "VT323";}, 'the page declares VT323');
     like($html, qr{url\("/vendor/fonts/vt323-latin-400\.woff2"\)}, 'from the agent\'s own address for it');
     like($html, qr{html\[data-font="pixel"\] \{ --mono: "VT323"}, 'pixel sets the monospace and sans text to VT323');

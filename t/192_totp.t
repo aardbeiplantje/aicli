@@ -199,7 +199,7 @@ is(login(user => 'tot-erin', password => 'wrong-password', code => hotp($KEY, $l
    "the right code does not help a wrong password");
 my $r = login(user => 'tot-erin', password => 'right-password', code => hotp($KEY, $login_step, 6), src => '10.1.0.1', now => $login_now);
 is($r->[0], 200, "the password and the right code log in");
-like(join('', map { $_->[1] } grep { $_->[0] eq 'Set-Cookie' } @{ $r->[1] }), qr/^aicli_jwt=/, "and the cookie is set");
+like(join('', map { $_->[1] } grep { $_->[0] eq 'Set-Cookie' } @{ $r->[1] }), qr/^__Host-aicli_jwt=/, "and the cookie is set");
 is(login(user => 'tot-erin', password => 'right-password', code => hotp($KEY, $login_step, 6), src => '10.1.0.1', now => $login_now)->[0], 401,
    "the same code is not accepted again");
 

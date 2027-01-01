@@ -7,6 +7,8 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 use File::Temp ();
 use Cwd ();
 use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
@@ -196,12 +198,8 @@ JS
 
 # the page has the highlighter and the diff's event
 {
-    open(my $fh, '<', $index_html) or die "index.html: $!";
-    local $/;
-    my $html = <$fh>;
-    close($fh);
-    my $n = () = $html =~ m{/\*highlight\.js\*/}g;
-    is($n, 1, 'page: the highlighter is inlined once (ui.pm replaces the placeholder)');
+    my $html = Page::text($index_html); # with its script
+    like($html, qr{<script src="/highlight\.js"></script>\n<script src="/app\.js"></script>}, 'page: the highlighter is loaded before the script that uses it');
     like($html, qr/addEventListener\("diff"/, 'page: a diff event is drawn');
     like($html, qr/highlight\.language\(tag\)/, 'page: a code block is coloured by its tag');
 }

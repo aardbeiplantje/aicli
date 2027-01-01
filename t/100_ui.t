@@ -6,6 +6,8 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 use Socket ();
 use IO::Socket::IP ();
 use IO::Socket::INET ();
@@ -91,7 +93,14 @@ like($r, qr{Location: /}, "the redirect goes to the page");
 
 $r = request('GET', '/', cookie => $ok_cookie);
 is(status_of($r), 200, "with the cookie the page is served");
-like(body_of($r), qr/EventSource/, "the page is the interface");
+like(body_of($r), qr{<script src="/app\.js">}, "the page is the interface");
+for my $f ([qw(app.js text/javascript EventSource)], [qw(highlight.js text/javascript tokens)], [qw(app.css text/css font-face)], [qw(theme.css text/css data-theme)]) {
+    my ($name, $type, $has) = @$f;
+    is(status_of(request("GET", "/$name")), 401, "$name needs the login");
+    $r = request("GET", "/$name", cookie => $ok_cookie);
+    is(status_of($r), 200, "with the cookie it is served");
+    like($r, qr{Content-Type: \Q$type\E;.*\Q$has\E}s, "as $type, the file itself");
+}
 
 $r = request('GET', '/state', cookie => $ok_cookie);
 is(status_of($r), 200, "state with the cookie");
@@ -248,9 +257,7 @@ is(status_of($r), 413, "a body too big is refused");
     ui::publish(wait => {text => 'waiting for model'});
     like(drain($b), qr/event: wait\ndata: \{"text":"waiting for model"\}/, "the wait event (the spinner) arrives");
     # the page shows the spinner for it and hides it at the first output
-    open(my $wfh, '<', "$FindBin::Bin/../ai/ui/index.html") or die "no page: $!";
-    my $page = do { local $/; <$wfh> };
-    close $wfh;
+    my $page = Page::text("$FindBin::Bin/../ai/ui/index.html"); # with its script
     like($page, qr/addEventListener\("wait"/, "the page listens for wait");
     like($page, qr/id="wait" class="wait" hidden/, "the page has the waiting line, hidden at first");
     ok(scalar(@ui::clients) == 1, "one client is listening");
@@ -356,8 +363,7 @@ SKIP: {
 # --- the page and the server agree on the themes ---------------------------------
 
 {
-    open(my $fh, '<', "$FindBin::Bin/../ai/ui/index.html") or die "no page: $!";
-    my $html = do { local $/; <$fh> };
+    my $html = Page::text("$FindBin::Bin/../ai/ui/index.html"); # with its script
     my ($js) = $html =~ m/var THEMES = \[([^\]]*)\]/;
     my @page = map {s/["\s]//gr} split /,/, ($js // '');
     is_deeply(\@page, \@ai::THEMES, "themes: the page has the names of the server, in the same order");

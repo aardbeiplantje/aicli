@@ -14,7 +14,7 @@ use File::Temp ();
 require "$FindBin::Bin/../auth.pl";
 no strict 'vars'; no warnings 'once'; # the globals of auth.pl (%QR, $QR_TTL, $JSON)
 
-my $COOKIE = 'aicli_jwt';
+my $COOKIE = '__Host-aicli_jwt';
 my $dir = File::Temp::tempdir("aicli_qr_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";
 local $ENV{AI_AUTH_TOTP} = "$dir/totp.json";       # a login from another device needs the second step

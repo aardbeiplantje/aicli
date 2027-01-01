@@ -92,7 +92,7 @@ goes into the queue that `chat_loop` reads (`ui::input()`). Output is server-sen
 Routes that change a chat (`/rewind`, `/restart`, `/redo`, job actions) send a message to the session's worker and
 return at once; the worker answers in events. Tool output over `AI_TOOL_INLINE` (64 KB) is kept in the session's
 `outputs/` folder and fetched by `GET /output`; a file the session holds is fetched by `GET /file`, both with an owner
-check. The page itself is `ai/ui/index.html` (one file, plain JavaScript, no framework).
+check. The page itself is `ai/ui/index.html` with `app.js` and `app.css` (plain JavaScript, no framework).
 
 The account's data in a worker: a worker reads its account's settings and the device's position once, before its
 sandbox closes (`worker::read_account`, `$ai::ACCOUNT`), and the master sends it the new data when a page saves them

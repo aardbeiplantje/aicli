@@ -21,7 +21,7 @@ server's automatic update. An agent is away while its image builds.
 ## To do: security of the login, nginx and the accounts (review of 2027-01-01)
 
 From reading `auth.pl`, the nginx template, the compose file, `broker.pl`, the sandbox and `ui.pm`, with checks on throwaway state. In the
-order to do them; nothing is built. A step is done with a test that fails without it.
+order to do them; only step 4 is built. A step is done with a test that fails without it.
 
 **Step 1: the accounts apart from each other** (before anybody else gets a login)
 
@@ -56,14 +56,10 @@ order to do them; nothing is built. A step is done with a test that fails withou
 - [ ] **Fewer rights**: `cap_drop: ALL` and `no-new-privileges` for nginx and the agent, with the few they need added back; see whether the agent
       still needs `SYS_PTRACE`.
 
-**Step 4: nginx and the cookie, smaller**
+**Step 4: nginx and the cookie** (built 2027-01-01: AGENTS.md, "auth.pl"). Left:
 
-- [ ] The login's cookie and `Authorization` are not passed on to the agent.
-- [ ] The cookie is `__Host-aicli_jwt` (the old name is accepted until its sessions have ended).
-- [ ] A limit of connections per client (`limit_conn`), shorter header and body timeouts, more `worker_connections`.
-- [ ] The access log without the query of the sign-in callbacks and of `/?token=`.
-- [ ] The page's scripts and styles as files, so that the security policy needs no `unsafe-inline`; `base-uri`, `form-action` and `object-src` set.
-- [ ] A role for the web interface: `/_gate` asks for `aicli-user` (today any account of the auth service may use it).
+- [ ] In February 2027: the old cookie name goes (`$OLD_COOKIE` in `auth.pl`, its part of `t/238`). Until then another name under the same
+      domain can still set that one.
 
 ## Open: needs a real run
 

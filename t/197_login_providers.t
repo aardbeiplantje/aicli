@@ -6,6 +6,8 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 use Crypt::OpenSSL::RSA ();
 use JSON::XS ();
 
@@ -54,9 +56,7 @@ for my $name (sort keys %cases) {
 }
 
 # --- the page: the buttons start hidden, the script shows the ones the server sets up -------------
-open(my $pfh, '<', "$FindBin::Bin/../ai/ui/login.html") or die "no login page: $!";
-my $page = do { local $/; <$pfh> };
-close $pfh;
+my $page = Page::text("$FindBin::Bin/../ai/ui/login.html"); # with its script
 
 like($page, qr{<div id="or" class="or" hidden>}, 'page: the divider starts hidden');
 like($page, qr{<a id="google" class="sso google" href="/auth/google/start" hidden>}, 'page: the Google button starts hidden');

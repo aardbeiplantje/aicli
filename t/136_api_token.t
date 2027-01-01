@@ -21,7 +21,7 @@ my $now = time();
 sub request {
     my (%o) = @_;
     my $h = "$o{method} $o{path} HTTP/1.1\r\nHost: ai.example.test\r\n";
-    $h .= "Cookie: aicli_jwt=$o{cookie}\r\n" if defined $o{cookie};
+    $h .= "Cookie: __Host-aicli_jwt=$o{cookie}\r\n" if defined $o{cookie};
     $h .= "Authorization: Bearer $o{bearer}\r\n" if defined $o{bearer};
     $h .= "Content-Length: 0\r\n\r\n";
     return parse_request($h);

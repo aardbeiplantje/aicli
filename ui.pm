@@ -24,7 +24,7 @@ use MIME::Base64 ();
 use Digest::SHA ();  # the WebSocket handshake (a core module)
 use live_speech;
 
-our ($listen, $token, $port, $bind, $html_file, $theme_file, $highlight_file, $gate);
+our ($listen, $token, $port, $bind, $html_file, $gate);
 our $tls_ctx;  # the TLS context, when the interface is https (--tls-cert and --tls-key)
 our $voice;     # the speech recognizer: undef (not checked yet), 'ok' (one of its endpoints answers), 'none' (neither AI_ASR_URL nor AI_ASR_FILE_URL set), 'unreachable'
 our @asr_models; # the speech models the recognizer lists (the page's choices for the mic), see _load_asr_models
@@ -79,8 +79,6 @@ sub start {
     $port = $listen->sockport;
     log::notice("web interface listening on $bind port $port");
     $html_file = File::Basename::dirname(__FILE__)."/ai/ui/index.html";
-    $theme_file = File::Basename::dirname(__FILE__)."/ai/ui/theme.css";
-    $highlight_file = File::Basename::dirname(__FILE__)."/ai/ui/highlight.js";
     loop::watch($listen, \&_accept);
     loop::timer(15, \&_ping);
     $ai::EVENT_SINK = \&publish;
@@ -2741,22 +2739,6 @@ sub _dispatch {
         local $/;
         my $html = <$fh>;
         close($fh);
-        # the colours: theme.css, the file the login page links too, inline in the page
-        my $theme = '';
-        if(open(my $tfh, '<:raw', $theme_file)){
-            local $/;
-            $theme = <$tfh>;
-            close($tfh);
-        }
-        $html =~ s{/\*theme\.css\*/}{$theme};
-        # the highlighter of the code blocks (ai/ui/highlight.js, the rules of highlight.pm), inline too
-        my $highlight = '';
-        if(open(my $hfh, '<:raw', $highlight_file)){
-            local $/;
-            $highlight = <$hfh>;
-            close($hfh);
-        }
-        $html =~ s{/\*highlight\.js\*/}{$highlight};
         return _respond($cn, 200, 'text/html; charset=utf-8', $html);
     }
 
@@ -3334,15 +3316,16 @@ sub _dispatch {
     if($p eq '/history' and $m eq 'GET'){
         return _history($cn, $acct, $q);
     }
-    # the 3D view of a model (ai/ui/viewer.js) and the three.js files it loads (ai/ui/vendor/three): .js files only
-    if($m eq 'GET' and $p =~ m{\A/(?:viewer\.js|vendor/three/[A-Za-z0-9_./-]+\.js)\z} and index($p, '..') < 0){
-        my $js_file = File::Basename::dirname($html_file).$p;
-        open(my $vfh, '<:raw', $js_file) and -f $js_file
+    # the page's scripts and styles (ai/ui: files, so the web server's policy needs no inline code), the 3D view of a
+    # model (viewer.js) and the three.js files it loads (ai/ui/vendor/three)
+    if($m eq 'GET' and $p =~ m{\A/(?:(?:app|highlight|viewer)\.js|(?:app|theme)\.css|vendor/three/[A-Za-z0-9_./-]+\.js)\z} and index($p, '..') < 0){
+        my $asset = File::Basename::dirname($html_file).$p;
+        open(my $vfh, '<:raw', $asset) and -f $asset
             or return _respond($cn, 404, 'text/plain', "no such file\n");
         local $/;
-        my $js = <$vfh>;
+        my $text = <$vfh>;
         close($vfh);
-        return _respond($cn, 200, 'text/javascript; charset=utf-8', $js);
+        return _respond($cn, 200, ($p =~ m/\.css\z/ ? 'text/css' : 'text/javascript').'; charset=utf-8', $text);
     }
     # the pixel font of the page's font choice (ai/ui/vendor/fonts: the file and its NOTICE and licence)
     if($m eq 'GET' and $p =~ m{\A/vendor/fonts/([A-Za-z0-9_-]+\.woff2)\z}){

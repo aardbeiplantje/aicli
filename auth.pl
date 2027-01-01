@@ -2,7 +2,7 @@
 # The auth service: the logins of the web interface, and the check of their JWT for nginx
 # (auth_request). It runs in a container of its own, with the local accounts of that
 # container (PAM, service aicli-auth). Its endpoints:
-#   POST /auth/login             user=...&password=...[&code=NNNNNN] -> 200 and the cookie aicli_jwt,
+#   POST /auth/login             user=...&password=...[&code=NNNNNN] -> 200 and the cookie __Host-aicli_jwt,
 #                                401 when refused, 429 (Retry-After: seconds) while the account or
 #                                the source address waits after failed tries (see "brute force")
 #   POST /auth/logout            the cookie cleared
@@ -20,9 +20,9 @@
 #   POST /auth/totp/setup        a two-step login for the signed-in account: 200 with its secret and QR code
 #                                (409 when it has one, 403 when the sign-in is not recent: AI_AUTH_FRESH)
 #   POST /auth/totp/confirm      {"code":"NNNNNN"}: the secret is kept once the app's code is right (401 when not)
-#   GET  /auth/verify[?role=R]   nginx's check: 200 with X-User and X-Roles (the claims of the
-#                                JWT in the cookie aicli_jwt or a Bearer token), 401 when there
-#                                is no valid JWT, 403 when the user has not the role R
+#   GET  /auth/verify[?role=R,S] nginx's check: 200 with X-User and X-Roles (the claims of the
+#                                JWT in the cookie __Host-aicli_jwt or a Bearer token), 401 when there
+#                                is no valid JWT, 403 when the user has none of the roles R, S
 # The login page is a static file (ai/ui/login.html, served by nginx). The JWT is RS256, signed with the RSA key of AI_AUTH_KEY (made at the first start, kept in
 # the volume). Its claims: sub (the user), roles (the groups of the user that start with
 # aicli-), iat, exp, iss. Passwords are never logged, nor the tokens.
@@ -84,7 +84,12 @@ use Fcntl ();
 our $JSON = JSON::XS->new->canonical->allow_nonref;
 our $ISSUER = 'aicli-auth';
 our $ROLE_PREFIX = 'aicli-';
-our $COOKIE = 'aicli_jwt';
+# the cookie of a login. A browser takes a __Host- cookie only over https, for this host and for the whole
+# site, so another name under the same domain cannot set it
+our $COOKIE = '__Host-aicli_jwt';
+# its name before 2027-01-01: still read, and the check (/auth/verify) gives the browser the new one. To be
+# removed in February 2027: a session ends after a month (AI_AUTH_SESSION_MAX)
+our $OLD_COOKIE = 'aicli_jwt';
 our $MAX_REQUEST = 8192;
 
 # --- accounts ---------------------------------------------------------------------------------
@@ -1209,7 +1214,7 @@ sub token_of {
     my ($req) = @_;
     my $auth = $req->{headers}{authorization} // '';
     return $1 if $auth =~ m/\ABearer\s+(\S+)\z/;
-    return cookie_of($req, $COOKIE);
+    return cookie_of($req, $COOKIE) // cookie_of($req, $OLD_COOKIE);
 }
 
 sub _response {
@@ -1218,8 +1223,8 @@ sub _response {
 }
 
 sub _cookie {
-    my ($value, $max_age) = @_;
-    return join('; ', "$COOKIE=$value", 'Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax', "Max-Age=$max_age");
+    my ($value, $max_age, $name) = @_;
+    return join('; ', ($name // $COOKIE)."=$value", 'Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax', "Max-Age=$max_age");
 }
 
 
@@ -1708,7 +1713,7 @@ sub handle {
     if ($path eq '/auth/logout' and $m eq 'POST') {
         my ($claims) = jwt_verify($rsa, token_of($req), $now);
         revoke_session($claims, $now) if $claims;
-        return _response(200, 'logged out', headers => [['Set-Cookie', _cookie('', 0)]]);
+        return _response(200, 'logged out', headers => [['Set-Cookie', _cookie('', 0)], ['Set-Cookie', _cookie('', 0, $OLD_COOKIE)]]);
     }
     if ($path eq '/auth/verify') { # nginx's subrequest may use any method
         my ($claims, $why) = jwt_verify($rsa, token_of($req), $now);
@@ -1746,9 +1751,15 @@ sub handle {
             print STDERR "auth: verify refused: a token for $claims->{aud} is not a login\n";
             return _response(401, 'unauthorized');
         }
-        # the second half of the token's life: a new token, the roles read again
+        # the roles that pass (one of them is enough): a token without one is refused, unless the account was
+        # given the role since the login
+        my @need = grep { length } split /,/, $req->{query}{role} // '';
+        my $may = sub { my %have = map { $_ => 1 } @_; return !@need || grep { $have{$_} } @need };
+        my $late = !$may->(@{ $claims->{roles} // [] }) && $may->(roles_of($claims->{sub}));
+        # the second half of the token's life, or a role given since: a new token, the roles read again
+        # (nginx passes one Set-Cookie on, so there is never more than one here)
         my @set_cookie;
-        if ($now - $claims->{iat} >= token_lifetime() / 2) {
+        if ($late or $now - $claims->{iat} >= token_lifetime() / 2) {
             my $name = $claims->{sub};
             if (!getpwnam($name)) {
                 print STDERR "auth: verify refused: no account $name\n";
@@ -1760,13 +1771,14 @@ sub handle {
             @set_cookie = (['Set-Cookie', _cookie($token, session_max())]);
             $claims = { sub => $name, roles => \@roles, acct => account_id($name) };
         }
-        my $need = $req->{query}{role};
-        if (defined $need and length $need) {
-            my %have = map { $_ => 1 } @{ $claims->{roles} // [] };
-            if (!$have{$need}) {
-                print STDERR "auth: $claims->{sub} lacks $need\n";
-                return _response(403, 'forbidden');
-            }
+        elsif (!defined cookie_of($req, $COOKIE) and defined(my $old = cookie_of($req, $OLD_COOKIE))) {
+            # a login of before the new name: the same token, under that name
+            @set_cookie = (['Set-Cookie', _cookie($old, session_max())])
+                if ($req->{headers}{authorization} // '') !~ m/\ABearer\s/;
+        }
+        if (!$may->(@{ $claims->{roles} // [] })) {
+            print STDERR "auth: $claims->{sub} has none of the roles ", join(', ', @need), "\n";
+            return _response(403, 'forbidden');
         }
         return _response(200, 'ok', headers => [
             ['X-User', $claims->{sub}], ['X-Roles', join(',', @{ $claims->{roles} // [] })],

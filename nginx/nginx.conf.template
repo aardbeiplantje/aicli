@@ -2,17 +2,26 @@
 # (the qr project's TLS and headers, adapted), and every request goes to the agent on
 # the host's loopback. Stock nginx: no extra modules.
 worker_processes 2;
+worker_rlimit_nofile 8192; # a proxied request is two connections
 error_log /dev/stderr warn; # the container's log: docker compose logs nginx (bounded by the logging of docker-compose.yaml)
 pid /run/nginx.pid;
 
 events {
-    worker_connections 512;
+    worker_connections 4096; # per worker
 }
 
 http {
     server_tokens off;
     include /etc/nginx/mime.types;
-    log_format main '$remote_addr - [$time_local] "$request" $status $body_bytes_sent "$http_user_agent"';
+    map_hash_bucket_size 128; # before the first map (the searxng one has a whole header as its key: a 64 character token)
+    # the log has no secret of an address: the query of the login service (the sign-in callbacks: a code and
+    # a state) and any query with a token= are written as "?-"
+    map $request $log_request {
+        default $request;
+        "~^(?<log_auth>[A-Z]+ /auth/[^ ?]*)\?[^ ]*(?<log_auth_end> .*)?$"          "$log_auth?-$log_auth_end";
+        "~^(?<log_token>[A-Z]+ [^ ?]*)\?([^ ]*&)?token=[^ ]*(?<log_token_end> .*)?$" "$log_token?-$log_token_end";
+    }
+    log_format main '$remote_addr - [$time_local] "$log_request" $status $body_bytes_sent "$http_user_agent"';
     access_log /dev/stdout main; # the same log
 
     sendfile on;
@@ -21,9 +30,16 @@ http {
     keepalive_timeout 65;
     types_hash_max_size 4096;
 
+    # a client that sends its request slowly does not hold a connection for long (the defaults are 60 s). The
+    # body's time is between two reads, so a slow upload still works
+    client_header_timeout 15s;
+    client_body_timeout 30s;
+    # the requests a client has open at once (with HTTP/2 each request counts): a tab holds one for its events
+    # and one for the live mic
+    limit_conn_zone $binary_remote_addr zone=clients:10m;
+    limit_conn_status 429;
+
     # searxng for other tools: a bearer token, and a rate limit per address
-    # (the key of the map is the whole header: a 64 character token needs the bigger buckets)
-    map_hash_bucket_size 128;
     map $http_authorization $searxng_ok {
         default 0;
         "Bearer ${SEARXNG_API_TOKEN}" 1;
@@ -73,14 +89,19 @@ http {
         }
 
         include /etc/nginx/security-headers.conf;
+        limit_conn clients 100;
 
-        # public: the login page and the stylesheet it uses (ai/ui, mounted here), and the
-        # login itself (the auth service). Everything else needs the login (auth_request).
-        location = /login.html {
-            alias /etc/nginx/ui/login.html;
+        # public: the login page with its script and stylesheets, the page of an account without a role (ai/ui,
+        # mounted here), and the login itself (the auth service). Everything else needs the login (auth_request).
+        # no-cache: the browser asks each time whether the file changed, so a page and its script are of one version
+        location ~ ^/(login\.html|login\.css|login\.js|no-role\.js|theme\.css)$ {
+            root /etc/nginx/ui;
+            include /etc/nginx/security-headers.conf;
+            add_header Cache-Control no-cache;
         }
-        location = /theme.css {
-            alias /etc/nginx/ui/theme.css;
+        location = /no-role.html {
+            internal;
+            root /etc/nginx/ui;
         }
         # the icon of the pages (a strawberry, drawn for aicli): public, the login page shows it too
         location = /favicon.ico {
@@ -113,6 +134,7 @@ http {
         # the callback of the sign-in with Google (see auth.pl): the code is exchanged at Google over https,
         # a call out, so it has the login's limit too
         location = /auth/google/callback {
+            error_log /dev/stderr crit; # a message of the error log has the whole request, with the code
             limit_req zone=login burst=5 nodelay;
             limit_req_status 429;
             set $auth http://auth:9000;
@@ -123,6 +145,7 @@ http {
         }
         # the same for the callback of the sign-in with GitHub (its token and addresses are asked over https)
         location = /auth/github/callback {
+            error_log /dev/stderr crit; # a message of the error log has the whole request, with the code
             limit_req zone=login burst=5 nodelay;
             limit_req_status 429;
             set $auth http://auth:9000;
@@ -141,7 +164,8 @@ http {
         # the check of a request (auth_request): the auth service's JWT check, internal only
         location = /_gate {
             internal;
-            set $auth_verify http://auth:9000/auth/verify;
+            # the web interface is for the accounts with one of these roles (403 for another)
+            set $auth_verify http://auth:9000/auth/verify?role=aicli-user,aicli-operator;
             proxy_pass $auth_verify;
             proxy_pass_request_body off;
             proxy_set_header Content-Length "";
@@ -166,6 +190,7 @@ http {
         # the agents' polls, answers and tunnel: the broker checks the agent's token (32 random bytes) on each request
         location /agents/ {
             limit_req zone=agents burst=1000 nodelay;
+            limit_conn clients 300; # several agents behind one address, each with its poll and its tunnels
             set $broker http://broker:9100;
             proxy_pass $broker;
             proxy_http_version 1.1;
@@ -234,6 +259,7 @@ http {
             add_header Set-Cookie $aicli_cookie always;
             include /etc/nginx/security-headers.conf;
             error_page 401 = @login;
+            error_page 403 /no-role.html; # the gate's 403 only: the agent's own answers pass as they are
             # the uploads (POST /upload: a photo, a file of the project) go up to the agent's cap for them (ui.pm, MAX_UPLOAD, 64 MB);
             # the agent keeps its own, smaller caps for the other routes, so only this location is raised
             client_max_body_size 64m;
@@ -249,6 +275,9 @@ http {
             # headers the agent never sees the upgrade and answers 400
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
+            # the login stays here: the agent, which runs the model's commands, never sees a cookie or token that logs in
+            proxy_set_header Cookie "";
+            proxy_set_header Authorization "";
             # the agent trusts this secret (it is not published): nginx has checked the login
             proxy_set_header X-Aicli-Gate ${AICLI_GATE_SECRET};
             proxy_set_header X-Aicli-User $aicli_user;

@@ -6,12 +6,12 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 
 my $root = "$FindBin::Bin/..";
 
-open(my $fh, '<', "$root/ai/ui/index.html") or die "no page: $!";
-my $page = do { local $/; <$fh> };
-close $fh;
+my $page = Page::text("$root/ai/ui/index.html"); # with its script
 
 my ($handler) = $page =~ m/getElementById\("logout"\)\.addEventListener\("click", function \(\) \{(.*?)\n  \}\);/s;
 ok(defined $handler, "the logout button has its click handler");

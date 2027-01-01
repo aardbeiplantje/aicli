@@ -965,9 +965,12 @@ the host, and the host's firewall must allow the agent's network to reach its po
 ## Logins
 
 Behind nginx, every page but the login page goes through the auth service (`auth.pl`, the container `auth`). It checks
-a local account of its container with PAM and sets a cookie, `aicli_jwt` (an RS256 JWT with the user, the account ID,
+a local account of its container with PAM and sets a cookie, `__Host-aicli_jwt` (an RS256 JWT with the user, the account ID,
 the roles: the groups `aicli-*` of the account). A login lasts a week idle and a month at most (a token is renewed in
 its second half); logout ends it, and so do `user del` and `user passwd` for every session of the user.
+
+The web interface needs the role `aicli-user` (or `aicli-operator`). An account without one can log in but gets a page
+that says so; `user role add NAME aicli-user` lets it in, without a new login.
 
 The accounts are made and changed in the container:
 

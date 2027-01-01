@@ -7,12 +7,12 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 
 my $root = "$FindBin::Bin/..";
 
-open(my $fh, '<', "$root/ai/ui/login.html") or die "no login page: $!";
-my $page = do { local $/; <$fh> };
-close $fh;
+my $page = Page::text("$root/ai/ui/login.html"); # with its script
 
 like($page, qr/<input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"/,
      "the page has the code field (digits, one-time-code, six characters)");

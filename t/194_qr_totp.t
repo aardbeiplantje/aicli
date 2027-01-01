@@ -40,7 +40,7 @@ sub req {
     my ($method, $path, $body, $cookie) = @_;
     $body //= '';
     my $h = "$method $path HTTP/1.1\r\nHost: ai.example.test\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 10.2.0.1\r\n";
-    $h .= "Cookie: aicli_jwt=$cookie\r\n" if defined $cookie;
+    $h .= "Cookie: __Host-aicli_jwt=$cookie\r\n" if defined $cookie;
     $h .= "Content-Length: ".length($body)."\r\n\r\n$body";
     return parse_request($h);
 }
@@ -86,8 +86,8 @@ my $at3 = $NOW + 2000;
 my $t3 = qr_issue('daemon', $at3);
 $r = redeem($t3, code_at($at3), $at3);
 is($r->[0], 200, "the right code: a login from another device");
-like(header($r, 'Set-Cookie') // '', qr/\Aaicli_jwt=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax/, "with the cookie of a new session");
-my ($claims) = jwt_verify($rsa, (header($r, 'Set-Cookie') =~ m/aicli_jwt=([^;]*)/)[0], $at3);
+like(header($r, 'Set-Cookie') // '', qr/\A__Host-aicli_jwt=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax/, "with the cookie of a new session");
+my ($claims) = jwt_verify($rsa, (header($r, 'Set-Cookie') =~ m/__Host-aicli_jwt=([^;]*)/)[0], $at3);
 is($claims->{sub}, 'daemon', "and the cookie is the account's");
 
 # the code of a step is used once: the same code on another ticket is refused

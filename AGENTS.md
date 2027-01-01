@@ -260,7 +260,7 @@ Lessons:
   go in the project's own AGENTS.md).
   `ai/imagemagick/policy.xml` is the ImageMagick policy of the `convert` tool
   (`MAGICK_CONFIGURE_PATH` points at its directory in the child).
-- **ai/ui/** – the page: `index.html` (with its import map of three.js), `theme.css`, the icon, `viewer.js`
+- **ai/ui/** – the page: `index.html` (with its import map of three.js), its script `app.js` and style `app.css`, `highlight.js`, `theme.css`, the login page (`login.*`), `no-role.*`, the icon, `viewer.js`
   (the 3D view of a model, loaded on its click) and `vendor/three/` (three.js, MIT: `LICENSE`, and `NOTICE`
   with the version and the SHA-256 of each file that is there; `t/158` checks them, and that no other `.js` is there).
   `vendor/fonts/` is VT323 (SIL Open Font License: `VT323-OFL.txt`, and `NOTICE` with the checksum; `t/181` checks it).
@@ -412,10 +412,11 @@ Lessons:
   (behind nginx).
 - **auth.pl** – the auth service (`Dockerfile.auth`, container `auth`, not published, on
   `aicli-net`): `POST /auth/login` checks the local account with PAM (`/etc/pam.d/aicli-auth`,
-  `auth/aicli-auth.pam`) and sets the cookie `aicli_jwt`, an RS256 JWT (`Crypt::OpenSSL::RSA`,
+  `auth/aicli-auth.pam`) and sets the cookie `__Host-aicli_jwt` (the name before, `aicli_jwt`, is still read, and a check gives the browser the new one; `$OLD_COOKIE` goes in February 2027), an RS256 JWT (`Crypt::OpenSSL::RSA`,
   key in the volume `aicli-auth`, made at the first start) with `sub`, `roles` (the groups
-  `aicli-*` of the account), `iat`, `exp`. `GET /auth/verify[?role=R]` is nginx's `auth_request`:
-  200 with `X-User` and `X-Roles`, 401 without a valid token, 403 without the role.
+  `aicli-*` of the account), `iat`, `exp`. `GET /auth/verify[?role=R,S]` is nginx's `auth_request`:
+  200 with `X-User` and `X-Roles`, 401 without a valid token, 403 with none of the roles (a role given since the login counts: a new token).
+  The web interface's gate asks for `aicli-user` or `aicli-operator`; the 403 shows `ai/ui/no-role.html`.
   Sessions: a token lasts seven days idle (AI_AUTH_LIFETIME, 604800, so a week idle logs out); a request in its second half gets a new
   token (`Set-Cookie`, the roles read again); a session (`sid`, every token of one login) ends a
   month after its login (AI_AUTH_SESSION_MAX). Logout revokes the session; `user del` and
@@ -431,11 +432,14 @@ Lessons:
   `tools/ui-check/qr-phone.js` checks the box on a phone-sized view. The phone
   `POST /auth/qr/peek` (the user, nothing used), then `POST /auth/qr/redeem` after the user's
   confirmation and the code from the user's app (see the two-step login below): a new session of its own.
-  nginx serves the login page (`ai/ui/login.html`, public, with `ai/ui/theme.css`, mounted read-only
+  nginx serves the login page (`ai/ui/login.html`, public, with `login.js`, `login.css` and `theme.css`, mounted read-only
   at `/etc/nginx/ui`) and sends every other page through `auth_request` (`/_gate`): the agent gets
   `X-Aicli-Gate` (AI_GATE_SECRET, made by deploy.sh, shared with nginx) and `X-Aicli-User`. The
-  agent accepts the gate secret, or its own page token without nginx. The theme block of the chat
-  is `ai/ui/theme.css`, inlined by the agent (`/*theme.css*/` in index.html).
+  agent accepts the gate secret, or its own page token without nginx; the login's cookie and `Authorization` are not passed on to it.
+  **No inline code in a page**: the security policy (`nginx/security-headers.conf`) has no `unsafe-inline`, so a script or style is a
+  file of `ai/ui` (a new one needs its route in `ui.pm`, or in nginx's public list for the login page), and no `style=` or `onclick=`
+  attribute is used. The import map of `index.html` is allowed by its hash: change both together (`t/238` says the new hash).
+  nginx's log leaves out the query of `/auth/...` and of any address with `token=`.
   Passwords are set by auth.pl itself (`set_password`, asked twice on the terminal): its rules
   (AI_AUTH_MINLEN, default 10; printable; not the account name), a SHA-512 crypt hash with
   AI_AUTH_ROUNDS rounds (default 100000), stored with `chpasswd -e` (the hash on its standard input). The system passwd command is
@@ -986,6 +990,7 @@ Other APIs are reached through an OpenAI compatible gateway, such as LiteLLM or 
 | `t/224_agent_sh.t` | `agent.sh`, `pods/run.sh` and `pods/entrypoint.sh` with a stand-in `docker` (its arguments recorded): two steps per start (the enrollment step gets only the flavor and build options; the agent step the directory, AI_AGENT_WORK, AI_DIR and AI_AGENT_PROJECT), the machine file in its volume and an older one moved there, no mount from the home directory, one volume per flavor, the first start and the later ones, the enrollment's defaults (name, tags), refusals before anything starts, running and stopped containers, `--stop`, `-d`, two directories of one name, a directory with a space, run.sh's defaults unchanged and its overrides, AI_AGENT_WORK in the entrypoint, the sudo chown of AI_DIR; shellcheck of the scripts when installed |
 | `t/233_restart_agent.t` | the restart of an agent: the hub keeps its restart level (0, 1 or 2) and auto_update, and refuses other values; the agent's restart request (no valid ID, old, no AI_AGENT_RESTART, an update at level 1, the ID kept in restart.last is ignored, an unwritable state directory, a job that finishes first, a job that does not, exit 75 or 76); the announce; the control mailbox's request and the master's write; the master's restart (the named machine, this server refused, the busy sessions and helper tasks named and force, its own turn answered at once and sent after it, a detached agent's update refused, an old agent, the wait for the start, the cancel, the version words) |
 | `t/235_stream_resume.t` | the event stream after a cut connection: the events kept with their IDs, what a page missed (one account's only, pieces of a text joined), an ID not known any more (the whole chat), the running answer for a page that opens the chat in the middle of a turn |
+| `t/238_web_security.t` | the cookie's name and the old one, the role of the gate, nginx's rules (the login not passed on, the limits, the log), and no inline code in the pages (the policy's hash of the import map) |
 | `t/126_enrollment.t` | the enrollment without sockets: a user's token (only its hash kept, a new one replaces it, used once: a second use is refused), agents enrolled with it (own token, hash only), the names and tags checked, the list of a user, revocation (owner only, the token stops), the state file over a restart |
 | `t/135_error_display.t` | the errors of a tool read whole on the page (a line is not cut at the terminal width there; an error has up to 40 lines, a result 8) |
 | `t/154_ocr.t` | the ocr tool: the text of a picture (tesseract's program stood in, the OCR service's job stood in); the text saved beside the picture as NAME.txt (a folder, a taken name goes to the next free one, a write that fails keeps the text and says why, non-ASCII bytes); the result is the text, its `[aicli file]` line and the note for the model last (`tools::ocr_result`, `ocr_split`, `ocr_block`); the engine, the language, the page mode, the prompt, the job's states |

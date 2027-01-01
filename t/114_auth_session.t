@@ -11,7 +11,7 @@ use File::Temp ();
 
 require "$FindBin::Bin/../auth.pl";
 
-my $COOKIE = 'aicli_jwt';
+my $COOKIE = '__Host-aicli_jwt';
 
 my $dir = File::Temp::tempdir("aicli_session_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 local $ENV{AI_AUTH_REVOKED} = "$dir/revoked.json";

@@ -8,6 +8,8 @@ use strict; use warnings;
 
 use Test::More;
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 use Socket ();
 use Digest::SHA ();
 use File::Basename ();
@@ -129,12 +131,12 @@ while ($notice =~ m/^([0-9a-f]{64})  (\S+)$/mg) { push @vendored, [$2, $1] }
 # the page: the import map of three.js, the viewer loaded on the first click, no other script from outside
 
 {
-    my $html = slurp("$ui_dir/index.html");
+    my $html = Page::text("$ui_dir/index.html"); # with its script
     like($html, qr{<script type="importmap">\{"imports": \{"three": "/vendor/three/build/three\.module\.js"\}\}</script>},
         "the page maps 'three' to the vendored build");
     like($html, qr{import\("/viewer\.js"\)}, "the viewer is loaded when it is asked for");
     like($html, qr/view in 3D/, "a model file has its view button");
-    unlike($html, qr{<script[^>]+\bsrc=}i, "the page loads no script from a file of its own");
+    unlike($html, qr{<script[^>]+\bsrc="(?!/[a-z])}i, "the page loads no script from outside");
     unlike($html, qr{<link[^>]+\bhref="https?:}i, "nor a stylesheet or icon from outside");
 }
 

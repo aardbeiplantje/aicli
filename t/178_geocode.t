@@ -10,6 +10,8 @@ use Cwd ();
 use Socket ();
 use JSON::XS ();
 use FindBin;
+use lib "$FindBin::Bin/lib";
+use Page;
 use lib "$FindBin::Bin/..", "$FindBin::Bin/lib";
 no warnings 'once';
 
@@ -213,9 +215,7 @@ sub ask {
 
 # the page has the look-up button and the time zone field
 {
-    open(my $fh, '<', $html_file) or die "$html_file: $!";
-    my $html = do { local $/; <$fh> };
-    close($fh);
+    my $html = Page::text($html_file); # with its script
     like($html, qr{id="setlocate"}, 'the page has the look-up button, next to the city');
     like($html, qr{fetch\("/settings/locate"}, 'and it asks the route');
     like($html, qr{id="timezone" list="zones"}, 'the page has the time zone field, with the browser\'s list');

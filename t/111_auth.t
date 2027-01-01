@@ -17,7 +17,7 @@ use Crypt::OpenSSL::RSA ();
 my $script = "$FindBin::Bin/../auth.pl";
 require $script;
 
-my $COOKIE = "aicli_jwt";
+my $COOKIE = "__Host-aicli_jwt";
 my $JSON = JSON::XS->new->canonical->allow_nonref;
 
 my $dir = File::Temp::tempdir("aicli_auth_XXXXXX", TMPDIR => 1, CLEANUP => 1);
