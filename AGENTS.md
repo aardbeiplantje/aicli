@@ -653,7 +653,8 @@ A result wakes an idle web chat at most `AI_JOB_TURNS` (3) times in a row withou
 `jobs::user_wrote` in `chat_completion`): a model that answers each result with another job would otherwise go on without end.
 
 The OCR text (`ocr`, ai.pm `tools::ocr_result`): the result is the text, its `[aicli file] NAME.txt` line, and the note for the model
-last; the note is not shown (`ocr_split` takes the text out). A model read's text comes at the job's end as the job's message
+last; the note is not shown (`ocr_split` takes the text out). A text the service cut off (`finish_reason` `length` or `repeat`) ends with a
+line that says so (`_ocr_cut`), in the block and in the file. A model read's text comes at the job's end as the job's message
 (`[job J1 (ocr): done]`), a tesseract text in its call's result. The page's block: `jobs::_finish` and the answer path emit the
 event `ocr` (`tools::ocr_block`, ui.pm), drawn by `ocrBlock` (index.html); from history, `ui::_describe_entry`/`_job_ocr` and
 `_tool_item` (`item.ocr`). The block has no class `file`, so a revert (`takeAnswerOff`) takes it off with its answer.

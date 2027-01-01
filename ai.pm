@@ -9614,7 +9614,16 @@ sub _finish_ocr {
     my $text = ai::to_text($reply->{text} // '');
     $text =~ s/\s+\z//;
     die "no text found in $in\n" unless length $text;
+    $text .= _ocr_cut($reply->{finish_reason});
     return _ocr_done($in, $model, $text, $deg);
+}
+
+# the last line of a text that is not whole (the service's finish_reason: length, repeat), "" for a whole one. It is part of the text:
+# the user sees it in the block and in the saved file, and the model reads it
+sub _ocr_cut {
+    my ($finish) = @_;
+    my $why = {length => "the model's limit for one picture is reached", repeat => 'the model began to repeat itself'}->{$finish // ''};
+    return defined $why ? "\n\n[The text is cut off here: $why. The rest of the picture is not read; a part of it as its own picture may read whole.]" : '';
 }
 
 # the text of a picture by tesseract (the program, its language and page mode); see ocr_b8e4

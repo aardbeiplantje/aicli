@@ -156,6 +156,24 @@ mode_of('text');
     $CONTENT = $content->("Hello OCR\nsecond line\n");
     @STATES = ();
 
+    # a text the service cut off says so in its last line (on the page and in the file), a whole one and an older service's do not
+    {
+        my %has = (length => qr/\n\n\[The text is cut off here: the model's limit for one picture is reached\. [^\n]+\]\z/,
+                   repeat => qr/\n\n\[The text is cut off here: the model began to repeat itself\. [^\n]+\]\z/);
+        for my $f ('length', 'repeat', 'stop', undef) {
+            $CONTENT = $J->encode({object => 'ocr', text => "Hello OCR\n", defined $f ? (finish_reason => $f) : ()});
+            my $r = tools::ocr_b8e4(["scan.png", "", "", "model"]);
+            my $text = (tools::ocr_split($r))[2];
+            if (my $re = $has{$f // ''}) {
+                like($text, $re, "finish_reason $f: the text says it is cut off");
+                like(slurp("$ws/".file_of($r)), qr/\AHello OCR\n\n\[The text is cut off here: /, "$f: and so does the file");
+            } else {
+                is($text, 'Hello OCR', 'finish_reason '.($f // 'none').': the text as it is');
+            }
+        }
+        $CONTENT = $content->("Hello OCR\nsecond line\n");
+    }
+
     # the request: the picture as PNG, the model, 2048 tokens and the prompt; the job's URL, then its content's
     {
         @REQ = ();
