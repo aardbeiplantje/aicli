@@ -18,6 +18,53 @@ only). The offline removal uses the account's last answer of the broker (at most
 Not seen live: a restart and an update of an agent by `agent.sh` (exit 75 and 76, `t/224` and `t/233` have stand-ins for docker and git), and the
 server's automatic update. An agent is away while its image builds.
 
+## To do: security of the login, nginx and the accounts (review of 2027-01-01)
+
+From reading `auth.pl`, the nginx template, the compose file, `broker.pl`, the sandbox and `ui.pm`, with checks on throwaway state. In the
+order to do them; nothing is built. A step is done with a test that fails without it.
+
+**Step 1: the accounts apart from each other** (before anybody else gets a login)
+
+- [ ] **The broker's socket asks who calls.** A secret only the master holds (sent on each request, or a peer check that a tool's process
+      cannot pass); the sandbox does not cover Unix sockets. Session workers and tools go through the master, for their own account only.
+      Test: a confined child gets a refusal for every operation.
+- [ ] **Tools read only their own project.** A default `AI_SANDBOX_READ` in the stack: the system directories, the project, the temp
+      directory. Check before: the workers, git, python, OpenSCAD, the slicer, ssh and the caches still work (`worker::read_account` is ready
+      for it). Test: a tool of one account cannot read the other's project, sessions or the state directory.
+
+**Step 2: the login service, small changes**
+
+- [ ] **The limits per IPv6 /64**, in `source_of` and in nginx's `limit_req` zones (a `map` of the address). "Open: the stack", item 1.
+- [ ] **The roles at each check**: `/auth/verify` reads them from the account, not from the token (today a change waits for the token's
+      renewal, up to half of `AI_AUTH_LIFETIME`).
+- [ ] **A `revoked.json` that cannot be read refuses the logins**, as the throttle's and the TOTP file do.
+- [ ] **The sign-in starts** (`/auth/google/start`, `/auth/github/start`): nginx's login limit, and a maximum of open states.
+- [ ] **The sign-in belongs to the browser that started it**: a short-lived cookie with the state, checked by the callback.
+- [ ] **Enrollment tokens expire** (about 15 minutes; the page says until when).
+- [ ] **The calls to Google and GitHub do not hold the service**: a child process, so that nginx's checks are answered meanwhile (a call
+      may take 15 s). The password check (about 32 ms) can stay.
+- [ ] **Google and GitHub accounts by their fixed user ID**: kept at the first sign-in by address, then the ID counts. (Their sign-in without a
+      TOTP code is the user's decision: "Open: the stack", item 9.)
+
+**Step 3: networks and containers** (changes the setup: plan the move with the user)
+
+- [ ] **Separate networks**: nginx with auth; nginx with the agent; the agent with the broker, flm, searxng and the proxy. The auth service also
+      wants a secret from nginx, and takes the source address from nginx only. "Open: the stack", item 2.
+- [ ] **A key for the inference server** (rocm-hip: its nginx or the server), sent by aicli's master; at least for the routes that change
+      something (loading, unloading, the GPU share). Until then: the host's firewall keeps its port inside (the user checks this).
+- [ ] **The proxy refuses private and local addresses** (squid), with the services the tools need as exceptions.
+- [ ] **Fewer rights**: `cap_drop: ALL` and `no-new-privileges` for nginx and the agent, with the few they need added back; see whether the agent
+      still needs `SYS_PTRACE`.
+
+**Step 4: nginx and the cookie, smaller**
+
+- [ ] The login's cookie and `Authorization` are not passed on to the agent.
+- [ ] The cookie is `__Host-aicli_jwt` (the old name is accepted until its sessions have ended).
+- [ ] A limit of connections per client (`limit_conn`), shorter header and body timeouts, more `worker_connections`.
+- [ ] The access log without the query of the sign-in callbacks and of `/?token=`.
+- [ ] The page's scripts and styles as files, so that the security policy needs no `unsafe-inline`; `base-uri`, `form-action` and `object-src` set.
+- [ ] A role for the web interface: `/_gate` asks for `aicli-user` (today any account of the auth service may use it).
+
 ## Open: needs a real run
 
 - **Speech language on the page.** On 2026-12-07 the page's English was heard as Icelandic: the request
