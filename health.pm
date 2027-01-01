@@ -77,6 +77,33 @@ sub request {
     return;
 }
 
+# GET and POST /health/share, for the operator (ui.pm checks it): the percentage of the GPU the inference server may use (its
+# /v1/gpu/share), asked, or set when $percent is given. Not cached. available false: a server without the route (404) or started
+# without its library (503), or one that does not answer: the page hides the slider, or says why a change did not take.
+sub share {
+    my ($cn, $percent) = @_;
+    my $base = base();
+    return ui::_json($cn, 200, {available => \0, why => 'no inference server to ask'}) unless defined $base;
+    loop::http(
+        (defined $percent ? (method => 'post', data => $::JSON->encode({percent => 0 + $percent}), headers => ['Content-Type: application/json'])
+                          : (method => 'get')),
+        url => "$base/v1/gpu/share", timeout => 30, connect_timeout => 2, # (a picture's step can hold the answer for many seconds)
+        proxy => '',
+        on_done => sub {
+            my ($req) = @_;
+            return if !$cn or $cn->{closed};
+            my $code = $req->{code} // 0;
+            my $d = eval {$::JSON->decode($req->{body} // '')};
+            return ui::_json($cn, 200, {available => \1, percent => $d->{percent}})
+                if $code == 200 and ref $d eq 'HASH' and defined $d->{percent};
+            my $why = ref $d eq 'HASH' && ref $d->{error} eq 'HASH' ? $d->{error}{message} : undef;
+            $why //= $code ? "the inference server answered $code" : 'the inference server did not answer: '.($req->{error} // 'no answer');
+            return ui::_json($cn, 200, {available => \0, why => $why});
+        },
+    );
+    return;
+}
+
 sub _fetch {
     my ($key, $what, $range) = @_;
     my $e = _entry($key);

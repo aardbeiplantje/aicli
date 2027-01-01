@@ -50,13 +50,14 @@ sub ask_all {
         if (!$pid) {
             my $c = IO::Socket::IP->new(PeerHost => '127.0.0.1', PeerPort => $port, Timeout => 10);
             POSIX::_exit(2) unless $c;
-            my $head = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n";
+            my $head = (defined $o{post} ? 'POST' : 'GET')." $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n";
+            $head .= "Content-Type: application/json\r\nContent-Length: ".length($o{post})."\r\n" if defined $o{post};
             $head .= "Cookie: aicli_token=$o{cookie}\r\n" if defined $o{cookie};
             $head .= "X-Aicli-Gate: $o{gate}\r\n" if defined $o{gate};
             $head .= "X-Aicli-Account: $o{account}\r\n" if defined $o{account};
             $head .= "X-Aicli-Roles: $o{roles}\r\n" if defined $o{roles};
             $head .= "Connection: close\r\n\r\n";
-            print {$c} $head;
+            print {$c} $head.($o{post} // '');
             my $all = do { local $/; <$c> } // '';
             open(my $fh, '>', $file) or POSIX::_exit(3);
             print {$fh} $all;
@@ -115,6 +116,33 @@ sub done_with_server { ui::stop(); FakeHealth::stop(); }
     is(status_of($forged_no_gate), 401, 'a forged X-Aicli-Roles without the gate is not a login');
     is(count_log('GET /v1/health/now'), 0, 'refused requests do not reach the inference server');
     done_with_server();
+}
+
+# --- the GPU share: the operator reads and sets it, nobody else; a bad value does not reach the server ------
+
+{
+    fresh();
+    unlink "$log.share";
+    my ($r) = ask_all(['/health/share', %$OPER]);
+    is_deeply([status_of($r), json_of($r)->{percent}], [200, 100], 'an operator reads the share');
+    ($r) = ask_all(['/health/share', %$OPER, post => '{"percent":20}']);
+    is_deeply([status_of($r), json_of($r)->{percent}], [200, 20], 'an operator sets it');
+    ($r) = ask_all(['/health/share', %$LOCAL]);
+    is(json_of($r)->{percent}, 20, 'the local operator reads the new share');
+    my $n = count_log('POST /v1/gpu/share');
+    my @no = ask_all(['/health/share', %$USER], ['/health/share', %$USER, post => '{"percent":50}'],
+                     ['/health/share', post => '{"percent":50}', roles => 'aicli-operator', account => $ACCT]);
+    is_deeply([map {status_of($_)} @no], [403, 403, 401], 'another login may neither read nor set it, a forged role is no login');
+    my @bad = ask_all(map {['/health/share', %$OPER, post => $_]} '{"percent":0}', '{"percent":101}', '{"percent":"x"}', '{"percent":[5]}', 'no json', '{}');
+    is_deeply([map {status_of($_)} @bad], [(400) x 6], 'a value that is no percentage is refused');
+    is(count_log('POST /v1/gpu/share'), $n, 'none of these reached the server');
+    done_with_server();
+    for my $o ([share => 'off'], [mode => '404']) {
+        fresh(@$o);
+        ($r) = ask_all(['/health/share', %$OPER]);
+        ok(status_of($r) == 200 && !json_of($r)->{available} && length json_of($r)->{why}, "a server without the share (@$o): not available, and why");
+        done_with_server();
+    }
 }
 
 # --- caching: three pages, one request; history every 10 s; the range is checked -----------------------

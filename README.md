@@ -292,7 +292,9 @@ with its GPU load, temperature and power beside it; a click opens the panel. The
 stream while their tab is visible and the switch in the menu's look settings is on (`GET /health/live` leases them for 45 seconds, asked every 30; the server is asked once a second while one holds).
 
 The models that ran and the activity text go to the operator only: the local operator (no login), or a login with the role
-`aicli-operator`. Everybody else gets the figures with the activity left out. The role is set in the container:
+`aicli-operator`. Everybody else gets the figures with the activity left out. The **GPU share** slider is the
+operator's too: the percentage of the GPU's compute units the inference server may use (its `/v1/gpu/share`, 5 to 100%), set when the slider
+is let go, for everybody's requests, until it is changed or the server starts again. A server without it shows no slider. The role is set in the container:
 
 ```
 docker compose exec -it auth perl /usr/local/lib/aicli/auth.pl user role add NAME aicli-operator

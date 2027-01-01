@@ -361,6 +361,11 @@
   #health .hv { display: inline-block; min-width: 4.6ch; text-align: right; font-size: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   #health .hu { font-size: 13px; color: var(--muted); margin-left: 2px; }
   #health .hs { display: block; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.2em; }
+  #health .hshare { margin: 12px 0 4px; max-width: 480px; }
+  #health .hshare label { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+  #health .hshare output { color: var(--fg); font-variant-numeric: tabular-nums; }
+  #health .hshare input { display: block; width: 100%; height: 32px; margin: 0; accent-color: var(--blue); touch-action: pan-y; }
+  #health .hshare .hwarn { color: var(--err); }
   #health .hgraph { margin: 10px 0 0; min-width: 0; }
   #health .ghead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; color: var(--muted); }
   #health .gread { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -566,6 +571,11 @@
     <div class="htile"><span class="hl">GPU load</span><span class="hv" id="t-gpuload">–</span><span class="hu">%</span><span class="hs" id="s-gpuload"></span></div>
     <div class="htile"><span class="hl">CPU load</span><span class="hv" id="t-cpuload">–</span><span class="hu">%</span><span class="hs" id="s-cpuload"></span></div>
     <div class="htile"><span class="hl">memory used</span><span class="hv" id="t-mem">–</span><span class="hu">GB</span><span class="hs" id="s-mem"></span></div>
+  </div>
+  <div class="hshare" id="hshare" hidden>
+    <label for="hsharein"><span>GPU share of the inference server</span><output id="hshareout" for="hsharein">–</output></label>
+    <input type="range" id="hsharein" min="5" max="100" step="5" value="100" aria-describedby="hsharenote">
+    <p class="hsmall" id="hsharenote" role="status"></p>
   </div>
   <div class="hgraph" id="hg-temp">
     <div class="ghead"><span>temperature</span><span class="gread"></span></div>
@@ -4169,11 +4179,55 @@
     }, function () {});
   }
 
+  // the share of the GPU the inference server may use (the operator's: everybody else gets a 403, and no slider). Asked when the
+  // panel opens and every 10 s, set when the slider is let go; of several changes while one is on its way the last one is sent
+  var hShareBox = document.getElementById("hshare"), hShareIn = document.getElementById("hsharein");
+  var hShareOut = document.getElementById("hshareout"), hShareNote = document.getElementById("hsharenote");
+  var hShareAt = 0, hShareHeld = false, hShareBusy = false, hShareNext = null, hShareSeq = 0, hShareOff = false;
+  var H_SHARE_TEXT = "Less than 100% leaves compute units to other programs; the replies and pictures here get slower.";
+  function hShareShow(percent) { hShareIn.value = percent; hShareOut.textContent = percent + "%"; }
+  function hShareSay(text, warn) { hShareNote.textContent = text; hShareNote.className = warn ? "hsmall hwarn" : "hsmall"; }
+  function hShareAsk() {
+    if (hShareOff) return;
+    hShareAt = Date.now();
+    var seq = hShareSeq;
+    hGet("/health/share", function (d) {
+      if (seq !== hShareSeq || hShareHeld || hShareBusy) return; // (changed meanwhile: an old value)
+      hShareBox.hidden = !d.available;
+      if (d.available) { hShareShow(d.percent); hShareSay(H_SHARE_TEXT, false); }
+    }, function (e) { if (e === 403) { hShareOff = true; hShareBox.hidden = true; } });
+  }
+  function hShareSet(percent) {
+    hShareSeq++;
+    if (hShareBusy) { hShareNext = percent; return; }
+    hShareBusy = true;
+    hShareSay("setting " + percent + "% …", false);
+    fetch("/health/share", {
+      method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"}, body: JSON.stringify({percent: percent})
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.available) throw new Error(d.why || d.error || "no answer");
+      return d.percent;
+    }).then(function (p) {
+      hShareBusy = false;
+      if (hShareNext === null && !hShareHeld) { hShareShow(p); hShareSay(H_SHARE_TEXT, false); }
+    }, function (e) {
+      hShareBusy = false;
+      if (hShareNext === null) { hShareSay("not set: " + e.message, true); hShareAt = Date.now(); }
+    }).then(function () {
+      var n = hShareNext;
+      hShareNext = null;
+      if (n !== null) hShareSet(n);
+    });
+  }
+  hShareIn.addEventListener("input", function () { hShareHeld = true; hShareOut.textContent = hShareIn.value + "%"; });
+  hShareIn.addEventListener("change", function () { hShareHeld = false; hShareSet(parseInt(hShareIn.value, 10)); });
+
   // the timer: while the panel is open and the tab is visible, the figures (1 s), the history (10 s), the window moves
   function hTick() {
     if (!hOn || document.hidden) return;
     if (Date.now() - hNowAt >= 1000) hAskNow();
     if (Date.now() - hHistAt >= hHistEvery[hRange]) hAskHist();
+    if (Date.now() - hShareAt >= 10000 && !hShareHeld && !hShareBusy) hShareAsk();
     if (!hView) hDrawAll();
   }
 
@@ -4181,7 +4235,7 @@
     hOn = true;
     hPanel.hidden = false;
     document.documentElement.style.setProperty("--head-h", document.querySelector("header").offsetHeight + "px");
-    hNowAt = 0; hHistAt = 0;
+    hNowAt = 0; hHistAt = 0; hShareAt = 0;
     hTick();
     clearInterval(hTimer);
     hTimer = setInterval(hTick, 1000);

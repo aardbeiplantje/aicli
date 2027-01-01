@@ -75,7 +75,10 @@ sub serve {
     my $line = <$c>;
     return unless defined $line;
     my ($method, $path) = $line =~ m{\A(\S+)\s+(\S+)};
-    while (defined(my $h = <$c>)) { last if $h =~ m/\A\r?\n\z/ }
+    my $len = 0;
+    while (defined(my $h = <$c>)) { last if $h =~ m/\A\r?\n\z/; $len = $1 if $h =~ m/\AContent-Length:\s*(\d+)/i }
+    my $in = '';
+    read($c, $in, $len) if $len;
     my ($p, $q) = split /\?/, ($path // '/'), 2;
     $q //= '';
     my %a = map { my ($k, $v) = split /=/, $_, 2; ($k => $v // '') } split /&/, $q;
@@ -95,6 +98,17 @@ sub serve {
         $body = $JSON->encode(defined $a{step} && $a{step} eq '0'
             ? _raw($a{since} // 0, $until, $o)
             : _history($a{since} // 0, $until, $a{step} // 0, $o));
+    } elsif ($p eq '/v1/gpu/share') {
+        # the share is kept in a file beside the log (a child process answers each request); share => 'off': started without the library
+        my $f = "$o->{log}.share";
+        if (($o->{share} // '') eq 'off') {
+            ($code, $body) = (503, $JSON->encode({error => {message => 'the GPU share cannot be set'}}));
+        } else {
+            if ($method eq 'POST') { open(my $w, '>', $f) or die "$f: $!\n"; print {$w} $JSON->decode($in)->{percent}; close($w) }
+            my $v = 100;
+            if (open(my $r, '<', $f)) { $v = <$r>; close($r) }
+            $body = $JSON->encode({object => 'gpu.share', percent => 0 + $v});
+        }
     } elsif ($p eq '/v1/health/crashes') {
         $body = $JSON->encode(_crashes());
     } else {

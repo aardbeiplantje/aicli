@@ -2783,6 +2783,17 @@ sub _dispatch {
             if $what eq 'history' and !health::valid_range($range);
         return health::request($cn, $what, $range, _operator($h, $acct));
     }
+    # the inference server's share of the GPU (the health panel's slider): the operator alone reads and sets it
+    if($p eq '/health/share' and ($m eq 'GET' or $m eq 'POST')){
+        return _json($cn, 403, {error => 'the GPU share is for the operator (the role aicli-operator)'}) unless _operator($h, $acct);
+        return health::share($cn) if $m eq 'GET';
+        my $d = eval {$::JSON->decode($body // '')};
+        my $v = ref $d eq 'HASH' ? $d->{percent} : undef;
+        return _json($cn, 400, {error => 'percent: a whole number from 1 to 100'})
+            unless defined $v and !ref $v and $v =~ m/\A[0-9]{1,3}\z/ and $v >= 1 and $v <= 100;
+        ai::web_note("GPU share set to $v%".(defined $acct ? " by account $acct" : ''));
+        return health::share($cn, $v);
+    }
     if($p eq '/events' and $m eq 'GET'){
         ai::web_note("page connected to the stream");
         $cn->{streaming} = 1;
