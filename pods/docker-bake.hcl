@@ -47,7 +47,7 @@ variable "AICLI_REPO" {
 
 # the commit of ai.pl (a full commit id of the repository above; see Dockerfile)
 variable "AICLI_REF" {
-  default = "4c41bafdb459cc67b9cdd2c9362384ea8d56ab11"
+  default = "de2ebce141ff1e5a5a75aa2d86401078f294c625"
 }
 
 variable "UBUNTU_IMAGE" {
