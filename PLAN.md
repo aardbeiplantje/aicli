@@ -300,6 +300,21 @@ be given a link in person.
 
 ## Open: web interface
 
+- **"Waiting for model" in its parts** (asked for 2027-01-01, not built). The one text (`emit(wait => ...)` and `$TUI->set('model', ...)` in
+  `ai.pm`, also a helper's `activity`) becomes, on the page and in the terminal:
+  1. `loading the model: 40%`: the model is not in memory yet. rocm-inference has it in `GET /v1/models` (`status.value` `loading`, with
+     `status.progress` 0 to 1). That covers the read of the files; the steps after it, and the unloading of another model before it, have
+     no percentage (after the read the status says `unloaded` until the model is loaded): then the text without one.
+  2. `waiting for another job`: the request is held back while an image, audio or 3D job or another chat has the memory. To check
+     what the server can tell about it; without that it stays "waiting for model".
+  3. `reading the prompt: 35% (80% from the cache)`: the prefill. With `return_progress: true` in the request, rocm-inference's stream has
+     `prompt_progress` chunks (`processed`, `total`, `time_ms`). aicli does not ask for them yet.
+  Server side, in rocm-hip: a `cached` count in `prompt_progress` (known before the prefill starts), and whether `processed` counts
+  the cached tokens: the percentage shown must be of the whole prompt, or of the part left to read, and say which. The cached share is in the
+  final usage today (`cached_tokens`), too late for the wait.
+  Other providers have none of this: ask only a server that is known to take `return_progress`, and keep "waiting for model" for the rest.
+  Tests: a scripted server with a loading model, a prefill with and without a cache, and one that knows nothing of it; the page in
+  Firefox (the line changes in place, no jump of the page).
 - **Projects and `--root`:** built and tested with a fake docker and the socket
   tests, and the page's project and session controls were checked in a headless
   Firefox (Playwright). Not yet: a real `aicli.sh --root` run with the image, and
