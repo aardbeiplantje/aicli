@@ -146,39 +146,45 @@ refresh=()
 ports=()
 read -ra ports_env <<<"${PORTS:-}"
 ports+=("${ports_env[@]}")
-while [ $# -gt 0 ]; do
+n=$#
+i=0
+n_a=()
+while [ $i -lt $n ]; do
     case "$1" in
-        --rocm)    flavor=rocm ;;
-        --bash)    flavor=bash ;;
-        --dev)     flavor=dev ;;
-        --arduino) flavor=arduino ;;
-        --espidf)  flavor=espidf ;;
-        --android) flavor=android ;;
-        --web)     flavor=dev ;;   # the dev image includes the web UI tools
-        --build)   build=1 ;;
-        --update)  build=1; refresh=(--pull) ;;
-        --ssh-agent)    ssh_agent=1 ;;
-        --no-ssh-agent) ssh_agent=0 ;;
-        --serial)    serial=1 ;;
-        --no-serial) serial=0 ;;
-        --usb)       usb=1 ;;
-        --no-usb)    usb=0 ;;
-        --rtlsdr)    rtlsdr=1 ;;
-        --no-rtlsdr) rtlsdr=0 ;;
-        --nrf-sniffer)    nrf_sniffer=1 ;;
-        --no-nrf-sniffer) nrf_sniffer=0 ;;
-        --ev3)          ev3=1 ;;
-        --no-ev3)       ev3=0 ;;
-        --bluetooth)    bluetooth=1 ;;
-        --no-bluetooth) bluetooth=0 ;;
-        --camera)       camera=1 ;;
-        --no-camera)    camera=0 ;;
-        --port)         shift; ports+=("$1") ;;
-        --restart)      shift; restart=${1:-} ;;
-        --force)        force=1 ;;
-        *) break ;;
+        --rocm)    flavor=rocm; shift; n=$((n-1)); ;;
+        --bash)    flavor=bash; shift; n=$((n-1)); ;;
+        --dev)     flavor=dev; shift; n=$((n-1)); ;;
+        --arduino) flavor=arduino; shift; n=$((n-1)); ;;
+        --espidf)  flavor=espidf; shift; n=$((n-1)); ;;
+        --android) flavor=android; shift; n=$((n-1)); ;;
+        --web)     flavor=dev; shift; n=$((n-1)); ;;   # the dev image includes the web UI tools
+        --build)   build=1; shift; n=$((n-1)); ;;
+        --update)  build=1; refresh=(--pull); shift; n=$((n-1)); ;;
+        --ssh-agent)    ssh_agent=1; shift; n=$((n-1)); ;;
+        --no-ssh-agent) ssh_agent=0; shift; n=$((n-1)); ;;
+        --serial)    serial=1; shift; n=$((n-1)); ;;
+        --no-serial) serial=0; shift; n=$((n-1)); ;;
+        --usb)       usb=1; shift; n=$((n-1)); ;;
+        --no-usb)    usb=0; shift; n=$((n-1)); ;;
+        --rtlsdr)    rtlsdr=1; shift; n=$((n-1)); ;;
+        --no-rtlsdr) rtlsdr=0; shift; n=$((n-1)); ;;
+        --nrf-sniffer)    nrf_sniffer=1; shift; n=$((n-1)); ;;
+        --no-nrf-sniffer) nrf_sniffer=0; shift; n=$((n-1)); ;;
+        --ev3)          ev3=1; shift; n=$((n-1)); ;;
+        --no-ev3)       ev3=0; shift; n=$((n-1)); ;;
+        --bluetooth)    bluetooth=1; shift; n=$((n-1)); ;;
+        --no-bluetooth) bluetooth=0; shift; n=$((n-1)); ;;
+        --camera)       camera=1; shift; n=$((n-1)); ;;
+        --no-camera)    camera=0; shift; n=$((n-1)); ;;
+        --port)         shift; ports+=("$1"); shift; n=$((n-2)); ;;
+        --restart)      shift; restart=${1:-}; shift; n=$((n-2)); ;;
+        --force)        force=1; shift; n=$((n-1)); ;;
+        *)
+            i=$((i+1));
+            n_a+=("$1");
+            shift;
+            ;;
     esac
-    shift
 done
 
 case "$restart" in
@@ -558,4 +564,4 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 [ "$policy" = no ] && args=(--rm "${args[@]}")
 
-exec docker run "${args[@]}" "$IMAGE" "$@"
+exec docker run "${args[@]}" "$IMAGE" "${n_a[@]}"
