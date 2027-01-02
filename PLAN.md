@@ -307,7 +307,10 @@ be given a link in person.
   Several calls in one answer: the server, the page and the tools take them (`t/145`), but nothing asks the model for them: no line in
   `ai/coder` or in the prompt's context. To try: one line in the system prompt (calls that do not need each other's results go in one answer),
   measured with the served model before and after. A line there changes the start of the prompt: one full prefill for each open chat.
-  Bad calls were 0 of 10 in a new, short chat (2027-01-02, nothing executed); long chats, where the user sees them, are not measured.
+  Measured 2027-01-02 on the served model (short chats, nothing executed): 0 bad calls in 41 answers. Several calls in one answer when the question had
+  independent parts: 16 of 16 without a stream (the line in the prompt made no difference), 6 of 10 streamed with `ai/coder`, the same after 12
+  single calls. So the path works, and the line may not be what is missing. The user's chats are about 190k tokens long and mostly work
+  step by step: not measured. First count both in real chats: a log line for each answer with the number of calls and the wrong ones.
 - **"Waiting for model" in its parts** (asked for 2027-01-01, not built). The one text (`emit(wait => ...)` and `$TUI->set('model', ...)` in
   `ai.pm`, also a helper's `activity`) becomes, on the page and in the terminal:
   1. `loading the model: 40%`: the model is not in memory yet. rocm-inference has it in `GET /v1/models` (`status.value` `loading`, with
