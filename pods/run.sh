@@ -486,6 +486,15 @@ if [ "$ssh_agent" = 1 ] && [ -S "${SSH_AUTH_SOCK:-}" ]; then
     [ "${SSH_KNOWN_HOSTS:-0}" = 1 ] && [ -f "$HOME/.ssh/known_hosts" ] \
         && args+=(-v "$HOME/.ssh/known_hosts:/etc/ssh/ssh_known_hosts:ro")
 fi
+# The sandbox of ai.pl (landlock, in the forked tools): off for an agent's container.
+# The tools an agent runs are the work of the machine, not of one chat: they need
+# /dev/kfd, /dev/bus/usb, the serial ports and the home directory, which the
+# workspace-only policy does not allow. AI_SANDBOX=none turns the policy off; a
+# value from the environment (DOCKER_ARGS="-e AI_SANDBOX=...") still wins.
+args+=(-e "AI_SANDBOX=${AI_SANDBOX:-none}")
+
+# Timezone: the host's, so logs and file times match the host clock. TZ from the
+# environment wins; otherwise the zone /etc/localtime (or /etc/timezone) names.
 
 # Timezone: the host's, so logs and file times match the host clock. TZ from the
 # environment wins; otherwise the zone /etc/localtime (or /etc/timezone) names.

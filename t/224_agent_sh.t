@@ -575,6 +575,18 @@ reset_calls();
 }
 reset_calls();
 {
+# the sandbox of the tools: off for an agent's container (the tools need /dev/kfd, the serial
+# ports and the home), and a setting from the environment wins
+reset_calls();
+{
+    my $env = base_env();
+    my ($rc) = run_script(script => $run_sh, args => [], cwd => $proj, env => $env);
+    is($rc, 0, "run.sh with no AI_SANDBOX: exit 0");
+    ok(has_pair(last_run(), '-e', 'AI_SANDBOX=none'), "the container gets AI_SANDBOX=none");
+    ($rc) = run_script(script => $run_sh, args => [], cwd => $proj, env => {%$env, AI_SANDBOX => 'auto'});
+    is($rc, 0, "AI_SANDBOX in the environment: exit 0");
+    ok(has_pair(last_run(), '-e', 'AI_SANDBOX=auto'), "  and it is kept, not replaced by none");
+}
     my $env = base_env();
     my ($rc, $out) = run_script(script => $run_sh, args => ['--restart', 'sometimes'], cwd => $proj, env => $env);
     is($rc, 2, "--restart with a bad policy: exit 2");
