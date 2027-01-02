@@ -622,15 +622,36 @@ Open:
   dev (Go, rtl-sdr, Node.js, Playwright with Firefox, Rust, qemu-system-arm on amd64),
   espidf (ESP-IDF with the esp32/esp32s3 toolchains, amd64 only), arduino (arduino-cli,
   usb_logger, nrfutil with ble-sniffer), android (JDK 21, the SDK, Gradle), rocm (a Python
-  venv with torch and the ROCm wheels). Built, not run: the dev and espidf stages have not
-  been built here, the rocm stage not on a GPU, the devices themselves not tested, and no
-  agent started from a device image with its tags yet. The `docker-bake.hcl` default group
-  is the fast `bash` one; `local` builds every image of the platform (arm64 leaves out the
-  amd64-only ones).
+  venv with torch and the ROCm wheels). The `docker-bake.hcl` default group is the fast
+  `bash` one; `local` builds every image of the platform (arm64 leaves out the amd64-only
+  ones).
+- **Run on a GPU: verified (2027-01-02, on the agent box "kers-orig-rocm-hip", an AMD
+  Strix Halo-class APU).** An agent started from the `rocm` image reports, from its own
+  tools: `torch 2.9.1+rocm7.13.0a20260513`, `cuda.is_available()` True, one device; the
+  driver's ROCk is 6.19.4, the GPU is 0x1586 (gfx1151), and `rocm-smi` answers. `/dev/kfd`
+  and `/dev/dri/renderD128` (root:992) open read-write for the agent. Not verified on
+  another ROCm version or on a discrete card.
+- **Serial ports: verified (2027-01-02, same box).** An agent started with `--serial`
+  reaches `/dev/ttyUSB0` and `/dev/ttyACM0` (root:dialout, group 20) from its own tools:
+  read-write open, `stty ... 115200 raw -echo` and a write all succeed. What comes back
+  from the board is the board's own answer, not this project's.
+- **Found and fixed on the way (2027-01-02): the tools of an agent are not confined by
+  ai.pl's landlock sandbox.** With the policy on, every tool child was bound to the
+  workspace, so `/dev/kfd`, the serial ports and the home directory were refused (EACCES)
+  while the GPU was there. `pods/run.sh` now passes `AI_SANDBOX=none` to an agent's
+  container; a value from the environment still wins, and `AI_SANDBOX_WRITE` still applies
+  when the policy is on. `t/224` checks both.
+- **Open on the device images:** the `dev`, `espidf`, `arduino`, `android`, `usb-meter`,
+  `rtl-sdr` and `nrf` stages have not been built or started here, and neither have the
+  EV3 brick, the camera, the SDR or the nRF sniffer. `AICLI_REF` in `pods/docker-bake.hcl`
+  is the aicli commit the images pin; bump it with the images.
 - **Run options.** `pods/run.sh` shares the claude-agent wrappers' options (`--dev`,
   `--espidf`, `--web`, `--ev3`, `--camera`, `--port`, `--restart`, `--force`, the proxy
   environment, `SSH_KNOWN_HOSTS`, `DOCKER_PLATFORM`) besides its device flags (`--usb`,
   `--rtlsdr`, `--nrf-sniffer`, `--bluetooth`, `--serial`). `aicli.sh` has no device flags.
+  The groups reach the container by number (`--group-add`), so a missing `/etc/group`
+  entry is never a problem; `agent.sh` is the wrapper for `pods/run.sh` and adds the
+  enrollment, restart and update loop.
 - **The thin image.** The `dev` stage of the main Dockerfile keeps only what every session
   needs: python3, make, cmake, pkg-config, the C/C++ toolchain, ImageMagick, ffmpeg, PDL,
   Audio::Wav, lame, qrencode and the pipewire recorder for voice. lua, strace and the
@@ -640,7 +661,6 @@ Open:
   adds them again (they are for an agent that builds Rust and Node projects, not for the
   main image). The android stage's JDK 21 is not checked against the Android Gradle
   Plugin it would build with.
-  Gradle Plugin it would build with.
 
 ## Open: jobs (slow tools)
 
