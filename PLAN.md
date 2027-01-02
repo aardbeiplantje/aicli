@@ -300,6 +300,14 @@ be given a link in person.
 
 ## Open: web interface
 
+- **Tool calls of qwen4: wrong calls and one at a time** (the user, 2027-01-02; to build). A bad native call is answered with "The arguments are a JSON
+  object: ..." (`malformed_error`). Qwen4 never sees or writes JSON there: its template has `<function=bash><parameter=code>`, so the advice is for
+  another format. Say it without a format ("the argument `code` was missing; call bash again with it"), and repair what is clear: an argument under
+  another usual name (`command`, `cmd`, `script` for `code`) when the tool has one required argument. The server's repairs: rocm-hip's PLAN.md, item 9.
+  Several calls in one answer: the server, the page and the tools take them (`t/145`), but nothing asks the model for them: no line in
+  `ai/coder` or in the prompt's context. To try: one line in the system prompt (calls that do not need each other's results go in one answer),
+  measured with the served model before and after. A line there changes the start of the prompt: one full prefill for each open chat.
+  Bad calls were 0 of 10 in a new, short chat (2027-01-02, nothing executed); long chats, where the user sees them, are not measured.
 - **"Waiting for model" in its parts** (asked for 2027-01-01, not built). The one text (`emit(wait => ...)` and `$TUI->set('model', ...)` in
   `ai.pm`, also a helper's `activity`) becomes, on the page and in the terminal:
   1. `loading the model: 40%`: the model is not in memory yet. rocm-inference has it in `GET /v1/models` (`status.value` `loading`, with
